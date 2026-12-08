@@ -728,12 +728,32 @@ object MerchantEnrichmentEngine {
         }
     }
 
+    private fun matchesAliasWithBoundary(corpus: String, alias: String): Boolean {
+        if (alias.isBlank() || corpus.isBlank()) return false
+        val escaped = Regex.escape(alias.lowercase())
+        return Regex("""(?<![a-z0-9])$escaped(?![a-z0-9])""").containsMatchIn(corpus)
+    }
+
+    private fun isGenericMerchantPlaceholder(merchant: String): Boolean {
+        val m = merchant.trim().lowercase()
+        if (m.isBlank()) return true
+        return m in setOf(
+            "bank transaction", "bank account", "merchant", "merchant payment",
+            "direct payment", "payment", "upi", "upi payment", "transfer",
+            "debit", "credit", "unknown", "general", "expense",
+            "hdfc bank", "hdfc", "sbi", "state bank of india", "icici bank", "icici",
+            "axis bank", "axis", "kotak mahindra bank", "kotak", "pnb", "bob",
+            "canara bank", "union bank of india", "indusind bank", "idfc first bank",
+            "federal bank", "yes bank", "rbl bank"
+        )
+    }
+
     private fun matchBrandInCorpus(corpus: String, allowTelecom: Boolean): EnrichedMerchant? {
         if (corpus.isBlank()) return null
         for (brand in BRAND_REGISTRY) {
             if (!allowTelecom && TELECOM_BRAND_NAMES.contains(brand.cleanName)) continue
             for (alias in brand.aliases) {
-                if (corpus.contains(alias)) {
+                if (matchesAliasWithBoundary(corpus, alias)) {
                     return EnrichedMerchant(
                         cleanName = brand.cleanName,
                         subtitle = brand.subtitle,
@@ -767,18 +787,25 @@ object MerchantEnrichmentEngine {
         }
         val safeTitle = if (isCarrierNotificationTitle(senderOrTitle)) "" else senderOrTitle
 
-        // 1. Prefer brands found in transaction body (not carrier notification title)
-        val bodyCorpus = "$safeMerchant $rawText".lowercase()
-        matchBrandInCorpus(bodyCorpus, allowTelecom)?.let { return it }
+        // 1. Check the explicit counterparty/merchant first so payment rails or card terms in rawText
+        //    never hijack an already-extracted merchant like "MVS ENTERPROSES".
+        if (safeMerchant.isNotBlank()) {
+            matchBrandInCorpus(safeMerchant.lowercase(), allowTelecom)?.let { return it }
+        }
 
-        // 2. Sender/title only when not a carrier label
-        if (safeTitle.isNotBlank()) {
+        // 2. Only scan rawText for a verified brand when no explicit custom counterparty was supplied
+        if (isGenericMerchantPlaceholder(safeMerchant) && rawText.isNotBlank()) {
+            matchBrandInCorpus(rawText.lowercase(), allowTelecom)?.let { return it }
+        }
+
+        // 3. Sender/title only when no explicit merchant was extracted and title is not a carrier label
+        if (isGenericMerchantPlaceholder(safeMerchant) && safeTitle.isNotBlank()) {
             matchBrandInCorpus(safeTitle.lowercase(), allowTelecom && isTelecomRechargeOrBillContext(safeTitle))?.let { return it }
         }
 
         val cleanedInput = cleanRawMerchantString(safeMerchant.ifBlank { rawMerchant })
 
-        // 3. Fallback heuristic cleaning if no brand matched
+        // 4. Fallback heuristic cleaning if no brand matched
         val fallbackTitle = formatFallbackMerchantName(cleanedInput)
         val defaultMonogram = fallbackTitle.take(2).uppercase().ifBlank { "TX" }
 

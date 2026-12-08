@@ -476,10 +476,13 @@ fun PendingTransactionsScreen(
                             dateFormatted = dateFormatter.format(Date(tx.timestamp)),
                             auditResult = auditMap[tx.id],
                             onApprove = { category ->
-                                if (category != null && category != tx.category) {
+                                val effectiveTx = if (category != null && category != tx.category) {
                                     viewModel.updatePendingTransactionCategory(tx, category, tx.merchant)
+                                    tx.copy(category = category)
+                                } else {
+                                    tx
                                 }
-                                viewModel.checkAndPromptDuePaymentMatch(tx)
+                                viewModel.checkAndPromptDuePaymentMatch(effectiveTx)
                             },
                             onReject = { viewModel.rejectPendingTransaction(tx.id) },
                             onRefineWithGemini = { viewModel.reclassifyTransactionWithGemini(tx.id) },

@@ -772,11 +772,15 @@ Return ONLY a valid JSON object matching the schema below. Do not include markdo
         }
         if (hasExplicitDebit && hasExplicitCredit) {
             val userDebited = lowerText.contains("debited from") || lowerText.contains("debited by") ||
-                lowerText.contains("debited with") || lowerText.contains("spent on") ||
+                lowerText.contains("debited with") || lowerText.contains("debited for") ||
+                lowerText.contains("is debited") || lowerText.contains("was debited") ||
+                lowerText.contains("has been debited") || lowerText.contains("spent on") ||
                 lowerText.contains("spent at") || lowerText.contains("paid to") ||
-                lowerText.contains("you paid") || lowerText.contains("withdrawn from")
+                lowerText.contains("you paid") || lowerText.contains("withdrawn from") ||
+                lowerText.contains("trf to") || lowerText.contains("sent to")
             val userCredited = lowerText.contains("credited to your") || lowerText.contains("credited to account") ||
-                lowerText.contains("credited to a/c") || lowerText.contains("refund credited") ||
+                lowerText.contains("credited to a/c") || lowerText.contains("credited in your") ||
+                lowerText.contains("credited in a/c") || lowerText.contains("refund credited") ||
                 lowerText.contains("cashback credited") || lowerText.contains("salary credited")
             if (userDebited && !userCredited) {
                 return BankTxType.DEBIT

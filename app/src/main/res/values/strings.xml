@@ -1,3 +1,18 @@
 <resources>
     <string name="app_name">FinMoney</string>
+    <string name="nav_services">Services</string>
+    <string name="banksathi_hub_title">Financial Services</string>
+    <string name="banksathi_hub_subtitle">Powered by BankSathi Partner Network</string>
+    <string name="banksathi_search_placeholder">Search loans, cards, insurance, demat...</string>
+    <string name="banksathi_all_services_heading">All BankSathi Services</string>
+    <string name="banksathi_tracked_leads_heading">Tracked Applications &amp; Leads</string>
+    <string name="banksathi_partner_disclosure">Financial products are offered by regulated banks, NBFCs, insurers, and SEBI-registered brokers via BankSathi partner infrastructure. Final approval, interest rates, fees, and terms are determined by the respective financial institution.</string>
+    <string name="banksathi_setup_title">Connect Production BankSathi Credentials</string>
+    <string name="banksathi_setup_body">Add your BankSathi partner credentials in the AI Studio Secrets panel to fetch live product details, create tracked leads, and earn partner commissions automatically.</string>
+    <string name="banksathi_retry">Retry</string>
+    <string name="banksathi_apply_now">Apply &amp; Track</string>
+    <string name="banksathi_view_details">View Details</string>
+    <string name="banksathi_open_widget">Open Partner Portal</string>
+    <string name="banksathi_refresh_status">Refresh Status</string>
 </resources>
+

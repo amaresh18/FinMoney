@@ -239,14 +239,19 @@ object BankSyncManager {
             return null
         }
 
-        // Self-Learning Engine Evaluation: Check for auto-suppression or learned category/title enhancements
+        // Self-Learning Engine Evaluation: Resolve active userId and check for auto-suppression or learned category/title enhancements
+        val activeUserIdForLearning = try {
+            kotlinx.coroutines.runBlocking { CloudUserContextResolver.resolve(dao).userId }
+        } catch (_: Exception) { "" }
+
         val learningDecision = kotlinx.coroutines.runBlocking {
             try {
                 com.example.learning.AdaptiveLearningEngine.evaluateAndApply(
                     dao = dao,
                     parsedTx = parsed,
                     rawText = text,
-                    sender = title
+                    sender = title,
+                    userId = activeUserIdForLearning
                 )
             } catch (e: Exception) {
                 com.example.learning.AdaptiveLearningEngine.EvaluationResult(enhancedTx = parsed)
@@ -595,7 +600,12 @@ object BankSyncManager {
         dao.updateBankTransactionStatus(tx.id, true, "APPROVED")
         dismissIncomingNotification(context, tx)
         try {
-            com.example.learning.AdaptiveLearningEngine.learnFromTransactionApproval(context, tx, customCategory)
+            com.example.learning.AdaptiveLearningEngine.learnFromTransactionApproval(
+                context = context,
+                tx = updatedTx,
+                customCategory = customCategory,
+                customTitle = updatedTx.merchant.takeIf { it.isNotBlank() }
+            )
         } catch (_: Exception) {}
         try {
             com.example.audit.UserActionAuditLogger.logMessageApproved(context, tx, customCategory, resultMsg)
@@ -683,12 +693,17 @@ object BankSyncManager {
     }
 
     private fun isCreditTransaction(tx: BankTransactionRecord): Boolean {
-        if (isCreditType(tx.type)) return true
+        val normalizedType = tx.type.trim().uppercase()
+        if (isCreditType(normalizedType)) return true
+        // Explicit DEBIT parsed by TransactionParser must NOT be flipped to CREDIT just because
+        // the SMS says "Your A/c XX1234 is debited ... and credited to MVS ENTERPROSES"
+        if (normalizedType == "DEBIT" || normalizedType == "DR") return false
         val cat = (tx.category + " " + tx.classification).trim().uppercase()
         if (cat.contains("INCOME") || cat.contains("SALARY") || cat.contains("REFUND") || cat.contains("CASHBACK") ||
             cat.contains("FREELANCE") || cat.contains("INVESTMENT") || cat.contains("RENTAL")) return true
         val text = tx.originalText.lowercase()
-        if (text.contains("credited") || text.contains("refund") || text.contains("cashback") || text.contains("deposited") ||
+        if (text.contains("credited to your") || text.contains("credited to a/c") || text.contains("credited to account") ||
+            text.contains("refund credited") || text.contains("cashback credited") || text.contains("deposited") ||
             text.contains("received from") || text.contains("salary") || text.contains("inward") || text.contains("incoming")) return true
         return false
     }
@@ -726,11 +741,32 @@ object BankSyncManager {
             }
         }
         val learnedRule = com.example.learning.AdaptiveLearningEngine.getLearnedRuleForTx(dao, tx, ownerId)
-        val categoryToUse = customCategory ?: learnedRule?.learnedCategory?.takeIf { it.isNotBlank() } ?: tx.category.ifBlank { DebitCategory.GENERAL.name }
-        val titleToUse = learnedRule?.learnedTitle?.takeIf { it.isNotBlank() } ?: if (tx.merchant.isNotBlank()) tx.merchant else "${tx.bankName} Expense"
+        val rawCounterparty = BankTransactionParser.extractCounterpartyFromTransactionBody(tx.originalText)
+        val enrichedRawName = if (rawCounterparty.isNotBlank()) {
+            com.example.data.bank.MerchantEnrichmentEngine.enrich(rawCounterparty, tx.originalText, tx.bankName).cleanName
+        } else ""
+        val txMerchantWasEditedByUser = tx.merchant.isNotBlank() &&
+            rawCounterparty.isNotBlank() &&
+            !tx.merchant.equals(rawCounterparty, ignoreCase = true) &&
+            !tx.merchant.equals(enrichedRawName, ignoreCase = true)
+
+        val categoryToUse = customCategory?.takeIf { it.isNotBlank() }
+            ?: tx.category.takeIf { it.isNotBlank() && !it.equals(DebitCategory.GENERAL.name, ignoreCase = true) }
+            ?: learnedRule?.learnedCategory?.takeIf { it.isNotBlank() }
+            ?: tx.category.ifBlank { DebitCategory.GENERAL.name }
+        val titleToUse = when {
+            txMerchantWasEditedByUser -> tx.merchant
+            !learnedRule?.learnedTitle.isNullOrBlank() -> learnedRule!!.learnedTitle
+            tx.merchant.isNotBlank() -> tx.merchant
+            else -> "${tx.bankName} Expense"
+        }
         val customCatNameToUse = learnedRule?.learnedCustomCategoryName ?: ""
         val tagsToUse = learnedRule?.learnedTags ?: ""
         val isCc = tx.isCreditCardRecord()
+        val originalPayeeForNotes = rawCounterparty.ifBlank {
+            if (!txMerchantWasEditedByUser) tx.merchant else ""
+        }
+        val payeeSegment = if (originalPayeeForNotes.isNotBlank()) " To: $originalPayeeForNotes." else ""
         val debitItem = DebitItem(
             userId = ownerId,
             cloudId = UUID.randomUUID().toString(),
@@ -749,7 +785,7 @@ object BankSyncManager {
             isPaidViaCreditCard = isCc,
             paidDateTimestamp = tx.timestamp,
             paidDate = tx.timestamp,
-            notes = "Approved from ${tx.bankName} alert. Ref: ${tx.referenceNumber} $ledgerToken",
+            notes = "Approved from ${tx.bankName} alert.$payeeSegment Ref: ${tx.referenceNumber} $ledgerToken",
             createdAt = tx.timestamp
         )
         dao.insertDebit(debitItem)

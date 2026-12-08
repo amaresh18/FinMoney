@@ -495,7 +495,15 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
     val auditLogs: StateFlow<List<UserActionAuditLog>> = dao.getAllAuditLogs()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val learnedRules: StateFlow<List<LearnedTransactionRule>> = dao.getAllLearnedRules()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val learnedRules: StateFlow<List<LearnedTransactionRule>> = userProfile
+        .flatMapLatest { u ->
+            val uid = u?.userId?.takeIf { it.isNotBlank() } ?: getActiveUserId()
+            launchSafe {
+                com.example.learning.AdaptiveLearningEngine.purgePoisonedRules(dao, uid)
+            }
+            dao.getAllLearnedRules(uid)
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private fun buildMonthlyFinanceSummary(
@@ -952,17 +960,30 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun updatePendingTransactionCategory(tx: BankTransactionRecord, newCategory: String, newTitle: String = "") {
         launchSafe {
+            val activeUid = getActiveUserId()
             val updated = tx.copy(
                 category = newCategory,
                 merchant = newTitle.ifBlank { tx.merchant }
             )
             dao.updateBankTransaction(updated)
 
-            // Scan for other similar transactions like Axio
-            val pendingList = dao.getPendingBankTransactionsDirect(getActiveUserId())
-            val debits = dao.getAllDebitsDirect(getActiveUserId())
+            // Immediately learn this payee -> category & title preference from the original message counterparty
+            try {
+                com.example.learning.AdaptiveLearningEngine.learnFromPendingEditSync(
+                    dao = dao,
+                    originalTx = tx.copy(userId = tx.userId.ifBlank { activeUid }),
+                    newCategory = newCategory,
+                    newTitle = newTitle
+                )
+            } catch (e: Exception) {
+                android.util.Log.w("FinMoneyViewModel", "Self-learning for pending edit failed: ${e.message}")
+            }
+
+            // Scan for other similar transactions matching the exact same counterparty
+            val pendingList = dao.getPendingBankTransactionsDirect(activeUid)
+            val debits = dao.getAllDebitsDirect(activeUid)
             val prompt = com.example.learning.SimilarTransactionsManager.findSimilarForPendingTx(
-                editedTx = updated,
+                editedTx = tx,
                 newCategory = newCategory,
                 newTitle = newTitle,
                 pendingList = pendingList,
@@ -1991,52 +2012,81 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         launchSafe {
             val activeUid = getActiveUserId()
             val creatorPhone = currentUserPhone10()
+            val cleanCounterpartyPhone = LoanPartyAuth.phone10(phone)
+            val validation = validateLoanLifecycleUseCase.validateCreateLoan(
+                creatorPhone = creatorPhone,
+                counterpartyPhone = cleanCounterpartyPhone,
+                amount = amount
+            )
+            if (validation is ValidationResult.Denied) {
+                emitLoanDenied(validation)
+                return@launchSafe
+            }
+            val contactPhone = cleanCounterpartyPhone.ifBlank { phone.trim() }
             val draft = LoanTransaction(
                 userId = activeUid,
                 creatorPhone = creatorPhone,
-                personName = personName,
-                counterpartyName = personName,
-                personContact = phone,
-                counterpartyContact = phone,
+                personName = personName.trim(),
+                counterpartyName = personName.trim(),
+                personContact = contactPhone,
+                counterpartyContact = contactPhone,
                 totalAmount = amount,
                 principalAmount = amount,
                 outstandingAmount = amount,
                 type = loanType,
                 status = LoanApprovalStatus.PENDING_APPROVAL,
                 counterpartyApproved = false,
-                notes = notes,
+                notes = notes.trim(),
                 interestRatePercent = interestPercent,
                 startDateTimestamp = startDate,
                 dueDateTimestamp = returnDate,
                 dueDate = returnDate,
                 proofPaths = proofPaths,
                 agreementText = "",
+                deletePending = false,
+                deleteRequestedByPhone = "",
+                actionRequestedByPhone = "",
                 cloudId = "loan_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}"
             )
             val id = repository.insertLoan(draft)
-            queueCloudAfterLocal { LocalFirstCloudSync.queueLoan(app, it, draft.copy(id = id)) }
+            val saved = draft.copy(id = id)
+            queueCloudAfterLocal { LocalFirstCloudSync.queueLoan(app, it, saved) }
             if (sendNow) {
-                inviteCounterparty(draft.copy(id = id), LoanInviteService.Action.APPROVE_RECORD)
+                inviteCounterparty(
+                    loan = saved,
+                    action = LoanInviteService.Action.APPROVE_RECORD,
+                    allowExternalShareIfUnregistered = true
+                )
+            } else {
+                _loanActionMessage.emit("Record saved as Pending for Approval.")
             }
+        }
+    }
+
+    fun shareLoanViaExternalApp(loanId: Long) {
+        launchSafe {
+            val loan = dao.getLoanById(loanId) ?: return@launchSafe
+            val myName = dao.getUserProfileDirect()?.name?.trim().orEmpty()
+            LoanInviteService.shareLoanViaExternalApp(app, loan, myName)
         }
     }
 
     fun notifyLoanCounterparty(loanId: Long) {
         launchSafe {
             val loan = dao.getLoanById(loanId) ?: return@launchSafe
-            if (loan.status == LoanApprovalStatus.REJECTED || loan.status == LoanApprovalStatus.SETTLED) return@launchSafe
-            if (loan.counterpartyApproved && !loan.amendmentPending &&
-                loan.status != LoanApprovalStatus.PENDING_APPROVAL &&
-                loan.status != LoanApprovalStatus.PENDING_SETTLEMENT
-            ) {
-                return@launchSafe
-            }
+            if (loan.status == LoanApprovalStatus.REJECTED) return@launchSafe
+            if (loan.status == LoanApprovalStatus.SETTLED && !loan.deletePending) return@launchSafe
             val action = when {
+                loan.deletePending -> LoanInviteService.Action.REQUEST_DELETE
                 loan.amendmentPending -> LoanInviteService.Action.APPROVE_CHANGE
                 loan.status == LoanApprovalStatus.PENDING_SETTLEMENT -> LoanInviteService.Action.CONFIRM_SETTLE
                 else -> LoanInviteService.Action.APPROVE_RECORD
             }
-            inviteCounterparty(loan, action)
+            inviteCounterparty(
+                loan = loan,
+                action = action,
+                allowExternalShareIfUnregistered = (action == LoanInviteService.Action.APPROVE_RECORD)
+            )
         }
     }
 
@@ -2046,7 +2096,7 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
             val userPhone = currentUserPhone10()
             val check = validateLoanLifecycleUseCase.validateApprovalPermission(
                 creatorPhone = loan.creatorPhone,
-                counterpartyPhone = loan.personContact.ifBlank { loan.counterpartyContact },
+                counterpartyPhone = LoanPartyAuth.canonicalCounterpartyPhone(loan),
                 userPhone = userPhone,
                 creatorUserId = loan.userId,
                 activeUserId = getActiveUserId(),
@@ -2057,16 +2107,22 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 return@launchSafe
             }
             val agreed = LoanAgreementService.buildAgreement(loan)
-            persistLoan(
-                loan.copy(
-                    status = LoanApprovalStatus.MUTUAL_APPROVED,
-                    counterpartyApproved = true,
-                    agreementText = agreed,
-                    updatedAt = System.currentTimeMillis()
-                )
+            val updated = loan.copy(
+                status = LoanApprovalStatus.MUTUAL_APPROVED,
+                counterpartyApproved = true,
+                outstandingAmount = loan.totalAmount,
+                agreementText = agreed,
+                updatedAt = System.currentTimeMillis()
             )
+            persistLoan(updated)
+            dao.markNotificationsReadForLoan(loanId)
             refreshLoanBalance(loanId)
-            _loanActionMessage.emit("Mutual agreement created. You can download it now.")
+            val latest = dao.getLoanById(loanId) ?: updated
+            inviteCounterparty(
+                loan = latest,
+                action = LoanInviteService.Action.RECORD_APPROVED,
+                allowExternalShareIfUnregistered = false
+            )
         }
     }
 
@@ -2075,7 +2131,7 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
             val loan = dao.getLoanById(loanId) ?: return@launchSafe
             val check = validateLoanLifecycleUseCase.validateRejectPermission(
                 creatorPhone = loan.creatorPhone,
-                counterpartyPhone = loan.personContact.ifBlank { loan.counterpartyContact },
+                counterpartyPhone = LoanPartyAuth.canonicalCounterpartyPhone(loan),
                 userPhone = currentUserPhone10(),
                 creatorUserId = loan.userId,
                 activeUserId = getActiveUserId(),
@@ -2085,20 +2141,34 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 emitLoanDenied(check)
                 return@launchSafe
             }
-            dao.updateLoanApproval(loanId, LoanApprovalStatus.REJECTED.name, false)
+            val declined = loan.copy(
+                status = LoanApprovalStatus.REJECTED,
+                counterpartyApproved = false,
+                outstandingAmount = 0.0,
+                updatedAt = System.currentTimeMillis()
+            )
+            persistLoan(declined)
+            dao.markNotificationsReadForLoan(loanId)
+            inviteCounterparty(
+                loan = declined,
+                action = LoanInviteService.Action.RECORD_DECLINED,
+                allowExternalShareIfUnregistered = false
+            )
         }
     }
 
     fun requestLoanSettlement(loanId: Long) {
         launchSafe {
             val loan = dao.getLoanById(loanId) ?: return@launchSafe
+            val myPhone = currentUserPhone10()
             val check = validateLoanLifecycleUseCase.validateSettlementRequest(
                 creatorPhone = loan.creatorPhone,
-                userPhone = currentUserPhone10(),
+                userPhone = myPhone,
                 creatorUserId = loan.userId,
                 activeUserId = getActiveUserId(),
                 currentStatus = loan.status,
-                amendmentPending = loan.amendmentPending
+                amendmentPending = loan.amendmentPending,
+                counterpartyPhone = LoanPartyAuth.canonicalCounterpartyPhone(loan)
             )
             if (check is ValidationResult.Denied) {
                 emitLoanDenied(check)
@@ -2106,26 +2176,27 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
             }
             val entries = dao.listLedgerEntries(loanId)
             if (LoanLedgerMath.hasOpenChild(entries)) {
-                _loanActionMessage.emit("Approve or decline open payments before closing this record.")
+                _loanActionMessage.emit("Approve or decline open partial payments before closing this record.")
                 return@launchSafe
             }
             val left = LoanLedgerMath.outstanding(loan.totalAmount, entries).coerceAtLeast(0.0)
-            persistLoan(
-                loan.copy(
-                    status = LoanApprovalStatus.PENDING_SETTLEMENT,
-                    outstandingAmount = left,
-                    updatedAt = System.currentTimeMillis()
-                )
+            val updated = loan.copy(
+                status = LoanApprovalStatus.PENDING_SETTLEMENT,
+                outstandingAmount = left,
+                actionRequestedByPhone = myPhone,
+                updatedAt = System.currentTimeMillis()
             )
+            persistLoan(updated)
             val note = if (left > 0.009) {
-                "Settlement request: close the remaining ₹${"%,.0f".format(left)} and mark this record settled."
+                "Closure request: close the remaining ₹${"%,.0f".format(left)} and mark this record Closed."
             } else {
-                "Settlement request: balance is already clear. Please confirm this record is settled."
+                "Closure request: balance is ₹0. Please confirm to mark this record Closed."
             }
             inviteCounterparty(
-                dao.getLoanById(loanId) ?: loan,
-                LoanInviteService.Action.CONFIRM_SETTLE,
-                message = note
+                loan = dao.getLoanById(loanId) ?: updated,
+                action = LoanInviteService.Action.CONFIRM_SETTLE,
+                message = note,
+                allowExternalShareIfUnregistered = false
             )
         }
     }
@@ -2135,11 +2206,12 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
             val loan = dao.getLoanById(loanId) ?: return@launchSafe
             val check = validateLoanLifecycleUseCase.validateSettlementConfirm(
                 creatorPhone = loan.creatorPhone,
-                counterpartyPhone = loan.personContact.ifBlank { loan.counterpartyContact },
+                counterpartyPhone = LoanPartyAuth.canonicalCounterpartyPhone(loan),
                 userPhone = currentUserPhone10(),
                 creatorUserId = loan.userId,
                 activeUserId = getActiveUserId(),
-                currentStatus = loan.status
+                currentStatus = loan.status,
+                actionRequestedByPhone = loan.actionRequestedByPhone
             )
             if (check is ValidationResult.Denied) {
                 emitLoanDenied(check)
@@ -2147,44 +2219,88 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
             }
             val entries = dao.listLedgerEntries(loanId)
             if (LoanLedgerMath.hasOpenChild(entries)) {
-                _loanActionMessage.emit("Approve or decline open payments before closing this record.")
+                _loanActionMessage.emit("Approve or decline open partial payments before closing this record.")
                 return@launchSafe
             }
             val left = LoanLedgerMath.outstanding(loan.totalAmount, entries)
             if (left > 0.009) {
-                dao.insertLedgerEntry(
-                    LoanLedgerEntry(
-                        loanId = loan.id,
-                        userId = loan.userId,
-                        proposerPhone = loan.creatorPhone,
-                        proposerIsCreator = true,
-                        kind = LoanLedgerKind.CLEARING,
-                        amount = left,
-                        notes = "Remaining balance closed because both parties settled",
-                        status = LoanApprovalStatus.MUTUAL_APPROVED,
-                        agreementText = "Both parties agreed to close the remaining ₹${"%,.2f".format(left)}.",
-                        createdAt = System.currentTimeMillis(),
-                        updatedAt = System.currentTimeMillis()
-                    )
-                )
-            }
-            val closed = dao.getLoanById(loanId) ?: return@launchSafe
-            persistLoan(
-                closed.copy(
-                    status = LoanApprovalStatus.SETTLED,
-                    counterpartyApproved = true,
+                val finalEntry = LoanLedgerEntry(
+                    loanId = loan.id,
+                    userId = loan.userId,
+                    proposerPhone = loan.actionRequestedByPhone.ifBlank { loan.creatorPhone },
+                    proposerIsCreator = LoanPartyAuth.phonesMatch(
+                        loan.actionRequestedByPhone.ifBlank { loan.creatorPhone },
+                        loan.creatorPhone
+                    ),
+                    kind = LoanLedgerKind.CLEARING,
+                    amount = left,
+                    notes = "Final balance closed by mutual confirmation",
+                    status = LoanApprovalStatus.MUTUAL_APPROVED,
+                    agreementText = "Both parties agreed to close the remaining ₹${"%,.2f".format(left)}.",
+                    createdAt = System.currentTimeMillis(),
                     updatedAt = System.currentTimeMillis()
                 )
+                val entryId = dao.insertLedgerEntry(finalEntry)
+                dao.getLedgerEntry(entryId)?.let { saved ->
+                    queueCloudAfterLocal { user -> LocalFirstCloudSync.queueLedgerEntry(app, user, saved) }
+                }
+            }
+            val closed = (dao.getLoanById(loanId) ?: loan).copy(
+                status = LoanApprovalStatus.SETTLED,
+                counterpartyApproved = true,
+                outstandingAmount = 0.0,
+                actionRequestedByPhone = "",
+                updatedAt = System.currentTimeMillis()
             )
+            persistLoan(closed)
+            dao.markNotificationsReadForLoan(loanId)
             refreshLoanBalance(loanId)
-            _loanActionMessage.emit("Loan marked as settled.")
+            val latest = dao.getLoanById(loanId) ?: closed
+            inviteCounterparty(
+                loan = latest,
+                action = LoanInviteService.Action.RECORD_CLOSED,
+                allowExternalShareIfUnregistered = false
+            )
+        }
+    }
+
+    fun declineLoanSettlement(loanId: Long) {
+        launchSafe {
+            val loan = dao.getLoanById(loanId) ?: return@launchSafe
+            if (loan.status != LoanApprovalStatus.PENDING_SETTLEMENT) return@launchSafe
+            val myPhone = currentUserPhone10()
+            if (!LoanPartyAuth.isParticipant(loan, myPhone, getActiveUserId())) return@launchSafe
+            val reopened = loan.copy(
+                status = LoanApprovalStatus.MUTUAL_APPROVED,
+                actionRequestedByPhone = "",
+                updatedAt = System.currentTimeMillis()
+            )
+            persistLoan(reopened)
+            dao.markNotificationsReadForLoan(loanId)
+            refreshLoanBalance(loanId)
+            val latest = dao.getLoanById(loanId) ?: reopened
+            val isRequester = loan.actionRequestedByPhone.isNotBlank() &&
+                LoanPartyAuth.phonesMatch(loan.actionRequestedByPhone, myPhone)
+            if (isRequester) {
+                _loanActionMessage.emit("Closure request cancelled.")
+            } else {
+                inviteCounterparty(
+                    loan = latest,
+                    action = LoanInviteService.Action.CHANGE_DECLINED,
+                    message = "Closure request was declined. The record remains Mutually Agreed.",
+                    allowExternalShareIfUnregistered = false
+                )
+            }
         }
     }
 
     fun downloadLoanAgreement(loanId: Long) {
         launchSafe {
             val loan = dao.getLoanById(loanId) ?: return@launchSafe
-            if (loan.agreementText.isBlank() && loan.status != LoanApprovalStatus.MUTUAL_APPROVED) {
+            if (loan.agreementText.isBlank() &&
+                loan.status != LoanApprovalStatus.MUTUAL_APPROVED &&
+                loan.status != LoanApprovalStatus.SETTLED
+            ) {
                 _loanActionMessage.emit("Agreement is available only after counterparty approval.")
                 return@launchSafe
             }
@@ -2201,16 +2317,20 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
     ) {
         launchSafe {
             val loan = dao.getLoanById(loanId) ?: return@launchSafe
-            if (!LoanPartyAuth.isCreator(loan.creatorPhone, currentUserPhone10(), loan.userId, getActiveUserId())) {
+            val myPhone = currentUserPhone10()
+            if (!LoanPartyAuth.isCreator(loan.creatorPhone, myPhone, loan.userId, getActiveUserId())) {
                 _loanActionMessage.emit("Only the creator can edit this record.")
                 return@launchSafe
             }
             if (loan.status == LoanApprovalStatus.SETTLED || loan.status == LoanApprovalStatus.PENDING_SETTLEMENT) {
-                _loanActionMessage.emit("Finish settlement before changing this record.")
+                _loanActionMessage.emit("Closed or closing records cannot be edited.")
                 return@launchSafe
             }
-            val mutuallyAgreed = loan.status == LoanApprovalStatus.MUTUAL_APPROVED ||
-                loan.status == LoanApprovalStatus.APPROVED
+            if (loan.status == LoanApprovalStatus.REJECTED) {
+                _loanActionMessage.emit("Declined records are end of cycle. Create a new record instead.")
+                return@launchSafe
+            }
+            val mutuallyAgreed = validateLoanLifecycleUseCase.isMutuallyAgreed(loan.status)
             if (mutuallyAgreed) {
                 val proposed = loan.copy(
                     proposedAmount = newAmount,
@@ -2218,19 +2338,26 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                     proposedPersonName = newName,
                     proposedPersonContact = newPhone,
                     amendmentPending = true,
+                    actionRequestedByPhone = myPhone,
                     updatedAt = System.currentTimeMillis()
                 )
                 persistLoan(proposed)
-                inviteCounterparty(proposed, LoanInviteService.Action.APPROVE_CHANGE)
+                inviteCounterparty(
+                    loan = proposed,
+                    action = LoanInviteService.Action.APPROVE_CHANGE,
+                    allowExternalShareIfUnregistered = false
+                )
                 return@launchSafe
             }
+            val cleanPhone = LoanPartyAuth.phone10(newPhone).ifBlank { newPhone.trim() }
             val updated = loan.copy(
                 personName = newName.ifBlank { loan.personName },
                 counterpartyName = newName.ifBlank { loan.counterpartyName },
-                personContact = newPhone,
-                counterpartyContact = newPhone,
+                personContact = cleanPhone,
+                counterpartyContact = cleanPhone,
                 totalAmount = newAmount,
                 principalAmount = newAmount,
+                outstandingAmount = newAmount,
                 notes = newNotes,
                 status = LoanApprovalStatus.PENDING_APPROVAL,
                 counterpartyApproved = false,
@@ -2240,11 +2367,16 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 proposedNotes = "",
                 proposedPersonName = "",
                 proposedPersonContact = "",
+                actionRequestedByPhone = "",
                 updatedAt = System.currentTimeMillis()
             )
             persistLoan(updated)
             refreshLoanBalance(loanId)
-            inviteCounterparty(updated, LoanInviteService.Action.APPROVE_RECORD)
+            inviteCounterparty(
+                loan = updated,
+                action = LoanInviteService.Action.APPROVE_RECORD,
+                allowExternalShareIfUnregistered = true
+            )
         }
     }
 
@@ -2253,11 +2385,12 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
             val loan = dao.getLoanById(loanId) ?: return@launchSafe
             val check = validateLoanLifecycleUseCase.validateAmendmentApproval(
                 creatorPhone = loan.creatorPhone,
-                counterpartyPhone = loan.personContact.ifBlank { loan.counterpartyContact },
+                counterpartyPhone = LoanPartyAuth.canonicalCounterpartyPhone(loan),
                 userPhone = currentUserPhone10(),
                 creatorUserId = loan.userId,
                 activeUserId = getActiveUserId(),
-                amendmentPending = loan.amendmentPending
+                amendmentPending = loan.amendmentPending,
+                actionRequestedByPhone = loan.actionRequestedByPhone
             )
             if (check is ValidationResult.Denied) {
                 emitLoanDenied(check)
@@ -2282,14 +2415,21 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 proposedPersonName = "",
                 proposedPersonContact = "",
                 amendmentPending = false,
+                actionRequestedByPhone = "",
                 status = LoanApprovalStatus.MUTUAL_APPROVED,
                 counterpartyApproved = true,
                 updatedAt = System.currentTimeMillis()
             )
             val agreed = applied.copy(agreementText = LoanAgreementService.buildAgreement(applied))
             persistLoan(agreed)
+            dao.markNotificationsReadForLoan(loanId)
             refreshLoanBalance(loanId)
-            _loanActionMessage.emit("Change approved. The agreed amount is now updated.")
+            val latest = dao.getLoanById(loanId) ?: agreed
+            inviteCounterparty(
+                loan = latest,
+                action = LoanInviteService.Action.CHANGE_APPROVED,
+                allowExternalShareIfUnregistered = false
+            )
         }
     }
 
@@ -2300,45 +2440,171 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 _loanActionMessage.emit("There is no change waiting for approval.")
                 return@launchSafe
             }
-            val isCreator = LoanPartyAuth.isCreator(loan.creatorPhone, currentUserPhone10(), loan.userId, getActiveUserId())
-            val isCounterparty = LoanPartyAuth.isCounterparty(
-                loan.personContact.ifBlank { loan.counterpartyContact },
-                currentUserPhone10()
-            )
+            val myPhone = currentUserPhone10()
+            val isCreator = LoanPartyAuth.isCreator(loan.creatorPhone, myPhone, loan.userId, getActiveUserId())
+            val isCounterparty = LoanPartyAuth.isCounterparty(loan, myPhone, getActiveUserId())
             if (!isCreator && !isCounterparty) {
                 _loanActionMessage.emit("Only the creator or counterparty can cancel this change.")
                 return@launchSafe
             }
-            persistLoan(
-                loan.copy(
-                    proposedAmount = 0.0,
-                    proposedNotes = "",
-                    proposedPersonName = "",
-                    proposedPersonContact = "",
-                    amendmentPending = false,
-                    updatedAt = System.currentTimeMillis()
+            val updated = loan.copy(
+                proposedAmount = 0.0,
+                proposedNotes = "",
+                proposedPersonName = "",
+                proposedPersonContact = "",
+                amendmentPending = false,
+                actionRequestedByPhone = "",
+                updatedAt = System.currentTimeMillis()
+            )
+            persistLoan(updated)
+            dao.markNotificationsReadForLoan(loanId)
+            if (isCreator) {
+                _loanActionMessage.emit("Change withdrawn. The agreed amount is unchanged.")
+            } else {
+                inviteCounterparty(
+                    loan = updated,
+                    action = LoanInviteService.Action.CHANGE_DECLINED,
+                    allowExternalShareIfUnregistered = false
                 )
-            )
-            _loanActionMessage.emit(
-                if (isCreator) "Change withdrawn. The agreed amount is unchanged."
-                else "Change declined. The agreed amount is unchanged."
-            )
+            }
         }
     }
 
+    /**
+     * Deletes a Pending (creator-only) or Declined (either party) record after confirmation.
+     * For Closed (SETTLED) records, routes to mutual deletion request flow!
+     */
     fun requestDeleteApproval(loanId: Long) {
         launchSafe {
             val loan = dao.getLoanById(loanId) ?: return@launchSafe
+            if (loan.status == LoanApprovalStatus.SETTLED) {
+                requestClosedLoanDeletion(loanId)
+                return@launchSafe
+            }
             val check = validateLoanLifecycleUseCase.validateDeletePermission(
                 creatorPhone = loan.creatorPhone,
+                counterpartyPhone = LoanPartyAuth.canonicalCounterpartyPhone(loan),
                 userPhone = currentUserPhone10(),
                 creatorUserId = loan.userId,
                 activeUserId = getActiveUserId(),
                 currentStatus = loan.status
             )
             when (check) {
-                is ValidationResult.Valid -> deleteLoan(loanId)
+                is ValidationResult.Valid -> {
+                    val wasPending = validateLoanLifecycleUseCase.isPendingApproval(loan.status)
+                    if (wasPending) {
+                        // Notify counterparty's inbox so stale pending invite is removed cleanly
+                        LoanInviteService.dispatch(
+                            context = app,
+                            loan = loan,
+                            action = LoanInviteService.Action.RECORD_DELETED,
+                            allowExternalShareIfUnregistered = false
+                        )
+                    }
+                    deleteLoan(loanId)
+                    _loanActionMessage.emit(
+                        if (wasPending) "Pending record deleted." else "Declined record deleted."
+                    )
+                }
                 is ValidationResult.Denied -> _loanActionMessage.emit(check.reason)
+            }
+        }
+    }
+
+    /**
+     * Step 1 of Mutual Deletion for Closed (SETTLED) records:
+     * Requests deletion and notifies ONLY the opposite party for confirmation.
+     */
+    fun requestClosedLoanDeletion(loanId: Long) {
+        launchSafe {
+            val loan = dao.getLoanById(loanId) ?: return@launchSafe
+            val myPhone = currentUserPhone10()
+            val check = validateLoanLifecycleUseCase.validateRequestClosedDelete(
+                loan = loan,
+                userPhone = myPhone,
+                activeUserId = getActiveUserId()
+            )
+            if (check is ValidationResult.Denied) {
+                emitLoanDenied(check)
+                return@launchSafe
+            }
+            val updated = loan.copy(
+                deletePending = true,
+                deleteRequestedByPhone = myPhone,
+                updatedAt = System.currentTimeMillis()
+            )
+            persistLoan(updated)
+            inviteCounterparty(
+                loan = updated,
+                action = LoanInviteService.Action.REQUEST_DELETE,
+                allowExternalShareIfUnregistered = false
+            )
+        }
+    }
+
+    /**
+     * Step 2 of Mutual Deletion for Closed (SETTLED) records:
+     * ONLY the opposite party (NOT the requester) can confirm deletion.
+     * Deletes locally & in cloud, and notifies the requester so their device deletes it too!
+     */
+    fun confirmClosedLoanDeletion(loanId: Long) {
+        launchSafe {
+            val loan = dao.getLoanById(loanId) ?: return@launchSafe
+            val myPhone = currentUserPhone10()
+            val check = validateLoanLifecycleUseCase.validateConfirmClosedDelete(
+                loan = loan,
+                userPhone = myPhone,
+                activeUserId = getActiveUserId()
+            )
+            if (check is ValidationResult.Denied) {
+                emitLoanDenied(check)
+                return@launchSafe
+            }
+            val msg = LoanInviteService.dispatch(
+                context = app,
+                loan = loan,
+                action = LoanInviteService.Action.CONFIRM_DELETE,
+                allowExternalShareIfUnregistered = false
+            )
+            dao.markNotificationsReadForLoan(loanId)
+            deleteLoan(loanId)
+            _loanActionMessage.emit(msg)
+        }
+    }
+
+    /**
+     * Opposite party declines a pending mutual deletion request (or requester cancels their own request).
+     */
+    fun declineClosedLoanDeletion(loanId: Long) {
+        launchSafe {
+            val loan = dao.getLoanById(loanId) ?: return@launchSafe
+            val myPhone = currentUserPhone10()
+            val check = validateLoanLifecycleUseCase.validateDeclineOrCancelClosedDelete(
+                loan = loan,
+                userPhone = myPhone,
+                activeUserId = getActiveUserId()
+            )
+            if (check is ValidationResult.Denied) {
+                emitLoanDenied(check)
+                return@launchSafe
+            }
+            val isRequester = loan.deleteRequestedByPhone.isNotBlank() &&
+                LoanPartyAuth.phonesMatch(loan.deleteRequestedByPhone, myPhone)
+            val updated = loan.copy(
+                deletePending = false,
+                deleteRequestedByPhone = "",
+                updatedAt = System.currentTimeMillis()
+            )
+            persistLoan(updated)
+            dao.markNotificationsReadForLoan(loanId)
+            if (isRequester) {
+                _loanActionMessage.emit("Deletion request cancelled.")
+            } else {
+                inviteCounterparty(
+                    loan = updated,
+                    action = LoanInviteService.Action.DECLINE_DELETE,
+                    allowExternalShareIfUnregistered = false
+                )
             }
         }
     }
@@ -2369,6 +2635,7 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                     keysToMark.forEach { k -> CloudSyncPreferences.markLedgerEntryDeleted(app, activeUid, k) }
                 }
             }
+            dao.deleteNotificationByRelated(id, 0L)
             dao.deleteLedgerEntriesByLoanId(id)
             repository.deleteLoanById(id)
             if (loan != null) {
@@ -2380,30 +2647,22 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
     fun submitLedgerEntry(loanId: Long, kind: LoanLedgerKind, amount: Double, notes: String, proofPaths: String) {
         launchSafe {
             val loan = dao.getLoanById(loanId) ?: return@launchSafe
-            if (amount <= 0.0) {
-                _loanActionMessage.emit("Enter an amount greater than zero.")
-                return@launchSafe
-            }
-            val open = loan.status == LoanApprovalStatus.MUTUAL_APPROVED || loan.status == LoanApprovalStatus.APPROVED
-            if (!open || loan.amendmentPending) {
-                _loanActionMessage.emit("Payments can be added only while the main agreement is active and has no pending change.")
-                return@launchSafe
-            }
             val phone = currentUserPhone10()
-            val isCreator = LoanPartyAuth.isCreator(loan.creatorPhone, phone, loan.userId, getActiveUserId())
-            val isCounterparty = LoanPartyAuth.isCounterparty(loan.personContact.ifBlank { loan.counterpartyContact }, phone)
-            if (!isCreator && !isCounterparty) {
-                _loanActionMessage.emit("Only the two people on this record can add a payment.")
+            val activeUid = getActiveUserId()
+            val entries = dao.listLedgerEntries(loanId)
+            val validation = validateLoanLifecycleUseCase.validatePartialPaymentProposal(
+                loan = loan,
+                existingEntries = entries,
+                kind = kind,
+                amount = amount,
+                userPhone = phone,
+                activeUserId = activeUid
+            )
+            if (validation is ValidationResult.Denied) {
+                emitLoanDenied(validation)
                 return@launchSafe
             }
-            val entries = dao.listLedgerEntries(loanId)
-            if (kind == LoanLedgerKind.CLEARING) {
-                val left = (LoanLedgerMath.outstanding(loan.totalAmount, entries) - LoanLedgerMath.reservedClearing(entries)).coerceAtLeast(0.0)
-                if (amount - left > 0.009) {
-                    _loanActionMessage.emit("Remaining is ₹${"%,.0f".format(left)}. A clearing payment cannot be more than that.")
-                    return@launchSafe
-                }
-            }
+            val isCreator = LoanPartyAuth.isCreator(loan, phone, activeUid)
             val entryId = dao.insertLedgerEntry(
                 LoanLedgerEntry(
                     loanId = loanId,
@@ -2412,20 +2671,20 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                     proposerIsCreator = isCreator,
                     kind = kind,
                     amount = amount,
-                    notes = notes,
+                    notes = notes.trim(),
                     proofPaths = proofPaths,
                     status = LoanApprovalStatus.PENDING_APPROVAL
                 )
             )
-            dao.getLedgerEntry(entryId)?.let { saved ->
-                queueCloudAfterLocal { user -> LocalFirstCloudSync.queueLedgerEntry(app, user, saved) }
+            val savedEntry = dao.getLedgerEntry(entryId)
+            if (savedEntry != null) {
+                queueCloudAfterLocal { user -> LocalFirstCloudSync.queueLedgerEntry(app, user, savedEntry) }
             }
-            val label = if (kind == LoanLedgerKind.ADDITIONAL) "extra amount" else "clearing payment"
             inviteCounterparty(
-                loan,
-                LoanInviteService.Action.APPROVE_PAYMENT,
-                entry = dao.getLedgerEntry(entryId),
-                message = "FinMoney $label of ₹${"%,.0f".format(amount)} is waiting for approval. The balance does not change until you approve."
+                loan = loan,
+                action = LoanInviteService.Action.APPROVE_PAYMENT,
+                entry = savedEntry,
+                allowExternalShareIfUnregistered = false
             )
         }
     }
@@ -2434,19 +2693,23 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         launchSafe {
             val entry = dao.getLedgerEntry(entryId) ?: return@launchSafe
             val loan = dao.getLoanById(entry.loanId) ?: return@launchSafe
-            if (!canCounterpartyActOnEntry(loan, entry)) {
-                _loanActionMessage.emit("Only the other person can approve this payment.")
-                return@launchSafe
-            }
-            if (!LoanLedgerMath.isPending(entry.status)) {
-                _loanActionMessage.emit("This payment is not waiting for approval.")
+            val myPhone = currentUserPhone10()
+            val activeUid = getActiveUserId()
+            val check = validateLoanLifecycleUseCase.validatePartialPaymentDecision(
+                entry = entry,
+                loan = loan,
+                userPhone = myPhone,
+                activeUserId = activeUid
+            )
+            if (check is ValidationResult.Denied) {
+                emitLoanDenied(check)
                 return@launchSafe
             }
             val entries = dao.listLedgerEntries(entry.loanId)
             if (entry.kind == LoanLedgerKind.CLEARING) {
                 val after = LoanLedgerMath.outstandingAfter(loan.totalAmount, entries, entry.id, entry.kind, entry.amount)
                 if (!LoanLedgerMath.clearingFits(after)) {
-                    _loanActionMessage.emit("This repayment is now more than the remaining balance.")
+                    _loanActionMessage.emit("This repayment exceeds the remaining pending balance.")
                     return@launchSafe
                 }
             }
@@ -2456,14 +2719,38 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 updatedAt = System.currentTimeMillis()
             )
             dao.updateLedgerEntry(agreed)
-            val myPhone = currentUserPhone10()
-            val otherPhone = LoanPartyAuth.phone10(loan.personContact.ifBlank { loan.counterpartyContact })
+            queueCloudAfterLocal { user -> LocalFirstCloudSync.queueLedgerEntry(app, user, agreed) }
+            dao.deleteNotificationByRelated(loan.id, entry.id)
+
+            // Recompute parent pending balance and AUTO-CLOSE when payment return reaches ₹0!
+            val updatedEntries = dao.listLedgerEntries(loan.id)
+            val newOutstanding = LoanLedgerMath.outstanding(loan.totalAmount, updatedEntries).coerceAtLeast(0.0)
+            val newCleared = LoanLedgerMath.cleared(updatedEntries)
+            val newAdded = LoanLedgerMath.added(updatedEntries)
+            val autoClosed = newOutstanding <= 0.01 &&
+                validateLoanLifecycleUseCase.isMutuallyAgreed(loan.status)
+
+            val updatedLoan = loan.copy(
+                outstandingAmount = if (autoClosed) 0.0 else newOutstanding,
+                paidAmount = newCleared,
+                settledAmount = if (autoClosed) (loan.totalAmount + newAdded) else newCleared,
+                status = if (autoClosed) LoanApprovalStatus.SETTLED else loan.status,
+                updatedAt = System.currentTimeMillis()
+            )
+            persistLoan(updatedLoan)
+
+            val otherPhone = LoanPartyAuth.oppositePartyPhone(loan, myPhone, activeUid)
             launchSafe(Dispatchers.IO) {
                 LoanInviteService.deleteLedgerEntryInboxInvites(app, loan, entry, listOf(myPhone, otherPhone))
             }
-            dao.deleteNotificationByRelated(loan.id, entry.id)
-            refreshLoanBalance(loan.id)
-            _loanActionMessage.emit("Payment approved. The balance is updated.")
+
+            // Notify ONLY the proposer (opposite party) about approval (or auto-closure)!
+            inviteCounterparty(
+                loan = updatedLoan,
+                action = if (autoClosed) LoanInviteService.Action.RECORD_CLOSED else LoanInviteService.Action.PAYMENT_APPROVED,
+                entry = agreed,
+                allowExternalShareIfUnregistered = false
+            )
         }
     }
 
@@ -2472,22 +2759,59 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
             val entry = dao.getLedgerEntry(entryId) ?: return@launchSafe
             val loan = dao.getLoanById(entry.loanId) ?: return@launchSafe
             val phone = currentUserPhone10()
-            val isProposer = isLedgerProposer(loan, entry, phone)
-            val isOther = canCounterpartyActOnEntry(loan, entry)
-            if (!isProposer && !isOther) {
-                _loanActionMessage.emit("Only the two people on this record can decline this payment.")
+            val activeUid = getActiveUserId()
+            val isProposer = LoanPartyAuth.isEntryProposer(entry, loan, phone, activeUid)
+            if (isProposer) {
+                // Proposer withdrawing their own pending entry
+                withdrawPendingLedgerEntry(entryId)
+                return@launchSafe
+            }
+            val check = validateLoanLifecycleUseCase.validatePartialPaymentDecision(
+                entry = entry,
+                loan = loan,
+                userPhone = phone,
+                activeUserId = activeUid
+            )
+            if (check is ValidationResult.Denied) {
+                emitLoanDenied(check)
+                return@launchSafe
+            }
+            val declined = entry.copy(
+                status = LoanApprovalStatus.REJECTED,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.updateLedgerEntry(declined)
+            queueCloudAfterLocal { user -> LocalFirstCloudSync.queueLedgerEntry(app, user, declined) }
+            dao.deleteNotificationByRelated(loan.id, entry.id)
+
+            // Notify ONLY the proposer that their partial payment was declined!
+            inviteCounterparty(
+                loan = loan,
+                action = LoanInviteService.Action.PAYMENT_DECLINED,
+                entry = declined,
+                allowExternalShareIfUnregistered = false
+            )
+        }
+    }
+
+    fun withdrawPendingLedgerEntry(entryId: Long) {
+        launchSafe {
+            val entry = dao.getLedgerEntry(entryId) ?: return@launchSafe
+            val loan = dao.getLoanById(entry.loanId) ?: return@launchSafe
+            val myPhone = currentUserPhone10()
+            val activeUid = getActiveUserId()
+            if (!LoanPartyAuth.isEntryProposer(entry, loan, myPhone, activeUid)) {
+                _loanActionMessage.emit("Only the person who added this pending payment can withdraw it.")
                 return@launchSafe
             }
             if (!LoanLedgerMath.isPending(entry.status)) {
-                _loanActionMessage.emit("This payment is not waiting for approval.")
+                _loanActionMessage.emit("Only pending payments can be withdrawn.")
                 return@launchSafe
             }
-            dao.updateLedgerEntry(
-                entry.copy(status = LoanApprovalStatus.REJECTED, updatedAt = System.currentTimeMillis())
-            )
-            val activeUid = getActiveUserId()
+            val otherPhone = LoanPartyAuth.oppositePartyPhone(loan, myPhone, activeUid)
+            dao.deleteLedgerEntry(entryId)
             val loanCid = loan.cloudId.ifBlank { "loan_${loan.id}" }
-            val keysToMark = listOf(
+            listOf(
                 "loan_${loanCid}_entry_${entry.id}",
                 "loan_${loan.id}_entry_${entry.id}",
                 "loan_${loanCid}_entry_${entry.amount}_${entry.createdAt}",
@@ -2495,18 +2819,21 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 "entry_${entry.id}",
                 "loan_entry_${loan.id}_${entry.id}",
                 "loan_entry_${loanCid}_${entry.id}"
-            )
-            keysToMark.forEach { k -> CloudSyncPreferences.markLedgerEntryDeleted(app, activeUid, k) }
+            ).forEach { k -> CloudSyncPreferences.markLedgerEntryDeleted(app, activeUid, k) }
 
             queueCloudAfterLocal { user -> LocalFirstCloudSync.queueLedgerEntryDeletion(app, user, entry) }
-
-            val myPhone = currentUserPhone10()
-            val otherPhone = LoanPartyAuth.phone10(loan.personContact.ifBlank { loan.counterpartyContact })
             launchSafe(Dispatchers.IO) {
                 LoanInviteService.deleteLedgerEntryInboxInvites(app, loan, entry, listOf(myPhone, otherPhone))
+                LoanInviteService.dispatch(
+                    context = app,
+                    loan = loan,
+                    action = LoanInviteService.Action.RECORD_DELETED,
+                    entry = entry,
+                    allowExternalShareIfUnregistered = false
+                )
             }
             dao.deleteNotificationByRelated(loan.id, entry.id)
-            _loanActionMessage.emit(if (isProposer) "Payment withdrawn." else "Payment declined. The balance is unchanged.")
+            _loanActionMessage.emit("Pending payment withdrawn.")
         }
     }
 
@@ -2514,7 +2841,8 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         launchSafe {
             val entry = dao.getLedgerEntry(entryId) ?: return@launchSafe
             val loan = dao.getLoanById(entry.loanId) ?: return@launchSafe
-            if (!isLedgerProposer(loan, entry, currentUserPhone10())) {
+            val phone = currentUserPhone10()
+            if (!LoanPartyAuth.isEntryProposer(entry, loan, phone, getActiveUserId())) {
                 _loanActionMessage.emit("Only the person who added this payment can edit it.")
                 return@launchSafe
             }
@@ -2523,7 +2851,7 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 return@launchSafe
             }
             if (loan.status == LoanApprovalStatus.SETTLED || loan.status == LoanApprovalStatus.PENDING_SETTLEMENT) {
-                _loanActionMessage.emit("This record is closing, so payments cannot be edited.")
+                _loanActionMessage.emit("This record is closed or closing, so payments cannot be edited.")
                 return@launchSafe
             }
             val entries = dao.listLedgerEntries(entry.loanId)
@@ -2533,20 +2861,20 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                     _loanActionMessage.emit("That amount would clear more than the remaining balance.")
                     return@launchSafe
                 }
-                dao.updateLedgerEntry(
-                    entry.copy(
-                        proposedAmount = newAmount,
-                        proposedNotes = newNotes,
-                        proposedProofPaths = newProofs ?: entry.proofPaths,
-                        amendmentPending = true,
-                        updatedAt = System.currentTimeMillis()
-                    )
+                val amended = entry.copy(
+                    proposedAmount = newAmount,
+                    proposedNotes = newNotes,
+                    proposedProofPaths = newProofs ?: entry.proofPaths,
+                    amendmentPending = true,
+                    updatedAt = System.currentTimeMillis()
                 )
+                dao.updateLedgerEntry(amended)
                 inviteCounterparty(
-                    loan,
-                    LoanInviteService.Action.APPROVE_PAYMENT,
-                    entry = dao.getLedgerEntry(entryId),
-                    message = "A payment change from ₹${"%,.0f".format(entry.amount)} to ₹${"%,.0f".format(newAmount)} is waiting. The balance keeps the old amount until you approve."
+                    loan = loan,
+                    action = LoanInviteService.Action.APPROVE_PAYMENT,
+                    entry = amended,
+                    message = "A payment change from ₹${"%,.0f".format(entry.amount)} to ₹${"%,.0f".format(newAmount)} is waiting for your approval.",
+                    allowExternalShareIfUnregistered = false
                 )
             } else if (LoanLedgerMath.isPending(entry.status)) {
                 if (entry.kind == LoanLedgerKind.CLEARING) {
@@ -2556,15 +2884,19 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                         return@launchSafe
                     }
                 }
-                dao.updateLedgerEntry(
-                    entry.copy(
-                        amount = newAmount,
-                        notes = newNotes,
-                        proofPaths = newProofs ?: entry.proofPaths,
-                        updatedAt = System.currentTimeMillis()
-                    )
+                val updated = entry.copy(
+                    amount = newAmount,
+                    notes = newNotes,
+                    proofPaths = newProofs ?: entry.proofPaths,
+                    updatedAt = System.currentTimeMillis()
                 )
-                _loanActionMessage.emit("Payment updated. It still needs the other person's approval.")
+                dao.updateLedgerEntry(updated)
+                inviteCounterparty(
+                    loan = loan,
+                    action = LoanInviteService.Action.APPROVE_PAYMENT,
+                    entry = updated,
+                    allowExternalShareIfUnregistered = false
+                )
             } else {
                 _loanActionMessage.emit("This payment cannot be edited.")
             }
@@ -2580,7 +2912,7 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 return@launchSafe
             }
             if (!canCounterpartyActOnEntry(loan, entry)) {
-                _loanActionMessage.emit("Only the other person can approve this change.")
+                _loanActionMessage.emit("Only the other party can approve this change.")
                 return@launchSafe
             }
             val entries = dao.listLedgerEntries(entry.loanId)
@@ -2601,9 +2933,16 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 amendmentPending = false,
                 updatedAt = System.currentTimeMillis()
             )
-            dao.updateLedgerEntry(applied.copy(agreementText = LoanAgreementService.entryAgreement(loan, applied)))
+            val agreed = applied.copy(agreementText = LoanAgreementService.entryAgreement(loan, applied))
+            dao.updateLedgerEntry(agreed)
             refreshLoanBalance(loan.id)
-            _loanActionMessage.emit("Payment change approved. The balance is updated.")
+            val latest = dao.getLoanById(loan.id) ?: loan
+            inviteCounterparty(
+                loan = latest,
+                action = if (latest.status == LoanApprovalStatus.SETTLED) LoanInviteService.Action.RECORD_CLOSED else LoanInviteService.Action.PAYMENT_APPROVED,
+                entry = agreed,
+                allowExternalShareIfUnregistered = false
+            )
         }
     }
 
@@ -2613,7 +2952,7 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
             val loan = dao.getLoanById(entry.loanId) ?: return@launchSafe
             if (!entry.amendmentPending) return@launchSafe
             val phone = currentUserPhone10()
-            if (!isLedgerProposer(loan, entry, phone) && !canCounterpartyActOnEntry(loan, entry)) {
+            if (!LoanPartyAuth.isEntryProposer(entry, loan, phone, getActiveUserId()) && !canCounterpartyActOnEntry(loan, entry)) {
                 _loanActionMessage.emit("Only the two people on this record can cancel this change.")
                 return@launchSafe
             }
@@ -2634,22 +2973,35 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         launchSafe {
             val entry = dao.getLedgerEntry(entryId) ?: return@launchSafe
             val loan = dao.getLoanById(entry.loanId) ?: return@launchSafe
-            if (!isLedgerProposer(loan, entry, currentUserPhone10())) {
-                _loanActionMessage.emit("Only the person who added this payment can delete it.")
-                return@launchSafe
-            }
-            val canDelete = LoanLedgerMath.isPending(entry.status) ||
-                entry.status == LoanApprovalStatus.REJECTED ||
-                loan.status == LoanApprovalStatus.SETTLED
-            if (!canDelete) {
-                _loanActionMessage.emit("An approved payment stays on the record until both parties settle it.")
-                return@launchSafe
-            }
-            dao.deleteLedgerEntry(entryId)
-
+            val myPhone = currentUserPhone10()
             val activeUid = getActiveUserId()
+            val isProposer = LoanPartyAuth.isEntryProposer(entry, loan, myPhone, activeUid)
+            val isParticipant = LoanPartyAuth.isParticipant(loan, myPhone, activeUid)
+
+            val allowed = when {
+                entry.status == LoanApprovalStatus.REJECTED -> isParticipant
+                LoanLedgerMath.isPending(entry.status) -> isProposer
+                else -> false
+            }
+            if (!allowed) {
+                _loanActionMessage.emit(
+                    if (LoanLedgerMath.countsTowardBalance(entry.status)) {
+                        "Approved payment entries cannot be deleted individually."
+                    } else {
+                        "Only the person who added this pending payment can delete it."
+                    }
+                )
+                return@launchSafe
+            }
+
+            if (LoanLedgerMath.isPending(entry.status) && isProposer) {
+                withdrawPendingLedgerEntry(entryId)
+                return@launchSafe
+            }
+
+            dao.deleteLedgerEntry(entryId)
             val loanCid = loan.cloudId.ifBlank { "loan_${loan.id}" }
-            val keysToMark = listOf(
+            listOf(
                 "loan_${loanCid}_entry_${entry.id}",
                 "loan_${loan.id}_entry_${entry.id}",
                 "loan_${loanCid}_entry_${entry.amount}_${entry.createdAt}",
@@ -2657,57 +3009,49 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 "entry_${entry.id}",
                 "loan_entry_${loan.id}_${entry.id}",
                 "loan_entry_${loanCid}_${entry.id}"
-            )
-            keysToMark.forEach { k -> CloudSyncPreferences.markLedgerEntryDeleted(app, activeUid, k) }
+            ).forEach { k -> CloudSyncPreferences.markLedgerEntryDeleted(app, activeUid, k) }
 
-            // Purge any pending upload outbox items for this entry so it isn't re-created
             try {
                 dao.deleteCloudSyncOutboxEntry(activeUid, "loan_ledger", "loan_entry_${loan.id}_${entry.id}")
                 dao.deleteCloudSyncOutboxEntry(activeUid, "loan_ledger", "loan_entry_${loanCid}_${entry.id}")
             } catch (_: Exception) {}
 
             queueCloudAfterLocal { user -> LocalFirstCloudSync.queueLedgerEntryDeletion(app, user, entry) }
-
-            val myPhone = currentUserPhone10()
-            val otherPhone = LoanPartyAuth.phone10(loan.personContact.ifBlank { loan.counterpartyContact })
+            val otherPhone = LoanPartyAuth.oppositePartyPhone(loan, myPhone, activeUid)
             launchSafe(Dispatchers.IO) {
                 LoanInviteService.deleteLedgerEntryInboxInvites(app, loan, entry, listOf(myPhone, otherPhone))
             }
             dao.deleteNotificationByRelated(loan.id, entry.id)
-
             refreshLoanBalance(loan.id)
-            _loanActionMessage.emit("Payment deleted.")
-        }
-    }
-
-    private fun isLedgerProposer(loan: LoanTransaction, entry: LoanLedgerEntry, phone: String): Boolean {
-        return if (entry.proposerIsCreator) {
-            LoanPartyAuth.isCreator(loan.creatorPhone, phone, loan.userId, getActiveUserId())
-        } else {
-            LoanPartyAuth.isCounterparty(loan.personContact.ifBlank { loan.counterpartyContact }, phone)
+            _loanActionMessage.emit("Declined payment entry deleted.")
         }
     }
 
     private suspend fun canCounterpartyActOnEntry(loan: LoanTransaction, entry: LoanLedgerEntry): Boolean {
         val phone = currentUserPhone10()
-        val creator = LoanPartyAuth.isCreator(loan.creatorPhone, phone, loan.userId, getActiveUserId())
-        val counterparty = LoanPartyAuth.isCounterparty(loan.personContact.ifBlank { loan.counterpartyContact }, phone)
-        if (creator && counterparty) return false
-        return if (entry.proposerIsCreator) counterparty else creator
+        val activeUid = getActiveUserId()
+        if (!LoanPartyAuth.isParticipant(loan, phone, activeUid)) return false
+        return !LoanPartyAuth.isEntryProposer(entry, loan, phone, activeUid)
     }
 
     private suspend fun refreshLoanBalance(loanId: Long) {
         val loan = dao.getLoanById(loanId) ?: return
         val entries = dao.listLedgerEntries(loanId)
         val closed = loan.status == LoanApprovalStatus.SETTLED || loan.status == LoanApprovalStatus.REJECTED
-        val outstanding = if (closed) 0.0 else LoanLedgerMath.outstanding(loan.totalAmount, entries).coerceAtLeast(0.0)
+        val computedOutstanding = LoanLedgerMath.outstanding(loan.totalAmount, entries).coerceAtLeast(0.0)
         val cleared = LoanLedgerMath.cleared(entries)
         val added = LoanLedgerMath.added(entries)
+        val shouldAutoClose = !closed &&
+            validateLoanLifecycleUseCase.isMutuallyAgreed(loan.status) &&
+            computedOutstanding <= 0.01
+        val finalStatus = if (shouldAutoClose) LoanApprovalStatus.SETTLED else loan.status
+        val finalOutstanding = if (closed || shouldAutoClose) 0.0 else computedOutstanding
         persistLoan(
             loan.copy(
-                outstandingAmount = outstanding,
+                status = finalStatus,
+                outstandingAmount = finalOutstanding,
                 paidAmount = cleared,
-                settledAmount = if (loan.status == LoanApprovalStatus.SETTLED) loan.totalAmount + added else cleared,
+                settledAmount = if (finalStatus == LoanApprovalStatus.SETTLED) loan.totalAmount + added else cleared,
                 updatedAt = System.currentTimeMillis()
             )
         )
@@ -3130,14 +3474,25 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         queueCloudAfterLocal { LocalFirstCloudSync.queueLoan(app, it, loan) }
     }
 
+    private var loanInboxListener: com.google.firebase.firestore.ListenerRegistration? = null
+    private var loanInboxListeningPhone: String = ""
+
     private suspend fun inviteCounterparty(
         loan: LoanTransaction,
         action: LoanInviteService.Action,
         entry: LoanLedgerEntry? = null,
-        message: String? = null
+        message: String? = null,
+        allowExternalShareIfUnregistered: Boolean = (action == LoanInviteService.Action.APPROVE_RECORD)
     ) {
-        val result = LoanInviteService.dispatch(app, loan, action, entry, message)
-        notifyUser(result)
+        val result = LoanInviteService.dispatch(
+            context = app,
+            loan = loan,
+            action = action,
+            entry = entry,
+            messageOverride = message,
+            allowExternalShareIfUnregistered = allowExternalShareIfUnregistered
+        )
+        _loanActionMessage.emit(result)
     }
 
     fun markNotificationRead(notificationId: Long) {
@@ -3158,9 +3513,31 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         launchSafe(Dispatchers.IO) {
             try {
                 LoanInviteService.pullInbox(app)
+                attachLoanInboxListenerIfReady()
             } catch (e: Exception) {
                 Log.w("FinMoneyViewModel", "Loan inbox pull skipped: ${e.message}")
             }
+        }
+    }
+
+    private suspend fun attachLoanInboxListenerIfReady() {
+        val phone = currentUserPhone10()
+        if (phone.length != 10) return
+        if (phone == loanInboxListeningPhone && loanInboxListener != null) return
+        try {
+            loanInboxListener?.remove()
+            loanInboxListeningPhone = phone
+            loanInboxListener = userCloudRepository.observePhoneInbox(phone) {
+                launchSafe(Dispatchers.IO) {
+                    try {
+                        LoanInviteService.pullInbox(app)
+                    } catch (e: Exception) {
+                        Log.w("FinMoneyViewModel", "Live inbox pull failed: ${e.message}")
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            Log.w("FinMoneyViewModel", "Unable to start live loan inbox listener: ${e.message}")
         }
     }
 
@@ -3347,6 +3724,8 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         super.onCleared()
         try {
+            loanInboxListener?.remove()
+            loanInboxListener = null
             com.google.firebase.Firebase.auth.removeAuthStateListener(authStateListener)
         } catch (e: Throwable) {
             Log.w("FinMoneyViewModel", "Error unregistering auth state listener: ${e.message}")

@@ -61,12 +61,20 @@ object SimilarTransactionsManager {
         pendingList: List<BankTransactionRecord>,
         debitList: List<DebitItem> = emptyList()
     ): SimilarTransactionsPrompt? {
-        val patternKey = AdaptiveLearningEngine.extractPatternKey(
-            merchant = newTitle.ifBlank { editedTx.merchant },
+        // Extract candidate keys from ORIGINAL message counterparty first (never from the newly renamed title!)
+        val sourceKeys = AdaptiveLearningEngine.extractCandidatePatternKeys(
+            merchant = if (editedTx.originalText.isNotBlank()) "" else editedTx.merchant,
             rawText = editedTx.originalText,
             sender = editedTx.bankName
-        )
-        if (patternKey.isBlank() || patternKey == "unknown") return null
+        ).ifEmpty {
+            AdaptiveLearningEngine.extractCandidatePatternKeys(
+                merchant = editedTx.merchant,
+                rawText = "",
+                sender = editedTx.bankName
+            )
+        }
+        val patternKey = sourceKeys.firstOrNull().orEmpty()
+        if (!AdaptiveLearningEngine.isValidPatternKey(patternKey)) return null
 
         val merchantDisplayName = newTitle.trim().ifBlank {
             editedTx.merchant.trim().ifBlank { patternKey.replaceFirstChar { it.uppercase() } }
@@ -74,16 +82,21 @@ object SimilarTransactionsManager {
 
         val candidates = mutableListOf<SimilarTransactionCandidate>()
 
-        // 1. Scan other pending transactions
+        // 1. Scan other pending transactions using strict counterparty pattern key matching
         for (tx in pendingList) {
             if (tx.id == editedTx.id) continue
-            val txPattern = AdaptiveLearningEngine.extractPatternKey(
-                merchant = tx.merchant,
+            val txKeys = AdaptiveLearningEngine.extractCandidatePatternKeys(
+                merchant = if (tx.originalText.isNotBlank()) "" else tx.merchant,
                 rawText = tx.originalText,
                 sender = tx.bankName
-            )
-            val isMatch = txPattern == patternKey ||
-                (patternKey.length >= 3 && (tx.merchant.contains(patternKey, ignoreCase = true) || tx.originalText.contains(patternKey, ignoreCase = true)))
+            ).ifEmpty {
+                AdaptiveLearningEngine.extractCandidatePatternKeys(
+                    merchant = tx.merchant,
+                    rawText = "",
+                    sender = tx.bankName
+                )
+            }
+            val isMatch = AdaptiveLearningEngine.hasMatchingPatternKey(sourceKeys, txKeys)
 
             if (isMatch) {
                 val categoryDiffers = !tx.category.equals(newCategory, ignoreCase = true)
@@ -104,14 +117,13 @@ object SimilarTransactionsManager {
             }
         }
 
-        // 2. Scan recent historical debits
+        // 2. Scan recent historical debits using strict counterparty pattern key matching
         for (debit in debitList) {
-            val debitPattern = AdaptiveLearningEngine.extractPatternKey(
+            val debitKeys = AdaptiveLearningEngine.extractCandidatePatternKeys(
                 merchant = debit.title,
                 rawText = debit.notes
             )
-            val isMatch = debitPattern == patternKey ||
-                (patternKey.length >= 3 && (debit.title.contains(patternKey, ignoreCase = true) || debit.notes.contains(patternKey, ignoreCase = true)))
+            val isMatch = AdaptiveLearningEngine.hasMatchingPatternKey(sourceKeys, debitKeys)
 
             if (isMatch) {
                 val categoryDiffers = !debit.category.equals(newCategory, ignoreCase = true)
@@ -155,11 +167,14 @@ object SimilarTransactionsManager {
         pendingList: List<BankTransactionRecord>,
         debitList: List<DebitItem>
     ): SimilarTransactionsPrompt? {
-        val patternKey = AdaptiveLearningEngine.extractPatternKey(
-            merchant = newDebit.title.ifBlank { oldDebit.title },
-            rawText = "${newDebit.notes} ${oldDebit.notes}"
+        // Extract candidate keys from ORIGINAL debit counterparty (oldDebit.notes / oldDebit.title), never newDebit.title
+        val sourceNotes = oldDebit.notes.ifBlank { newDebit.notes }
+        val sourceKeys = AdaptiveLearningEngine.extractCandidatePatternKeys(
+            merchant = oldDebit.title,
+            rawText = sourceNotes
         )
-        if (patternKey.isBlank() || patternKey == "unknown") return null
+        val patternKey = sourceKeys.firstOrNull().orEmpty()
+        if (!AdaptiveLearningEngine.isValidPatternKey(patternKey)) return null
 
         val merchantDisplayName = newDebit.title.trim().ifBlank {
             oldDebit.title.trim().ifBlank { patternKey.replaceFirstChar { it.uppercase() } }
@@ -167,15 +182,14 @@ object SimilarTransactionsManager {
 
         val candidates = mutableListOf<SimilarTransactionCandidate>()
 
-        // 1. Scan other historical debits
+        // 1. Scan other historical debits using strict counterparty pattern key matching
         for (debit in debitList) {
             if (debit.id == newDebit.id) continue
-            val debitPattern = AdaptiveLearningEngine.extractPatternKey(
+            val debitKeys = AdaptiveLearningEngine.extractCandidatePatternKeys(
                 merchant = debit.title,
                 rawText = debit.notes
             )
-            val isMatch = debitPattern == patternKey ||
-                (patternKey.length >= 3 && (debit.title.contains(patternKey, ignoreCase = true) || debit.notes.contains(patternKey, ignoreCase = true)))
+            val isMatch = AdaptiveLearningEngine.hasMatchingPatternKey(sourceKeys, debitKeys)
 
             if (isMatch) {
                 val categoryDiffers = !debit.category.equals(newDebit.category, ignoreCase = true)
@@ -199,15 +213,20 @@ object SimilarTransactionsManager {
             }
         }
 
-        // 2. Scan pending bank transactions
+        // 2. Scan pending bank transactions using strict counterparty pattern key matching
         for (tx in pendingList) {
-            val txPattern = AdaptiveLearningEngine.extractPatternKey(
-                merchant = tx.merchant,
+            val txKeys = AdaptiveLearningEngine.extractCandidatePatternKeys(
+                merchant = if (tx.originalText.isNotBlank()) "" else tx.merchant,
                 rawText = tx.originalText,
                 sender = tx.bankName
-            )
-            val isMatch = txPattern == patternKey ||
-                (patternKey.length >= 3 && (tx.merchant.contains(patternKey, ignoreCase = true) || tx.originalText.contains(patternKey, ignoreCase = true)))
+            ).ifEmpty {
+                AdaptiveLearningEngine.extractCandidatePatternKeys(
+                    merchant = tx.merchant,
+                    rawText = "",
+                    sender = tx.bankName
+                )
+            }
+            val isMatch = AdaptiveLearningEngine.hasMatchingPatternKey(sourceKeys, txKeys)
 
             if (isMatch) {
                 val categoryDiffers = !tx.category.equals(newDebit.category, ignoreCase = true)
@@ -289,30 +308,32 @@ object SimilarTransactionsManager {
             }
         }
 
-        // Also ensure the learned rule reflects this comprehensive update
-        try {
-            val existing = dao.getLearnedRuleByPattern(prompt.patternKey, userId)
-            val updatedRule = LearnedTransactionRule(
-                id = existing?.id ?: 0L,
-                userId = userId,
-                patternKey = prompt.patternKey,
-                merchantDisplayName = prompt.merchantName,
-                matchType = if (prompt.patternKey.contains("@")) "VPA" else "MERCHANT",
-                learnedCategory = prompt.newCategory,
-                learnedCustomCategoryName = prompt.newCustomCategoryName.ifBlank { existing?.learnedCustomCategoryName ?: "" },
-                learnedTitle = prompt.newTitle.ifBlank { existing?.learnedTitle ?: prompt.merchantName },
-                learnedTags = prompt.newTags.ifBlank { existing?.learnedTags ?: "" },
-                isAutoIgnored = false,
-                rejectCount = 0,
-                approveCount = (existing?.approveCount ?: 0) + updatedCount,
-                editCount = (existing?.editCount ?: 0) + 1,
-                notes = "Bulk updated $updatedCount similar transaction(s) by user",
-                lastAppliedTimestamp = System.currentTimeMillis(),
-                updatedAt = System.currentTimeMillis()
-            )
-            dao.insertOrUpdateLearnedRule(updatedRule)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed updating learned rule after bulk update: ${e.message}")
+        // Also ensure the learned rule reflects this comprehensive update (only for valid counterparty keys)
+        if (AdaptiveLearningEngine.isValidPatternKey(prompt.patternKey)) {
+            try {
+                val existing = dao.getLearnedRuleByPattern(prompt.patternKey, userId)
+                val updatedRule = LearnedTransactionRule(
+                    id = existing?.id ?: 0L,
+                    userId = userId,
+                    patternKey = prompt.patternKey,
+                    merchantDisplayName = existing?.merchantDisplayName?.takeIf { it.isNotBlank() } ?: prompt.merchantName,
+                    matchType = if (prompt.patternKey.contains("@")) "VPA" else "MERCHANT",
+                    learnedCategory = prompt.newCategory,
+                    learnedCustomCategoryName = prompt.newCustomCategoryName.ifBlank { existing?.learnedCustomCategoryName ?: "" },
+                    learnedTitle = prompt.newTitle.ifBlank { existing?.learnedTitle ?: prompt.merchantName },
+                    learnedTags = prompt.newTags.ifBlank { existing?.learnedTags ?: "" },
+                    isAutoIgnored = false,
+                    rejectCount = 0,
+                    approveCount = (existing?.approveCount ?: 0) + updatedCount,
+                    editCount = (existing?.editCount ?: 0) + 1,
+                    notes = "Bulk updated $updatedCount similar transaction(s) by user",
+                    lastAppliedTimestamp = System.currentTimeMillis(),
+                    updatedAt = System.currentTimeMillis()
+                )
+                dao.insertOrUpdateLearnedRule(updatedRule)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed updating learned rule after bulk update: ${e.message}")
+            }
         }
 
         return updatedCount

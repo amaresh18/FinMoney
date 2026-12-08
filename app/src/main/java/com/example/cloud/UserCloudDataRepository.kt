@@ -4,6 +4,7 @@ import android.util.Log
 import com.example.data.model.UserProfile
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.tasks.await
 
@@ -178,6 +179,27 @@ class UserCloudDataRepository(
         } catch (e: Exception) {
             Log.w(TAG, "Phone inbox list failed: ${e.message}")
             emptyList()
+        }
+    }
+
+    fun observePhoneInbox(phone10: String, onUpdate: () -> Unit): ListenerRegistration? {
+        if (phone10.length != 10) return null
+        return try {
+            firestore.collection("loan_inbox_by_phone")
+                .document(phone10)
+                .collection("items")
+                .addSnapshotListener { snap, error ->
+                    if (error != null) {
+                        Log.w(TAG, "Phone inbox listener error: ${error.message}")
+                        return@addSnapshotListener
+                    }
+                    if (snap != null && !snap.isEmpty) {
+                        onUpdate()
+                    }
+                }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to attach phone inbox listener: ${e.message}")
+            null
         }
     }
 

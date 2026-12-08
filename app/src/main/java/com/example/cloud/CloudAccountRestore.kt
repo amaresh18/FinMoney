@@ -245,9 +245,12 @@ object CloudAccountRestore {
                         LoanLedgerEntry(
                             loanId = loanId,
                             userId = uid,
+                            proposerPhone = str(data["proposerPhone"]),
+                            proposerIsCreator = bool(data["proposerIsCreator"]),
                             kind = kind,
                             amount = amount,
                             notes = str(data["notes"]),
+                            agreementText = str(data["agreementText"]),
                             status = status,
                             createdAt = if (createdAt > 0) createdAt else System.currentTimeMillis(),
                             updatedAt = lng(data["updatedAt"]).takeIf { it > 0 } ?: System.currentTimeMillis()
@@ -369,20 +372,34 @@ object CloudAccountRestore {
     private fun bool(v: Any?) = v == true || v == "true" || v == 1 || v == 1L
 
     private fun loanFromCloud(uid: String, cloudId: String, data: Map<String, Any?>): LoanTransaction {
+        val total = num(data["totalAmount"])
         return LoanTransaction(
             userId = uid,
             cloudId = cloudId,
             personName = str(data["personName"]),
             personContact = str(data["personContact"]),
+            counterpartyName = str(data["counterpartyName"]).ifBlank { str(data["personName"]) },
+            counterpartyContact = str(data["counterpartyContact"]).ifBlank { str(data["personContact"]) },
             type = loanType(data["type"]),
-            totalAmount = num(data["totalAmount"]),
+            totalAmount = total,
+            principalAmount = num(data["principalAmount"]).takeIf { it > 0.0 } ?: total,
             outstandingAmount = num(data["outstandingAmount"]),
             paidAmount = num(data["paidAmount"]),
+            settledAmount = num(data["settledAmount"]),
+            interestRatePercent = num(data["interestRatePercent"]),
+            startDateTimestamp = lng(data["startDateTimestamp"]).takeIf { it > 0 } ?: System.currentTimeMillis(),
+            dueDateTimestamp = lng(data["dueDateTimestamp"]).takeIf { it > 0 },
             status = loanStatus(data["status"]),
             counterpartyApproved = bool(data["counterpartyApproved"]),
             amendmentPending = bool(data["amendmentPending"]),
+            proposedAmount = num(data["proposedAmount"]),
+            proposedNotes = str(data["proposedNotes"]),
             notes = str(data["notes"]),
+            agreementText = str(data["agreementText"]),
             creatorPhone = str(data["creatorPhone"]),
+            deletePending = bool(data["deletePending"]),
+            deleteRequestedByPhone = str(data["deleteRequestedByPhone"]),
+            actionRequestedByPhone = str(data["actionRequestedByPhone"]),
             updatedAt = lng(data["updatedAt"]).takeIf { it > 0 } ?: System.currentTimeMillis(),
             createdAt = lng(data["createdAt"]).takeIf { it > 0 } ?: System.currentTimeMillis()
         )

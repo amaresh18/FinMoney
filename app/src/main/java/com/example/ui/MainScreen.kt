@@ -449,13 +449,13 @@ fun MainScreen(
                     NavigationBarItem(
                         icon = {
                             Icon(
-                                imageVector = if (selectedTab == 3 && !showProfileScreen) Icons.Filled.ReceiptLong else Icons.Outlined.ReceiptLong,
-                                contentDescription = "My Bills"
+                                imageVector = if (selectedTab == 3 && !showProfileScreen) Icons.Filled.AccountBalance else Icons.Outlined.AccountBalance,
+                                contentDescription = "Services"
                             )
                         },
                         label = {
                             Text(
-                                "My Bills",
+                                "Services",
                                 style = MaterialTheme.typography.labelSmall,
                                 maxLines = 1,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -464,6 +464,7 @@ fun MainScreen(
                         },
                         selected = selectedTab == 3 && !overlayObscuresMainContent && !showProfileScreen,
                         onClick = { navigateToTab(3) },
+                        modifier = Modifier.testTag("nav_services_tab"),
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = IndBlue,
                             selectedTextColor = IndBlue,
@@ -537,8 +538,8 @@ fun MainScreen(
                         viewModel = viewModel,
                         onBackToDashboard = { selectedTab = 0 }
                     )
-                    3 -> MyBillsScreen(
-                        viewModel = viewModel,
+                    3 -> BankSathiServicesScreen(
+                        finMoneyViewModel = viewModel,
                         onBack = { selectedTab = 0 }
                     )
                 }

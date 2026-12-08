@@ -40,7 +40,7 @@ import java.util.Locale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.collectLatest
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LentBorrowedScreen(
     viewModel: FinMoneyViewModel,
@@ -119,6 +119,7 @@ fun LentBorrowedScreen(
     }
 
     LaunchedEffect(Unit) {
+        viewModel.pullLoanInboxAsync()
         viewModel.loanActionMessage.collectLatest { msg ->
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
         }
@@ -134,6 +135,8 @@ fun LentBorrowedScreen(
     var editNameStr by remember { mutableStateOf("") }
     var editPhoneStr by remember { mutableStateOf("") }
     var loanPendingDelete by remember { mutableStateOf<LoanTransaction?>(null) }
+    var loanPendingRequestMutualDelete by remember { mutableStateOf<LoanTransaction?>(null) }
+    var loanPendingConfirmMutualDelete by remember { mutableStateOf<LoanTransaction?>(null) }
 
     val totalLent = remember(loans, ledgerEntries) {
         loans.filter { (it.type == LoanType.LENT || it.type == LoanType.GIVEN) && it.status != LoanApprovalStatus.REJECTED && it.status != LoanApprovalStatus.SETTLED }
@@ -287,17 +290,25 @@ fun LentBorrowedScreen(
                                         )
                                     }
 
-                                    val isCreator = LoanPartyAuth.isCreator(
-                                        loan.creatorPhone,
-                                        myPhone,
-                                        loan.userId,
-                                        activeUserId
+                                    val isCreator = LoanPartyAuth.isCreator(loan, myPhone, activeUserId)
+                                    val isCounterparty = LoanPartyAuth.isCounterparty(loan, myPhone, activeUserId)
+                                    val isParticipant = isCreator || isCounterparty
+                                    val canDirectDelete = loanLifecycleRules.canDirectDelete(
+                                        creatorPhone = loan.creatorPhone,
+                                        counterpartyPhone = LoanPartyAuth.canonicalCounterpartyPhone(loan),
+                                        userPhone = myPhone,
+                                        creatorUserId = loan.userId,
+                                        activeUserId = activeUserId,
+                                        currentStatus = loan.status
                                     )
-                                    val canDelete = isCreator && loanLifecycleRules.canCreatorDelete(loan.status)
+                                    val canRequestClosedDelete = loan.status == LoanApprovalStatus.SETTLED &&
+                                        !loan.deletePending &&
+                                        isParticipant
                                     val canEdit = isCreator &&
                                         loan.status != LoanApprovalStatus.SETTLED &&
-                                        loan.status != LoanApprovalStatus.PENDING_SETTLEMENT
-                                    if (canEdit || canDelete) {
+                                        loan.status != LoanApprovalStatus.PENDING_SETTLEMENT &&
+                                        loan.status != LoanApprovalStatus.REJECTED
+                                    if (canEdit || canDirectDelete || canRequestClosedDelete) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                             if (canEdit) {
                                                 IconButton(
@@ -317,18 +328,28 @@ fun LentBorrowedScreen(
                                                         editPhoneStr = if (loan.amendmentPending && loan.proposedPersonContact.isNotBlank()) {
                                                             loan.proposedPersonContact
                                                         } else {
-                                                            loan.personContact.ifBlank { loan.counterpartyContact }
+                                                            LoanPartyAuth.canonicalCounterpartyPhone(loan)
                                                         }
                                                     },
-                                                    modifier = Modifier.size(28.dp)
+                                                    modifier = Modifier
+                                                        .size(32.dp)
+                                                        .testTag("loan_edit_button_${loan.id}")
                                                 ) {
                                                     Icon(Icons.Default.Edit, contentDescription = "Edit Record", tint = IndBlue, modifier = Modifier.size(16.dp))
                                                 }
                                             }
-                                            if (canDelete) {
+                                            if (canDirectDelete || canRequestClosedDelete) {
                                                 IconButton(
-                                                    onClick = { loanPendingDelete = loan },
-                                                    modifier = Modifier.size(28.dp)
+                                                    onClick = {
+                                                        if (canRequestClosedDelete) {
+                                                            loanPendingRequestMutualDelete = loan
+                                                        } else {
+                                                            loanPendingDelete = loan
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .size(32.dp)
+                                                        .testTag("loan_delete_button_${loan.id}")
                                                 ) {
                                                     Icon(Icons.Default.Delete, contentDescription = "Delete Record", tint = IndRed, modifier = Modifier.size(16.dp))
                                                 }
@@ -339,47 +360,64 @@ fun LentBorrowedScreen(
 
                                 Spacer(modifier = Modifier.height(8.dp))
 
+                                val childEntries = remember(ledgerEntries, loan.id) {
+                                    ledgerEntries.filter { it.loanId == loan.id }
+                                }
+                                val pendingChildCount = childEntries.count { LoanLedgerMath.isPending(it.status) }
+                                val approvedCleared = LoanLedgerMath.cleared(childEntries)
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     val left = loanOutstanding(loan, ledgerEntries)
-                                    Column {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "$currencySymbol${"%,.0f".format(if (loan.status == LoanApprovalStatus.SETTLED) loan.totalAmount else left)}",
+                                            text = "$currencySymbol${"%,.0f".format(if (loan.status == LoanApprovalStatus.SETTLED || loan.status == LoanApprovalStatus.REJECTED) loan.totalAmount else left)}",
                                             fontWeight = FontWeight.ExtraBold,
                                             fontSize = 18.sp,
                                             color = if (isLent) IndGreenDark else IndRed
                                         )
-                                        if (loan.status != LoanApprovalStatus.SETTLED && left != loan.totalAmount) {
-                                            Text(
-                                                "Agreed $currencySymbol${"%,.0f".format(loan.totalAmount)} · left $currencySymbol${"%,.0f".format(left)}",
-                                                fontSize = 11.sp,
-                                                color = IndTextSecondary
-                                            )
-                                        } else {
-                                            Text("Open payments", fontSize = 11.sp, color = IndTextSecondary)
-                                        }
+                                        Text(
+                                            text = when {
+                                                loan.status == LoanApprovalStatus.SETTLED ->
+                                                    "Principal $currencySymbol${"%,.0f".format(loan.totalAmount)} · Pending ${currencySymbol}0"
+                                                loan.status == LoanApprovalStatus.REJECTED ->
+                                                    "Declined · End of cycle"
+                                                approvedCleared > 0.0 ->
+                                                    "Principal $currencySymbol${"%,.0f".format(loan.totalAmount)} · Returned $currencySymbol${"%,.0f".format(approvedCleared)} · Pending $currencySymbol${"%,.0f".format(left)}"
+                                                else ->
+                                                    "Pending $currencySymbol${"%,.0f".format(left)} · Tap for partial payments"
+                                            },
+                                            fontSize = 11.sp,
+                                            color = IndTextSecondary
+                                        )
                                     }
 
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
-                                        color = when (loan.status) {
-                                            LoanApprovalStatus.APPROVED, LoanApprovalStatus.MUTUAL_APPROVED -> IndGreenLight
-                                            LoanApprovalStatus.SETTLED -> IndBlueLight
-                                            LoanApprovalStatus.REJECTED -> IndRed.copy(alpha = 0.1f)
+                                        color = when {
+                                            loan.status == LoanApprovalStatus.SETTLED && loan.deletePending -> IndRed.copy(alpha = 0.12f)
+                                            loan.status == LoanApprovalStatus.APPROVED || loan.status == LoanApprovalStatus.MUTUAL_APPROVED -> IndGreenLight
+                                            loan.status == LoanApprovalStatus.SETTLED -> IndBlueLight
+                                            loan.status == LoanApprovalStatus.REJECTED -> IndRed.copy(alpha = 0.12f)
                                             else -> Color(0xFFFEF3C7)
                                         }
                                     ) {
                                         Text(
-                                            text = loanStatusLabel(loan.status),
+                                            text = if (loan.status == LoanApprovalStatus.SETTLED && loan.deletePending) {
+                                                "Closed · Delete Pending"
+                                            } else {
+                                                loanStatusLabel(loan.status)
+                                            },
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = when (loan.status) {
-                                                LoanApprovalStatus.APPROVED, LoanApprovalStatus.MUTUAL_APPROVED -> IndGreenDark
-                                                LoanApprovalStatus.SETTLED -> IndBlue
-                                                LoanApprovalStatus.REJECTED -> IndRed
+                                            color = when {
+                                                loan.status == LoanApprovalStatus.SETTLED && loan.deletePending -> IndRed
+                                                loan.status == LoanApprovalStatus.APPROVED || loan.status == LoanApprovalStatus.MUTUAL_APPROVED -> IndGreenDark
+                                                loan.status == LoanApprovalStatus.SETTLED -> IndBlue
+                                                loan.status == LoanApprovalStatus.REJECTED -> IndRed
                                                 else -> Color(0xFFD97706)
                                             },
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -404,10 +442,31 @@ fun LentBorrowedScreen(
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Text("Note: ${loan.notes}", fontSize = 12.sp, color = IndTextSecondary)
                                 }
+                                if (childEntries.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (pendingChildCount > 0) Color(0xFFFEF3C7) else IndBlueLight.copy(alpha = 0.55f)
+                                    ) {
+                                        Text(
+                                            text = buildString {
+                                                append("${childEntries.size} partial payment")
+                                                if (childEntries.size != 1) append("s")
+                                                if (pendingChildCount > 0) {
+                                                    append(" · $pendingChildCount awaiting confirmation")
+                                                }
+                                            },
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (pendingChildCount > 0) Color(0xFFB45309) else IndBlue,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
                                 if (loan.amendmentPending && loan.proposedAmount > 0.0) {
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Text(
-                                        "Agreed $currencySymbol${"%,.0f".format(loan.totalAmount)} · Proposed $currencySymbol${"%,.0f".format(loan.proposedAmount)} waiting for counterparty",
+                                        "Agreed $currencySymbol${"%,.0f".format(loan.totalAmount)} · Proposed $currencySymbol${"%,.0f".format(loan.proposedAmount)} waiting for approval",
                                         fontSize = 12.sp,
                                         color = Color(0xFFD97706),
                                         fontWeight = FontWeight.SemiBold
@@ -416,66 +475,84 @@ fun LentBorrowedScreen(
                                         Text("Proposed note: ${loan.proposedNotes}", fontSize = 11.sp, color = IndTextSecondary)
                                     }
                                 }
-                                if (loan.agreementText.isNotBlank()) {
+                                if (loan.agreementText.isNotBlank() && loan.status != LoanApprovalStatus.REJECTED) {
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Text("Mutual agreement on file", fontSize = 12.sp, color = IndGreenDark, fontWeight = FontWeight.SemiBold)
                                 }
 
                                 Spacer(modifier = Modifier.height(8.dp))
 
-                                val counterpartyPhone = loan.personContact.ifBlank { loan.counterpartyContact }
-                                val isCreator = LoanPartyAuth.isCreator(
-                                    loan.creatorPhone,
-                                    myPhone,
-                                    loan.userId,
-                                    activeUserId
+                                val isCreator = LoanPartyAuth.isCreator(loan, myPhone, activeUserId)
+                                val isCounterparty = LoanPartyAuth.isCounterparty(loan, myPhone, activeUserId)
+                                val pendingApproval = loanLifecycleRules.isPendingApproval(loan.status)
+                                val isMutuallyAgreed = loanLifecycleRules.isMutuallyAgreed(loan.status)
+                                val isDeleteRequester = loan.deletePending &&
+                                    loan.deleteRequestedByPhone.isNotBlank() &&
+                                    LoanPartyAuth.phonesMatch(loan.deleteRequestedByPhone, myPhone)
+                                val canConfirmMutualDelete = loan.status == LoanApprovalStatus.SETTLED &&
+                                    loan.deletePending &&
+                                    (isCreator || isCounterparty) &&
+                                    !isDeleteRequester
+                                val isSettlementRequester = loan.status == LoanApprovalStatus.PENDING_SETTLEMENT &&
+                                    loan.actionRequestedByPhone.isNotBlank() &&
+                                    LoanPartyAuth.phonesMatch(loan.actionRequestedByPhone, myPhone)
+                                val canConfirmSettlement = loan.status == LoanApprovalStatus.PENDING_SETTLEMENT &&
+                                    (isCreator || isCounterparty) &&
+                                    !isSettlementRequester
+
+                                Text(
+                                    text = when {
+                                        loan.status == LoanApprovalStatus.SETTLED && canConfirmMutualDelete ->
+                                            "⚠️ $counterparty requested to delete this closed record. Confirm or decline."
+                                        loan.status == LoanApprovalStatus.SETTLED && isDeleteRequester ->
+                                            "⏳ Mutual delete requested · waiting for $counterparty to confirm"
+                                        loan.status == LoanApprovalStatus.SETTLED ->
+                                            "✓ Closed · Payment return completed (mutual confirmation needed to delete)"
+                                        loan.status == LoanApprovalStatus.REJECTED ->
+                                            "✕ Declined · End of cycle (either party can delete)"
+                                        loan.amendmentPending ->
+                                            "⏳ Change pending · agreed amount unchanged"
+                                        loan.status == LoanApprovalStatus.PENDING_SETTLEMENT ->
+                                            if (canConfirmSettlement) "⚠️ $counterparty requested to mark this record Closed"
+                                            else "⏳ Closure pending confirmation from $counterparty"
+                                        isMutuallyAgreed ->
+                                            "✓ Mutually agreed · Record partial payments in ledger"
+                                        isCreator ->
+                                            "⏳ Pending for approval by $counterparty"
+                                        isCounterparty ->
+                                            "⚠️ Action needed · Approve or Decline this record"
+                                        else ->
+                                            "⏳ Pending for approval"
+                                    },
+                                    fontSize = 11.sp,
+                                    color = when {
+                                        loan.status == LoanApprovalStatus.REJECTED || canConfirmMutualDelete -> IndRed
+                                        loan.status == LoanApprovalStatus.SETTLED || isMutuallyAgreed -> IndGreenDark
+                                        else -> Color(0xFFD97706)
+                                    },
+                                    fontWeight = FontWeight.Medium
                                 )
-                                val isCounterparty = LoanPartyAuth.isCounterparty(counterpartyPhone, myPhone)
-                                val pendingApproval = loan.status == LoanApprovalStatus.PENDING ||
-                                    loan.status == LoanApprovalStatus.PENDING_APPROVAL
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = when {
-                                            loan.amendmentPending -> "⏳ Change pending · agreed amount unchanged"
-                                            loan.status == LoanApprovalStatus.SETTLED -> "✓ Settled by both parties"
-                                            loan.status == LoanApprovalStatus.PENDING_SETTLEMENT -> "⏳ Settlement pending counterparty"
-                                            loan.counterpartyApproved -> "✓ Mutual agreement active"
-                                            else -> "⏳ Waiting for counterparty approval"
-                                        },
-                                        fontSize = 11.sp,
-                                        color = when {
-                                            loan.status == LoanApprovalStatus.SETTLED || loan.counterpartyApproved -> IndGreenDark
-                                            else -> Color(0xFFD97706)
-                                        },
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
+                                Spacer(modifier = Modifier.height(8.dp))
 
-                                Spacer(modifier = Modifier.height(6.dp))
-
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
+                                    // 1. Amendment actions
                                     if (loan.amendmentPending && isCreator) {
                                         OutlinedButton(
                                             onClick = { viewModel.notifyLoanCounterparty(loan.id) },
-                                            modifier = Modifier.height(32.dp),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            modifier = Modifier.height(34.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                                         ) {
-                                            Text("Notify", fontSize = 11.sp)
+                                            Text("Remind", fontSize = 11.sp)
                                         }
                                         OutlinedButton(
                                             onClick = { viewModel.rejectLoanAmendment(loan.id) },
-                                            modifier = Modifier.height(32.dp),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            modifier = Modifier.height(34.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                                         ) {
                                             Text("Withdraw", fontSize = 11.sp)
                                         }
@@ -483,45 +560,64 @@ fun LentBorrowedScreen(
                                     if (loan.amendmentPending && isCounterparty) {
                                         OutlinedButton(
                                             onClick = { viewModel.rejectLoanAmendment(loan.id) },
-                                            modifier = Modifier.height(32.dp),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            modifier = Modifier.height(34.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                                         ) {
                                             Text("Decline", fontSize = 11.sp)
                                         }
                                         Button(
                                             onClick = { viewModel.approveLoanAmendment(loan.id) },
-                                            modifier = Modifier.height(32.dp),
+                                            modifier = Modifier.height(34.dp),
                                             colors = ButtonDefaults.buttonColors(containerColor = IndGreen),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                                         ) {
                                             Text("Approve change", fontSize = 11.sp, color = Color.White)
                                         }
                                     }
+
+                                    // 2. Pending for Approval: Person A (Notify + Share WhatsApp/SMS) vs Person B (Decline + Approve ONLY)
                                     if (pendingApproval && isCreator) {
                                         OutlinedButton(
                                             onClick = { viewModel.notifyLoanCounterparty(loan.id) },
-                                            modifier = Modifier.height(32.dp),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            modifier = Modifier
+                                                .height(34.dp)
+                                                .testTag("loan_notify_button_${loan.id}"),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                                         ) {
                                             Text("Notify", fontSize = 11.sp)
                                         }
-                                        Text("Only ${counterpartyPhone.takeLast(10)} can approve", fontSize = 10.sp, color = IndTextSecondary)
+                                        OutlinedButton(
+                                            onClick = { viewModel.shareLoanViaExternalApp(loan.id) },
+                                            modifier = Modifier
+                                                .height(34.dp)
+                                                .testTag("loan_share_invite_button_${loan.id}"),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                        ) {
+                                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("WhatsApp / SMS", fontSize = 11.sp)
+                                        }
                                     }
                                     if (pendingApproval && isCounterparty) {
                                         OutlinedButton(
                                             onClick = { viewModel.rejectLoan(loan.id) },
-                                            modifier = Modifier.height(32.dp),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            modifier = Modifier
+                                                .height(34.dp)
+                                                .testTag("loan_decline_button_${loan.id}"),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = IndRed),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
                                         ) {
-                                            Text("Reject", fontSize = 11.sp)
+                                            Text("Decline", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                         }
                                         Button(
                                             onClick = { viewModel.approveLoan(loan.id) },
-                                            modifier = Modifier.height(32.dp),
+                                            modifier = Modifier
+                                                .height(34.dp)
+                                                .testTag("loan_approve_button_${loan.id}"),
                                             colors = ButtonDefaults.buttonColors(containerColor = IndGreen),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
                                         ) {
-                                            Text("Approve", fontSize = 11.sp, color = Color.White)
+                                            Text("Approve", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
                                         }
                                     }
                                     if (pendingApproval && !isCreator && !isCounterparty) {
@@ -531,36 +627,134 @@ fun LentBorrowedScreen(
                                             color = IndTextSecondary
                                         )
                                     }
-                                    if ((loan.status == LoanApprovalStatus.MUTUAL_APPROVED || loan.status == LoanApprovalStatus.APPROVED) &&
-                                        loan.agreementText.isNotBlank()
-                                    ) {
+
+                                    // 3. Declined: End of cycle — either Person A or Person B can delete (with confirmation)
+                                    if (loan.status == LoanApprovalStatus.REJECTED && (isCreator || isCounterparty)) {
                                         OutlinedButton(
-                                            onClick = { viewModel.downloadLoanAgreement(loan.id) },
-                                            modifier = Modifier.height(32.dp),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            onClick = { loanPendingDelete = loan },
+                                            modifier = Modifier
+                                                .height(34.dp)
+                                                .testTag("loan_delete_declined_button_${loan.id}"),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = IndRed),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                                         ) {
-                                            Text("Agreement", fontSize = 11.sp)
+                                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Delete Record", fontSize = 11.sp)
                                         }
                                     }
-                                    if ((loan.status == LoanApprovalStatus.MUTUAL_APPROVED || loan.status == LoanApprovalStatus.APPROVED) &&
-                                        isCreator && !loan.amendmentPending
-                                    ) {
-                                        OutlinedButton(
-                                            onClick = { viewModel.requestLoanSettlement(loan.id) },
-                                            modifier = Modifier.height(32.dp),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                        ) {
-                                            Text("Request settle", fontSize = 11.sp)
-                                        }
-                                    }
-                                    if (loan.status == LoanApprovalStatus.PENDING_SETTLEMENT && isCounterparty) {
+
+                                    // 4. Mutually Agreed: Partial Payments + Agreement + Request Close
+                                    if (isMutuallyAgreed) {
                                         Button(
-                                            onClick = { viewModel.confirmLoanSettlement(loan.id) },
-                                            modifier = Modifier.height(32.dp),
+                                            onClick = { openLoanId = loan.id },
+                                            modifier = Modifier
+                                                .height(34.dp)
+                                                .testTag("loan_partial_payments_button_${loan.id}"),
                                             colors = ButtonDefaults.buttonColors(containerColor = IndBlue),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                                         ) {
-                                            Text("Confirm settle", fontSize = 11.sp, color = Color.White)
+                                            Text("Partial Payments", fontSize = 11.sp, color = Color.White)
+                                        }
+                                        if (loan.agreementText.isNotBlank()) {
+                                            OutlinedButton(
+                                                onClick = { viewModel.downloadLoanAgreement(loan.id) },
+                                                modifier = Modifier.height(34.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                            ) {
+                                                Text("Agreement", fontSize = 11.sp)
+                                            }
+                                        }
+                                        if (!loan.amendmentPending && (isCreator || isCounterparty)) {
+                                            OutlinedButton(
+                                                onClick = { viewModel.requestLoanSettlement(loan.id) },
+                                                modifier = Modifier
+                                                    .height(34.dp)
+                                                    .testTag("loan_request_close_button_${loan.id}"),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                            ) {
+                                                Text("Request Close", fontSize = 11.sp)
+                                            }
+                                        }
+                                    }
+
+                                    // 5. Pending Closure Confirmation
+                                    if (loan.status == LoanApprovalStatus.PENDING_SETTLEMENT && canConfirmSettlement) {
+                                        OutlinedButton(
+                                            onClick = { viewModel.declineLoanSettlement(loan.id) },
+                                            modifier = Modifier.height(34.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("Decline", fontSize = 11.sp)
+                                        }
+                                        Button(
+                                            onClick = { viewModel.confirmLoanSettlement(loan.id) },
+                                            modifier = Modifier
+                                                .height(34.dp)
+                                                .testTag("loan_confirm_close_button_${loan.id}"),
+                                            colors = ButtonDefaults.buttonColors(containerColor = IndBlue),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("Confirm Close", fontSize = 11.sp, color = Color.White)
+                                        }
+                                    }
+                                    if (loan.status == LoanApprovalStatus.PENDING_SETTLEMENT && isSettlementRequester) {
+                                        OutlinedButton(
+                                            onClick = { viewModel.declineLoanSettlement(loan.id) },
+                                            modifier = Modifier.height(34.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("Cancel Request", fontSize = 11.sp)
+                                        }
+                                    }
+
+                                    // 6. Closed (SETTLED): Mutual Delete Confirmation Flow
+                                    if (loan.status == LoanApprovalStatus.SETTLED) {
+                                        if (!loan.deletePending && (isCreator || isCounterparty)) {
+                                            OutlinedButton(
+                                                onClick = { loanPendingRequestMutualDelete = loan },
+                                                modifier = Modifier
+                                                    .height(34.dp)
+                                                    .testTag("loan_request_mutual_delete_button_${loan.id}"),
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = IndRed),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                            ) {
+                                                Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Request Delete", fontSize = 11.sp)
+                                            }
+                                        }
+                                        if (isDeleteRequester) {
+                                            OutlinedButton(
+                                                onClick = { viewModel.declineClosedLoanDeletion(loan.id) },
+                                                modifier = Modifier
+                                                    .height(34.dp)
+                                                    .testTag("loan_cancel_delete_request_button_${loan.id}"),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                            ) {
+                                                Text("Cancel Delete Request", fontSize = 11.sp)
+                                            }
+                                        }
+                                        if (canConfirmMutualDelete) {
+                                            OutlinedButton(
+                                                onClick = { viewModel.declineClosedLoanDeletion(loan.id) },
+                                                modifier = Modifier
+                                                    .height(34.dp)
+                                                    .testTag("loan_decline_mutual_delete_button_${loan.id}"),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                            ) {
+                                                Text("Decline Delete", fontSize = 11.sp)
+                                            }
+                                            Button(
+                                                onClick = { loanPendingConfirmMutualDelete = loan },
+                                                modifier = Modifier
+                                                    .height(34.dp)
+                                                    .testTag("loan_confirm_mutual_delete_button_${loan.id}"),
+                                                colors = ButtonDefaults.buttonColors(containerColor = IndRed),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                            ) {
+                                                Text("Confirm Delete", fontSize = 11.sp, color = Color.White)
+                                            }
                                         }
                                     }
                                 }
@@ -598,12 +792,22 @@ fun LentBorrowedScreen(
     }
 
     loanPendingDelete?.let { loan ->
+        val isDeclined = loan.status == LoanApprovalStatus.REJECTED
         AlertDialog(
             onDismissRequest = { loanPendingDelete = null },
-            title = { Text("Delete this record?", fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    if (isDeclined) "Delete Declined Record?" else "Delete Pending Record?",
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
                 Text(
-                    "Delete the ${loan.personName.ifBlank { "loan" }} record of $currencySymbol${"%,.0f".format(loan.totalAmount)}? This cannot be undone."
+                    if (isDeclined) {
+                        "Are you sure you want to permanently delete this declined record of $currencySymbol${"%,.0f".format(loan.totalAmount)} with ${loan.personName.ifBlank { "this contact" }}? This cannot be undone."
+                    } else {
+                        "Are you sure you want to delete this pending record of $currencySymbol${"%,.0f".format(loan.totalAmount)} with ${loan.personName.ifBlank { "this contact" }}? The pending approval request will also be removed."
+                    }
                 )
             },
             confirmButton = {
@@ -612,13 +816,72 @@ fun LentBorrowedScreen(
                         viewModel.requestDeleteApproval(loan.id)
                         loanPendingDelete = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = IndRed)
+                    colors = ButtonDefaults.buttonColors(containerColor = IndRed),
+                    modifier = Modifier.testTag("confirm_delete_loan_dialog_button")
                 ) {
                     Text("Delete", color = Color.White)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { loanPendingDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    loanPendingRequestMutualDelete?.let { loan ->
+        AlertDialog(
+            onDismissRequest = { loanPendingRequestMutualDelete = null },
+            title = { Text("Request Mutual Deletion?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "This closed record of $currencySymbol${"%,.0f".format(loan.totalAmount)} requires confirmation from ${loan.personName.ifBlank { "the other party" }} before permanent deletion. Send a deletion confirmation request now?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.requestClosedLoanDeletion(loan.id)
+                        loanPendingRequestMutualDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = IndRed),
+                    modifier = Modifier.testTag("confirm_request_mutual_delete_button")
+                ) {
+                    Text("Send Delete Request", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { loanPendingRequestMutualDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    loanPendingConfirmMutualDelete?.let { loan ->
+        AlertDialog(
+            onDismissRequest = { loanPendingConfirmMutualDelete = null },
+            title = { Text("Confirm Permanent Deletion?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "${loan.personName.ifBlank { "The other party" }} requested to delete this closed record of $currencySymbol${"%,.0f".format(loan.totalAmount)}. Confirming will permanently delete it for both parties. Continue?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.confirmClosedLoanDeletion(loan.id)
+                        loanPendingConfirmMutualDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = IndRed),
+                    modifier = Modifier.testTag("confirm_mutual_delete_dialog_button")
+                ) {
+                    Text("Confirm Delete", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { loanPendingConfirmMutualDelete = null }) {
                     Text("Cancel")
                 }
             }
@@ -812,11 +1075,11 @@ private fun formatLoanDay(millis: Long): String {
 
 private fun loanStatusLabel(status: LoanApprovalStatus): String {
     return when (status) {
-        LoanApprovalStatus.PENDING, LoanApprovalStatus.PENDING_APPROVAL -> "Pending approval"
-        LoanApprovalStatus.PENDING_SETTLEMENT -> "Settlement pending"
-        LoanApprovalStatus.MUTUAL_APPROVED, LoanApprovalStatus.APPROVED -> "Mutual agreement"
-        LoanApprovalStatus.SETTLED -> "Settled"
-        LoanApprovalStatus.REJECTED -> "Rejected"
+        LoanApprovalStatus.PENDING, LoanApprovalStatus.PENDING_APPROVAL -> "Pending for Approval"
+        LoanApprovalStatus.PENDING_SETTLEMENT -> "Pending Close Confirmation"
+        LoanApprovalStatus.MUTUAL_APPROVED, LoanApprovalStatus.APPROVED -> "Mutually Agreed"
+        LoanApprovalStatus.SETTLED -> "Closed"
+        LoanApprovalStatus.REJECTED -> "Declined"
     }
 }
 

@@ -60,6 +60,9 @@ fun DashboardScreen(
     val customExpenseTags by viewModel.customExpenseTags.collectAsStateWithLifecycle()
     val currentSalaryRecord by viewModel.currentSalaryRecord.collectAsStateWithLifecycle()
     val pendingBankTransactions by viewModel.pendingBankTransactions.collectAsStateWithLifecycle()
+    val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
+    val userProfilePicUri = userProfile?.profilePicUri?.takeIf { it.isNotBlank() }
+        ?: userProfile?.profileImageUri?.takeIf { it.isNotBlank() }
 
     val monthName = FinMoneyViewModel.getMonthName(month)
 
@@ -452,6 +455,17 @@ fun DashboardScreen(
                     viewModel.prefillRecurringForMonth(month, year)
                 }
             }
+        }
+
+        item {
+            DashboardExpenseDonutCard(
+                categorySummaries = if (mainLedgerTab == "CREDITS") creditsCategorySummaries else dashboardCategorySummaries,
+                periodLabel = dateHeaderLabel,
+                currencySymbol = currencySymbol,
+                isPrivacyVisible = isFinancialSafetyVisible,
+                isIncomeMode = mainLedgerTab == "CREDITS",
+                userProfilePicUri = userProfilePicUri
+            )
         }
 
         if (pendingBankTransactions.isNotEmpty()) {
@@ -1799,7 +1813,6 @@ fun DebitItemCard(
     customExpenseTags: List<com.example.data.model.CustomExpenseTag> = emptyList()
 ) {
     val categoryLabel = debitCategoryDisplayLabel(item)
-    val subTitle = debitSubcategoryTitle(item)
     val isChit = item.category.equals("CHIT", ignoreCase = true) || item.title.contains("CHIT", ignoreCase = true)
     val isLoan = com.example.ui.components.isLoanOrEmi(item.category) || item.principalAmount > 0.0 || item.category.contains("EMI", ignoreCase = true)
     val isCcItem = item.isActualCreditCardTransaction()
@@ -1808,46 +1821,10 @@ fun DebitItemCard(
 
     val paidMonths = if (item.isPaid) item.currentMonthTenure else (item.currentMonthTenure - 1).coerceAtLeast(0)
 
-    // Calculate Amortization Outstanding Balance for Loans/EMIs
-    val outstandingBalance = remember(item.principalAmount, item.interestRate, item.totalTenureMonths, item.currentMonthTenure, item.isPaid) {
-        if (item.principalAmount <= 0.0 || item.totalTenureMonths <= 0) return@remember 0.0
-        val p = item.principalAmount
-        val n = item.totalTenureMonths
-        val m = paidMonths
-        val r = (item.interestRate / 12.0) / 100.0
-
-        if (r > 0.0) {
-            val powN = Math.pow(1.0 + r, n.toDouble())
-            val powM = Math.pow(1.0 + r, m.toDouble())
-            (p * (powN - powM) / (powN - 1.0)).coerceAtLeast(0.0)
-        } else {
-            (p - (p * m.toDouble() / n.toDouble())).coerceAtLeast(0.0)
-        }
-    }
-
-    val subtitleText = remember(categoryLabel, isCcItem, item.isPaid, item.isRecurring, isChit, isLoan, paidMonths, item.currentMonthTenure, item.totalTenureMonths, outstandingBalance, currencySymbol, item.dueDateDay, item.month, item.year) {
-        buildString {
-            val catPretty = prettyCategory(categoryLabel)
-            if (isLoan && item.totalTenureMonths > 0) {
-                append("Paid EMI: $paidMonths/${item.totalTenureMonths}")
-                if (outstandingBalance > 0.0) {
-                    append(" • O/S : ${formatShortAmount(outstandingBalance, currencySymbol)}")
-                }
-            } else if (isChit && item.totalTenureMonths > 0) {
-                append("Paid ${item.currentMonthTenure} out of ${item.totalTenureMonths}")
-            } else {
-                append(catPretty)
-            }
-            append(" • 📅 ${formatDayToDateString(item.dueDateDay, item.month, item.year)}")
-            if (isCcItem) {
-                append(" • 💳 CC")
-            }
-            append(" • ")
-            append(if (item.isPaid) "🟢 Paid" else "⏳ Due")
-            if (item.isRecurring) {
-                append(" • 🔁 Recurring")
-            }
-        }
+    val timestamp = item.paidDateTimestamp ?: item.paidDate ?: item.createdAt
+    val formattedDateTime = remember(timestamp, item.dueDateDay, item.month, item.year, item.isPaid) {
+        val prefix = if (item.isPaid) "Paid on" else "Due on"
+        formatTransactionTimestamp(prefix, timestamp, item.dueDateDay, item.month, item.year)
     }
 
     IndCard(
@@ -1855,19 +1832,20 @@ fun DebitItemCard(
             .fillMaxWidth()
             .clickable { onEdit() }
             .testTag("debit_card_item_${item.id}"),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left: Icon + Title & Subtitle details
+            // Left: Purple Box (Subcategory / Brand logo badge with category fallback) + Middle Column (Blue/Green/Orange lines)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.weight(1f)
             ) {
+                // Purple Box: Sub-category / Brand logo badge (falls back to category icon)
                 DebitExpenseLeadingBadge(
                     item = item,
                     customCategories = customCategories,
@@ -1878,10 +1856,21 @@ fun DebitItemCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    // Blue Box: Category Name (Top Line)
+                    Text(
+                        text = prettyCategory(categoryLabel),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFF64748B),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    // Green Box: Title / Description of Expense (Middle Line)
                     Text(
                         text = displayTitle,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
+                        fontSize = 14.5.sp,
                         color = IndTextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1894,28 +1883,91 @@ fun DebitItemCard(
                         )
                     }
 
+                    val bottomInfo = remember(formattedDateTime, isLoan, isChit, isCcItem, item.isRecurring, paidMonths, item.totalTenureMonths, item.currentMonthTenure) {
+                        buildString {
+                            append(formattedDateTime)
+                            if (isLoan && item.totalTenureMonths > 0) {
+                                append(" • EMI $paidMonths/${item.totalTenureMonths}")
+                            } else if (isChit && item.totalTenureMonths > 0) {
+                                append(" • Chit ${item.currentMonthTenure}/${item.totalTenureMonths}")
+                            }
+                            if (isCcItem) {
+                                append(" • 💳 CC")
+                            }
+                            if (item.isRecurring) {
+                                append(" • 🔁 Recurring")
+                            }
+                        }
+                    }
+
                     Text(
-                        text = subtitleText,
+                        text = bottomInfo,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = IndTextSecondary,
+                        fontWeight = FontWeight.Normal,
+                        color = IndTextMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(8.dp))
 
-            // Right: Clean Amount Text
-            Text(
-                text = "-$currencySymbol${"%,.0f".format(item.amount)}",
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
-                color = if (item.isPaid) IndGreenDark else IndRed
-            )
+            // Red Box: Right side Amount with Chevron Arrow (Black for debit)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.wrapContentWidth()
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    Text(
+                        text = "$currencySymbol${"%,.0f".format(item.amount)}",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.5.sp,
+                        color = Color(0xFF0F172A),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (!item.isPaid) {
+                        Text(
+                            text = "Pending",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFD97706),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                Icon(
+                    imageVector = Icons.Filled.ChevronRight,
+                    contentDescription = "Details",
+                    tint = Color(0xFF94A3B8),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
+}
+
+private fun formatTransactionTimestamp(
+    prefix: String,
+    timestamp: Long?,
+    day: Int,
+    month: Int,
+    year: Int
+): String {
+    val dateStr = if (timestamp != null && timestamp > 0L) {
+        val sdf = java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", java.util.Locale.ENGLISH)
+        sdf.format(java.util.Date(timestamp))
+    } else {
+        formatDayToDateString(day, month, year)
+    }
+    return if (prefix.isNotBlank()) "$prefix: $dateStr" else dateStr
 }
 
 private fun formatShortAmount(amount: Double, currencySymbol: String): String {
@@ -2188,24 +2240,15 @@ fun CreditItemCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit = {}
 ) {
-    val subtitleText = remember(item.category, item.receivedDateTimestamp, item.sourceMonth, item.sourceYear, item.isRecurring) {
-        buildString {
-            append(prettyCategory(item.category))
-            val ts = item.receivedDateTimestamp
-            if (ts != null && ts > 0L) {
-                val dateFmt = java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date(ts))
-                append(" • 📅 $dateFmt")
-            } else {
-                val d = incomeDayOfMonth(item)
-                val m = if (item.sourceMonth > 0) item.sourceMonth else 10
-                val y = if (item.sourceYear > 0) item.sourceYear else 2026
-                val dateFmt = formatDayToDateString(d, m, y)
-                append(" • 📅 $dateFmt")
-            }
-            if (item.isRecurring) {
-                append(" • 🔁 Recurring")
-            }
-        }
+    val categoryName = if (item.category.isNotBlank()) item.category else "Income"
+    val displayTitle = item.title.ifBlank { item.name.ifBlank { "Credit Transaction" } }
+
+    val formattedDateTime = remember(item.receivedDateTimestamp, item.sourceMonth, item.sourceYear, item.isReceived) {
+        val prefix = if (item.isReceived) "Credited on" else "Expected on"
+        val day = incomeDayOfMonth(item)
+        val m = if (item.sourceMonth > 0) item.sourceMonth else 10
+        val y = if (item.sourceYear > 0) item.sourceYear else 2026
+        formatTransactionTimestamp(prefix, item.receivedDateTimestamp, day, m, y)
     }
 
     IndCard(
@@ -2213,27 +2256,39 @@ fun CreditItemCard(
             .fillMaxWidth()
             .clickable { onEdit() }
             .testTag("credit_card_item_${item.id}"),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left: Icon + Title & Subtitle details + Interactive Status Chip
+            // Left: Purple Box (Category Icon Badge) + Middle Column (Blue = Category, Green = Title, Orange = Timestamp)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                CategoryIconBadge(categoryKey = item.category)
+                // Purple Box: Sub-category / Brand logo badge
+                CategoryIconBadge(categoryKey = categoryName)
 
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    // Blue Box: Category Name (Top Line)
                     Text(
-                        text = item.title.ifBlank { item.name },
+                        text = prettyCategory(categoryName),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFF64748B),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    // Green Box: Title / Description of Expense/Credit (Middle Line)
+                    Text(
+                        text = displayTitle,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.5.sp,
                         color = IndTextPrimary,
@@ -2241,73 +2296,64 @@ fun CreditItemCard(
                         overflow = TextOverflow.Ellipsis
                     )
 
+                    val bottomCreditInfo = remember(formattedDateTime, item.isRecurring) {
+                        buildString {
+                            append(formattedDateTime)
+                            if (item.isRecurring) {
+                                append(" • 🔁 Recurring")
+                            }
+                        }
+                    }
+
                     Text(
-                        text = subtitleText,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = IndTextSecondary,
+                        text = bottomCreditInfo,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Normal,
+                        color = IndTextMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-
-                    // Interactive Status Chip to toggle Pending <-> Received directly
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (item.isReceived) Color(0xFFDCFCE7) else Color(0xFFFEF3C7),
-                        border = BorderStroke(0.6.dp, if (item.isReceived) Color(0xFF86EFAC) else Color(0xFFFDE68A)),
-                        modifier = Modifier
-                            .clickable(onClick = onToggleReceived)
-                            .testTag("toggle_received_credit_${item.id}")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (item.isReceived) Icons.Filled.CheckCircle else Icons.Filled.Schedule,
-                                contentDescription = if (item.isReceived) "Mark Pending" else "Mark Received",
-                                tint = if (item.isReceived) Color(0xFF15803D) else Color(0xFFD97706),
-                                modifier = Modifier.size(11.dp)
-                            )
-                            Text(
-                                text = if (item.isReceived) "Received ✓" else "Pending (Tap to receive)",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (item.isReceived) Color(0xFF15803D) else Color(0xFFB45309)
-                            )
-                        }
-                    }
                 }
             }
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // Right: Clean Amount Text + Delete Action
+            // Red Box: Amount with arrow (Green for credits)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.wrapContentWidth()
             ) {
-                Text(
-                    text = "+$currencySymbol${"%,.0f".format(item.amount)}",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.5.sp,
-                    color = Color(0xFF16A34A)
-                )
-
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .testTag("delete_credit_item_${item.id}")
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Delete,
-                        contentDescription = "Delete income source",
-                        tint = IndRed.copy(alpha = 0.85f),
-                        modifier = Modifier.size(18.dp)
+                    Text(
+                        text = "+ $currencySymbol${"%,.0f".format(item.amount)}",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.5.sp,
+                        color = Color(0xFF16A34A),
+                        maxLines = 1,
+                        softWrap = false
                     )
+                    if (!item.isReceived) {
+                        Text(
+                            text = "Pending",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFD97706),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
+
+                Icon(
+                    imageVector = Icons.Filled.ChevronRight,
+                    contentDescription = "Details",
+                    tint = Color(0xFF94A3B8),
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

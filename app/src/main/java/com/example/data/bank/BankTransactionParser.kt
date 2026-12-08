@@ -544,7 +544,10 @@ object BankTransactionParser {
 
                 // Check merchant keywords (Highest weight)
                 if (lowerMerchant.isNotBlank()) {
-                    if (rule.merchantKeywords.any { matchesKeyword(lowerMerchant, it) || (it.length > 3 && it.contains(lowerMerchant)) }) {
+                    if (rule.merchantKeywords.any { kw ->
+                        matchesKeyword(lowerMerchant, kw) ||
+                            (lowerMerchant.length >= 5 && matchesKeyword(kw, lowerMerchant))
+                    }) {
                         currentScore += 30
                     }
                 }
@@ -612,14 +615,94 @@ object BankTransactionParser {
 
     private val MERCHANT_STOPWORDS = setOf(
         "a/c", "ac", "account", "acct", "inr", "rs", "avl", "bal", "balance", "ref", "upi",
-        "customer", "dear", "hdfc", "sbi", "icici", "axis", "kotak", "bank", "card", "limit"
+        "customer", "dear", "hdfc", "sbi", "icici", "axis", "kotak", "bank", "card", "limit",
+        "credit card", "debit card", "your account", "your a/c", "imps", "neft", "rtgs",
+        "atm", "pos", "payment", "transfer", "debit", "credit", "transaction", "bank transaction",
+        "bank account", "merchant", "merchant payment", "unknown", "self", "via"
     )
+
+    private val BANK_ENTITY_NAMES_LOWER = setOf(
+        "hdfc", "hdfc bank", "hdfcbank", "hdfcbk", "sbi", "state bank", "state bank of india",
+        "icici", "icici bank", "axis", "axis bank", "kotak", "kotak bank", "kotak mahindra bank",
+        "pnb", "punjab national bank", "bob", "bank of baroda", "canara", "canara bank",
+        "union bank", "union bank of india", "indusind", "indusind bank", "idfc", "idfc first bank",
+        "federal bank", "yes bank", "rbl bank", "au small finance bank", "bandhan bank",
+        "bank of india", "central bank of india", "indian overseas bank", "karur vysya bank",
+        "south indian bank", "karnataka bank", "city union bank", "hsbc", "hsbc bank",
+        "standard chartered", "citi bank", "dbs bank", "onecard", "slice card", "scapia card"
+    )
+
+    /**
+     * Extracts a genuine payee UPI VPA from raw transaction text (excluding email addresses,
+     * masked digit-only VPAs like ****1234@ybl, and bank support handles).
+     */
+    fun extractPayeeVpa(text: String): String {
+        if (text.isBlank()) return ""
+        val sanitized = sanitizeBodyForCounterparty(text)
+        val vpaRegex = Regex("""\b([a-zA-Z0-9][a-zA-Z0-9._-]{1,40}@[a-zA-Z][a-zA-Z0-9]{1,18})(?![a-zA-Z0-9.])""")
+        for (match in vpaRegex.findAll(sanitized)) {
+            val vpa = match.groupValues[1].lowercase().trim()
+            val handle = vpa.substringBefore("@")
+            val domain = vpa.substringAfter("@")
+            // Skip email domains or masked handles
+            if (domain in setOf("gmail", "yahoo", "outlook", "hotmail", "icloud", "protonmail", "com", "in", "co", "org", "net")) {
+                continue
+            }
+            if (handle.startsWith("support") || handle.startsWith("care") || handle.startsWith("customercare") ||
+                handle.startsWith("noreply") || handle.startsWith("helpdesk") || handle.startsWith("alerts")) {
+                continue
+            }
+            if (handle.matches(Regex("""^[\*xX\d]+$"""))) {
+                continue
+            }
+            return vpa
+        }
+        return ""
+    }
+
+    private fun sanitizeBodyForCounterparty(text: String): String {
+        return text.replace("\n", " ")
+            .replace("\r", " ")
+            .replace(Regex("""\s+"""), " ")
+            .replace(
+                Regex("""(?i)(?:to\s+dispute|if\s+not\s+(?:done|you|authorized)|to\s+report\s+fraud|report\s+unauthorized|call\s+1800|helpline\s*(?:no\.?)?\s*[:\d]|call\s+bank|block\s+card|not\s+you\?).*"""),
+                ""
+            )
+            .replace(
+                Regex("""(?i)(?:avl\.?\s*bal|avail\.?\s*bal|available\s+balance|available\s+limit|total\s+available\s+limit|updated\s+bal).*"""),
+                ""
+            )
+            .trim()
+    }
+
+    /**
+     * Extracts counterparty name from structured UPI/IMPS slash narrations such as:
+     * - "Info: UPI/DR/43434343/MVS ENTERPROSES/YESB/mvs@ybl"
+     * - "UPI/P2M/123456789/MVS ENTERPROSES"
+     * - "UPI/P2A/123456/RAHUL SHARMA"
+     */
+    private fun extractFromStructuredUpiNarration(sanitized: String): String {
+        val slashMatch = Regex(
+            """\b(?:UPI|IMPS|NEFT|RTGS)/(?:DR|CR|P2M|P2A|P2P)/\d{4,20}/([^/\n,;]+)""",
+            RegexOption.IGNORE_CASE
+        ).find(sanitized)
+        if (slashMatch != null) {
+            val candidate = slashMatch.groupValues[1].trim()
+                .replace(Regex("""\s+(?:ref|refno|utr|rrn|on|dated|avl|bal)\b.*""", RegexOption.IGNORE_CASE), "")
+                .trim()
+                .trimEnd('.', ',', '-', ':')
+            if (isValidMerchantCandidate(candidate)) {
+                return candidate
+            }
+        }
+        return ""
+    }
 
     /**
      * Pulls counterparty name from bank/UPI alert body (before using notification title).
      */
     fun extractCounterpartyFromTransactionBody(text: String): String {
-        val normalized = text.replace("\n", " ").trim()
+        val normalized = text.replace("\n", " ").replace("\r", " ").replace(Regex("""\s+"""), " ").trim()
         if (normalized.isBlank()) return ""
 
         // 1. Beneficiary / Merchant inside parentheses after VPA: e.g. "towards VPA ******8732@ybl (HONEY BAKERY) on 04-11-26"
@@ -633,55 +716,83 @@ object BankTransactionParser {
             }
         }
 
-        // Strip bank helpline / dispute footers before parsing other patterns
-        val sanitized = normalized.replace(
-            Regex("""(?i)(?:to\s+dispute|if\s+not\s+(?:done|you)|to\s+report\s+fraud|report\s+unauthorized|call\s+1800|helpline\s*(?:no\.?)?\s*[:\d]|call\s+bank|block\s+card).*"""),
-            ""
-        ).trim()
+        // Strip bank helpline / dispute footers and trailing balance info
+        val sanitized = sanitizeBodyForCounterparty(normalized)
+        if (sanitized.isBlank()) return ""
 
-        val patterns = listOf(
-            Regex(
-                """(?:debited|credited|transfer(?:red)?|sent|paid|spent|charged)\s+(?:from|for)?\s+.*?\s+to\s+([A-Za-z0-9][A-Za-z0-9\s.'&/_-]{1,45}?)(?:\s+on|\s+dated|\s+ref|\s+upi|\s+avl|\s+bal|\.|,|$)""",
-                RegexOption.IGNORE_CASE
-            ),
-            Regex(
-                """(?:spent|charged)\s+(?:on|at)\s+(?:your\s+)?(?:\w+\s+)?(?:card|a/c)?\s*(?:ending\s+\d+)?\s*(?:at|on)?\s*([A-Za-z0-9][A-Za-z0-9\s.'&/_-]{1,40}?)(?:\s+on|\s+dated|\s+avl|\.|,|$)""",
-                RegexOption.IGNORE_CASE
-            ),
-            Regex(
-                """(?:paid|payment)\s+to\s+([A-Za-z0-9][A-Za-z0-9\s._@&'-]{1,35}?)(?:\s+using|\s+via|\s+on|\s+ref|\.|,|$)""",
-                RegexOption.IGNORE_CASE
-            ),
-            Regex(
-                """(?:received|received\s+from)\s+([A-Za-z0-9][A-Za-z0-9\s._@&'-]{1,35}?)(?:\s+in|\s+on|\s+ref|\.|,|$)""",
-                RegexOption.IGNORE_CASE
-            ),
-            Regex(
-                """(?:towards|to(?!\s+(?:dispute|report|block|call|check|avail|view|download|register|opt))|at|vpa|info:)\s+([A-Za-z0-9][A-Za-z0-9\s._@&'-]{2,35}?)(?:\s+on|\s+ref|\s+txn|\s+upi|\s+bal|\.|,|$)""",
-                RegexOption.IGNORE_CASE
-            ),
-            Regex("""\b([a-z0-9][a-z0-9._-]{1,40}@[a-z]{2,16})\b""", RegexOption.IGNORE_CASE)
+        // 2. Structured UPI/IMPS slash narration: "UPI/DR/123456/MVS ENTERPROSES/YESB/mvs@ybl"
+        val fromSlash = extractFromStructuredUpiNarration(sanitized)
+        if (fromSlash.isNotBlank()) {
+            return fromSlash
+        }
+
+        // 3. Explicit card/account spend AT <MERCHANT>:
+        //    e.g. "INR 3,450.00 spent on your HDFC Bank Credit Card ending 9821 at Amazon"
+        val cardAtPattern = Regex(
+            """(?:spent|charged|used|purchased|debited)\b.*?\bat\s+([A-Za-z0-9][A-Za-z0-9\s.'&/_-]{1,45}?)(?=\s+(?:on|dated|for|via|using|from|ref|refno|utr|rrn|upi|txn|avl|avail|bal|if\s+not)\b|\s*[-–—]\s*(?:upi|ref|utr|avl|from|on)|\s*[\(,;]|\.\s+(?:avl|avail|bal|ref|utr|upi|if|for|your|dear|to|call|txn)\b|\.\s*$|$)""",
+            RegexOption.IGNORE_CASE
         )
-
-        for (pattern in patterns) {
-            val match = pattern.find(sanitized) ?: continue
-            val candidate = match.groupValues[1].trim().trimEnd('.', ',')
+        cardAtPattern.find(sanitized)?.let { match ->
+            val candidate = match.groupValues[1].trim().trimEnd('.', ',', '-', ':')
             if (isValidMerchantCandidate(candidate)) {
                 return candidate
             }
         }
+
+        // 4. Explicit transfer / payment / debit TO / TOWARDS <PAYEE>:
+        //    e.g. "Rs 100 debited from A/c XX1234 via UPI TO MVS ENTERPROSES on 08-12-26"
+        //    e.g. "100rs payment TO MVS ENTERPROSES"
+        //    e.g. "Your A/c XX1234 is debited for Rs.100 and credited to MVS ENTERPROSES"
+        //    e.g. "Dear UPI user A/C X1234 debited by 100.0 trf to MVS ENTERPROSES Refno 4343"
+        val toPayeePatterns = listOf(
+            Regex(
+                """(?:debited|credited|trf|transfer(?:red)?|sent|paid|payment|spent|charged)\b.*?\b(?:to|towards)\s+(?:vpa\s+)?(?!(?:your\s+)?(?:a/?c|account|acct|bank|card|wallet|dispute|report|block|call|check|avail|view|download|register|opt|know|update|activate|verify|pay)\b)([A-Za-z0-9][A-Za-z0-9\s.'&@/_-]{1,45}?)(?=\s+(?:on|dated|for|via|using|from|ref|refno|utr|rrn|upi|txn|avl|avail|bal|if\s+not)\b|\s*[-–—]\s*(?:upi|ref|utr|avl|from|on)|\s*[\(,;]|\.\s+(?:avl|avail|bal|ref|utr|upi|if|for|your|dear|to|call|txn)\b|\.\s*$|$)""",
+                RegexOption.IGNORE_CASE
+            ),
+            Regex(
+                """(?:paid|payment)\s+to\s+(?:vpa\s+)?([A-Za-z0-9][A-Za-z0-9\s._@&'-]{1,40}?)(?=\s+(?:using|via|on|dated|for|from|ref|refno|utr|rrn|upi|avl|bal)\b|\s*[-–—]\s*(?:upi|ref|utr)|\s*[\(,;]|\.\s+(?:avl|avail|bal|ref|utr|upi|if|for|your|dear|to|call|txn)\b|\.\s*$|$)""",
+                RegexOption.IGNORE_CASE
+            ),
+            Regex(
+                """(?:received|recd|rec'd|credited)\b.*?\bfrom\s+(?!(?:your\s+)?(?:a/?c|account|acct|bank|card)\b)([A-Za-z0-9][A-Za-z0-9\s.'&@/_-]{1,40}?)(?=\s+(?:in|into|to|on|dated|via|using|ref|refno|utr|rrn|upi|txn|avl|bal|as)\b|\s*[\(,;]|\.\s+(?:avl|avail|bal|ref|utr|upi|if|for|your|dear|to|call|txn)\b|\.\s*$|$)""",
+                RegexOption.IGNORE_CASE
+            ),
+            Regex(
+                """\b(?:towards|to(?!\s+(?:your\s+)?(?:a/?c|account|acct|bank|card|dispute|report|block|call|check|avail|view|download|register|opt|know|update|activate|verify|pay)\b)|at|vpa|info:)\s+([A-Za-z0-9][A-Za-z0-9\s._@&'-]{2,40}?)(?=\s+(?:on|dated|for|via|using|from|ref|refno|utr|rrn|upi|txn|avl|bal)\b|\s*[-–—]\s*(?:upi|ref|utr)|\s*[\(,;]|\.\s+(?:avl|avail|bal|ref|utr|upi|if|for|your|dear|to|call|txn)\b|\.\s*$|$)""",
+                RegexOption.IGNORE_CASE
+            )
+        )
+
+        for (pattern in toPayeePatterns) {
+            val match = pattern.find(sanitized) ?: continue
+            val candidate = match.groupValues[1].trim().trimEnd('.', ',', '-', ':')
+            if (isValidMerchantCandidate(candidate)) {
+                return candidate
+            }
+        }
+
+        // 5. Bare payee VPA fallback (excluding emails & masked handles)
+        val vpa = extractPayeeVpa(sanitized)
+        if (vpa.isNotBlank() && isValidMerchantCandidate(vpa)) {
+            return vpa
+        }
+
         return ""
     }
 
     private fun isValidMerchantCandidate(candidate: String): Boolean {
-        if (candidate.length < 2) return false
-        val lower = candidate.lowercase().trim()
+        val trimmed = candidate.trim()
+        if (trimmed.length < 2) return false
+        val lower = trimmed.lowercase()
         if (MERCHANT_STOPWORDS.any { lower == it || lower.startsWith("$it ") }) return false
+        if (BANK_ENTITY_NAMES_LOWER.contains(lower)) return false
+        if (lower.endsWith(" bank") || lower.endsWith(" credit card") || lower.endsWith(" debit card")) return false
         // Rejects pure numbers, account endings, or masked VPA digits like "8732", "3462", "0744", "0018", "**8732", "XX1234"
         if (lower.matches(Regex("""^[\d\s]+$"""))) return false
         if (lower.matches(Regex("""^[\*xX\d\s]+$"""))) return false
         if (lower.matches(Regex("""^\*+\d+$"""))) return false
         if (lower.matches(Regex("""^x{2,}\d+$""", RegexOption.IGNORE_CASE))) return false
+        if (lower.matches(Regex("""^(?:rs\.?|inr|₹)\s*[\d,.\s]+$"""))) return false
 
         // Rejects helpline and dispute phrases (e.g. Utkarsh SFBL helpline)
         if (lower.contains("dispute") || lower.contains("call 1800") || lower.contains("helpline") ||
@@ -725,11 +836,12 @@ object BankTransactionParser {
             MerchantEnrichmentEngine.telecomBrandFromCarrierTitle(fallback)?.let { return it }
         }
 
-        // 2. Known merchants mentioned in body only (ignore telecom unless recharge/bill)
+        // 2. Known merchants mentioned in body only with word-boundary checks (ignore telecom unless recharge/bill)
         val upperText = text.uppercase()
         for ((key, displayName) in POPULAR_MERCHANTS) {
             if (key in TELECOM_POPULAR_KEYS && !allowTelecom) continue
-            if (upperText.contains(key)) return displayName
+            val boundaryRegex = Regex("""(?<![A-Z0-9])${Regex.escape(key)}(?![A-Z0-9])""")
+            if (boundaryRegex.containsMatchIn(upperText)) return displayName
         }
 
         // 3. Brand enrichment from body text (not notification title)
@@ -737,24 +849,25 @@ object BankTransactionParser {
         if (bodyBrand.isVerifiedBrand) return bodyBrand.cleanName
 
         // 4. Regex fallbacks on body
+        val sanitized = sanitizeBodyForCounterparty(text)
         val patterns = listOf(
-            Regex("""(?:towards|to(?!\s+(?:dispute|report|block|call))|at|vpa|info:)\s+([A-Za-z0-9\s._@&-]{2,30}?)(?:\s+on|\s+ref|\s+txn|\s+upi|\s+bal|\.|\s*$)""", RegexOption.IGNORE_CASE),
-            Regex("""paid\s+(?:to\s+)?([A-Za-z0-9\s._@&-]{2,25}?)(?:\s+using|\s+on|\s+ref|\.|\s*$)""", RegexOption.IGNORE_CASE),
-            Regex("""received\s+(?:from\s+)?([A-Za-z0-9\s._@&-]{2,25}?)(?:\s+in|\s+on|\s+ref|\.|\s*$)""", RegexOption.IGNORE_CASE)
+            Regex("""(?:towards|to(?!\s+(?:your\s+)?(?:a/?c|account|dispute|report|block|call))|at|vpa|info:)\s+([A-Za-z0-9\s._@&-]{2,35}?)(?:\s+(?:on|ref|txn|upi|bal)\b|\.|\s*$)""", RegexOption.IGNORE_CASE),
+            Regex("""paid\s+(?:to\s+)?([A-Za-z0-9\s._@&-]{2,30}?)(?:\s+(?:using|via|on|ref)\b|\.|\s*$)""", RegexOption.IGNORE_CASE),
+            Regex("""received\s+(?:from\s+)?([A-Za-z0-9\s._@&-]{2,30}?)(?:\s+(?:in|on|ref)\b|\.|\s*$)""", RegexOption.IGNORE_CASE)
         )
 
         for (pattern in patterns) {
-            val match = pattern.find(text)
+            val match = pattern.find(sanitized)
             if (match != null) {
-                val candidate = match.groupValues[1].trim()
+                val candidate = match.groupValues[1].trim().trimEnd('.', ',', '-', ':')
                 if (isValidMerchantCandidate(candidate)) {
                     return resolveMerchantDisplayName(candidate, text)
                 }
             }
         }
 
-        // 5. Non-carrier notification title as last resort
-        if (safeTitle.isNotBlank()) {
+        // 5. Non-carrier notification title as last resort (only if not a bank name)
+        if (safeTitle.isNotBlank() && isValidMerchantCandidate(safeTitle)) {
             return resolveMerchantDisplayName(safeTitle, text)
         }
 

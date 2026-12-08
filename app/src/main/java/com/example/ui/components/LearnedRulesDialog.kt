@@ -364,6 +364,14 @@ private fun LearnedRuleCard(
                         color = Color(0xFF991B1B)
                     )
                 } else {
+                    if (rule.learnedTitle.isNotBlank() && !rule.learnedTitle.equals(rule.merchantDisplayName, ignoreCase = true)) {
+                        Text(
+                            text = "Auto-renames to: ${rule.learnedTitle}",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = IndBlueDark
+                        )
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)

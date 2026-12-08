@@ -333,7 +333,13 @@ data class LoanTransaction(
     /** Local copies of image/PDF proofs, one path per line. */
     val proofPaths: String = "",
     /** Frozen text of the mutual agreement after both sides accept. */
-    val agreementText: String = ""
+    val agreementText: String = "",
+    /** True when one party requested deletion of a Closed (SETTLED) record and awaits opposite party confirmation. */
+    val deletePending: Boolean = false,
+    /** 10-digit phone of the party who requested deletion of a Closed record (cannot self-confirm). */
+    val deleteRequestedByPhone: String = "",
+    /** 10-digit phone of the party who requested a pending settlement or amendment (cannot self-approve). */
+    val actionRequestedByPhone: String = ""
 )
 
 @Entity(

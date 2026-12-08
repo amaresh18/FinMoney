@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
         UserActionAuditLog::class,
         LearnedTransactionRule::class
     ],
-    version = 26,
+    version = 27,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -40,6 +40,14 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        val MIGRATION_26_27 = object : Migration(26, 27) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE loan_transactions ADD COLUMN deletePending INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE loan_transactions ADD COLUMN deleteRequestedByPhone TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE loan_transactions ADD COLUMN actionRequestedByPhone TEXT NOT NULL DEFAULT ''")
+            }
+        }
 
         val MIGRATION_25_26 = object : Migration(25, 26) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -274,7 +282,8 @@ abstract class AppDatabase : RoomDatabase() {
                             MIGRATION_22_23,
                             MIGRATION_23_24,
                             MIGRATION_24_25,
-                            MIGRATION_25_26
+                            MIGRATION_25_26,
+                            MIGRATION_26_27
                         )
                         .fallbackToDestructiveMigration()
                         .fallbackToDestructiveMigrationOnDowngrade()
