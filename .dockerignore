@@ -1,0 +1,14 @@
+.git
+.gradle
+.aistudio
+app
+build
+gradle
+public
+store_assets
+tools
+*.apk
+*.aab
+*.keystore
+*.jks
+.env
