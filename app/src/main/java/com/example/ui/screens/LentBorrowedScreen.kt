@@ -148,13 +148,15 @@ fun LentBorrowedScreen(
     }
 
     Scaffold(
+        containerColor = IndBackground,
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = { showAddLoanDialog = true },
-                containerColor = IndBlue,
-                contentColor = Color.White
+                containerColor = IndNavyHeader,
+                contentColor = Color.White,
+                shape = RoundedCornerShape(18.dp)
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Add Record")
+                Icon(Icons.Default.Add, contentDescription = "Add Record", tint = Color(0xFF6EE7B7))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(if (selectedContact == null) "Add record" else "New record", fontWeight = FontWeight.Bold)
             }
@@ -168,38 +170,52 @@ fun LentBorrowedScreen(
                 .padding(16.dp)
         ) {
             if (selectedContact == null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
                 Surface(
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
-                    color = IndGreenLight,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, IndGreen.copy(alpha = 0.3f))
+                    shape = RoundedCornerShape(22.dp),
+                    color = IndNavyHeader,
+                    shadowElevation = 5.dp,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text("To receive", fontSize = 11.sp, color = IndGreenDark, fontWeight = FontWeight.SemiBold)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text("$currencySymbol${"%,.0f".format(totalLent)}", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = IndGreenDark)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(androidx.compose.ui.graphics.Brush.linearGradient(MidnightHeroGradient))
+                            .padding(16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(15.dp),
+                                color = Color.White.copy(alpha = 0.09f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, IndGreen.copy(alpha = 0.45f))
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Text("To receive", style = MaterialTheme.typography.labelMedium, color = Color(0xFF6EE7B7), fontWeight = FontWeight.SemiBold)
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text("$currencySymbol${"%,.0f".format(totalLent)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                                }
+                            }
+
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(15.dp),
+                                color = Color.White.copy(alpha = 0.09f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFCA5A5).copy(alpha = 0.45f))
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Text("To pay", style = MaterialTheme.typography.labelMedium, color = Color(0xFFFCA5A5), fontWeight = FontWeight.SemiBold)
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text("$currencySymbol${"%,.0f".format(totalBorrowed)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                                }
+                            }
+                        }
                     }
                 }
 
-                Surface(
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
-                    color = IndRed.copy(alpha = 0.1f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, IndRed.copy(alpha = 0.3f))
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text("To pay", fontSize = 11.sp, color = IndRed, fontWeight = FontWeight.SemiBold)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text("$currencySymbol${"%,.0f".format(totalBorrowed)}", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = IndRed)
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(16.dp))
             }
 
             if (selectedContact == null) {

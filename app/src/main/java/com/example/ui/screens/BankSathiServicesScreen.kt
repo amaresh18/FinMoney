@@ -476,7 +476,7 @@ private fun BankSathiHeroBanner(
                 .fillMaxWidth()
                 .background(
                     Brush.linearGradient(
-                        colors = listOf(IndNavyHeader, IndBlueDark, IndBlue)
+                        colors = com.example.ui.theme.MidnightHeroGradient
                     )
                 )
                 .padding(horizontal = if (compact) 16.dp else 20.dp, vertical = if (compact) 16.dp else 20.dp)

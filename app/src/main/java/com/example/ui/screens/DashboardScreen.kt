@@ -40,6 +40,7 @@ import com.example.data.model.getTagList
 import com.example.data.model.getDisplayTitle
 import com.example.ui.FinMoneyViewModel
 import com.example.ui.components.*
+import com.example.ui.entry.CommonEntryType
 import com.example.ui.theme.*
 
 @Composable
@@ -47,7 +48,13 @@ fun DashboardScreen(
     viewModel: FinMoneyViewModel,
     onOpenAnalytics: () -> Unit = {},
     onOpenPending: () -> Unit = {},
-    onOpenAddDebit: () -> Unit = {}
+    onOpenAddEntry: (CommonEntryType) -> Unit = {},
+    unreadAlertsCount: Int = 0,
+    needsAutoTrackPermission: Boolean = false,
+    autoTrackMissingStepLabel: String = "",
+    onEnableAutoTrack: () -> Unit = {},
+    onOpenProfile: () -> Unit = {},
+    onOpenNotifications: () -> Unit = { onOpenPending() }
 ) {
     val month by viewModel.currentMonth.collectAsStateWithLifecycle()
     val year by viewModel.currentYear.collectAsStateWithLifecycle()
@@ -70,6 +77,8 @@ fun DashboardScreen(
     var showManageIncomeDialog by remember { mutableStateOf(false) }
     var showAddDebitDialog by remember { mutableStateOf(false) }
     var showImportStatementDialog by remember { mutableStateOf(false) }
+    var showQuickMenu by remember { mutableStateOf(false) }
+    var showCalendarPicker by remember { mutableStateOf(false) }
     var showAddCustomCategoryDialog by remember { mutableStateOf(false) }
     var showManageCustomCategoriesDialog by remember { mutableStateOf(false) }
     var editingCustomCategory by remember { mutableStateOf<com.example.data.model.CustomCategory?>(null) }
@@ -321,99 +330,43 @@ fun DashboardScreen(
             .map { it.key to it.value.sortedWith(compareDebitsByRecency(it.key.month, it.key.year)) }
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = AppTheme.dimensions.screenHorizontal),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-        contentPadding = PaddingValues(top = 4.dp, bottom = 88.dp)
-    ) {
-        item {
-            var showCalendarPicker by remember { mutableStateOf(false) }
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = IndSurface,
-                border = BorderStroke(1.dp, IndBorderSubtle),
-                shadowElevation = 1.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+    val horizontalPad = AppTheme.dimensions.screenHorizontal
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { showCalendarPicker = true }
-                                .testTag("calendar_header_button"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier.size(32.dp).clip(CircleShape).background(IndBlueLight),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Filled.CalendarMonth, null, tint = IndBlue, modifier = Modifier.size(16.dp))
-                            }
-                            Text(
-                                dateHeaderLabel,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp,
-                                color = IndNavyHeader,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(onClick = { viewModel.previousMonth() }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Filled.ChevronLeft, "Prev", tint = IndTextSecondary, modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = { viewModel.nextMonth() }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Filled.ChevronRight, "Next", tint = IndTextSecondary, modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = { viewModel.toggleFinancialSafetyVisible() }, modifier = Modifier.size(32.dp)) {
-                            Icon(
-                                if (isFinancialSafetyVisible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
-                                "Privacy",
-                                tint = IndBlue,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            CompactMetric(
-                                "In",
-                                if (!isFinancialSafetyVisible) "★★★★" else "$currencySymbol${"%,.0f".format(summary.totalIncome)}",
-                                IndGreenDark,
-                                Icons.Filled.SouthWest
-                            ) { mainLedgerTab = "CREDITS" }
-                        }
-                        Box(modifier = Modifier.weight(1f)) {
-                            CompactMetric(
-                                "Out",
-                                if (!isFinancialSafetyVisible) "★★★★" else "$currencySymbol${"%,.0f".format(summary.totalDebits)}",
-                                IndRed,
-                                Icons.Filled.NorthEast
-                            ) { mainLedgerTab = "DEBITS" }
-                        }
-                        Box(modifier = Modifier.weight(1f)) {
-                            CompactMetric(
-                                "Net",
-                                if (!isFinancialSafetyVisible) "★★★★" else "$currencySymbol${"%,.0f".format(summary.netFlexibleSpending)}",
-                                if (summary.netFlexibleSpending >= 0) IndNavyHeader else IndRed,
-                                Icons.Filled.Savings
-                            )
-                        }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(top = 0.dp, bottom = 92.dp)
+    ) {
+        item(key = "premium_dashboard_hero") {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                PremiumDashboardHeroHeader(
+                    periodLabel = dateHeaderLabel,
+                    currencySymbol = currencySymbol,
+                    currentBalance = summary.netFlexibleSpending,
+                    totalIncome = summary.totalIncome,
+                    totalExpenses = summary.totalDebits,
+                    isPrivacyVisible = isFinancialSafetyVisible,
+                    activeLedgerTab = mainLedgerTab,
+                    unreadAlertsCount = unreadAlertsCount,
+                    needsAutoTrackPermission = needsAutoTrackPermission,
+                    onOpenMenu = { showQuickMenu = true },
+                    onOpenPeriodPicker = { showCalendarPicker = true },
+                    onOpenNotifications = onOpenNotifications,
+                    onTogglePrivacy = { viewModel.toggleFinancialSafetyVisible() },
+                    onSelectIncomeCard = { mainLedgerTab = "CREDITS" },
+                    onSelectExpensesCard = { mainLedgerTab = "DEBITS" }
+                )
+
+                if (needsAutoTrackPermission) {
+                    Box(modifier = Modifier.padding(horizontal = horizontalPad, vertical = 4.dp)) {
+                        AutoExpenseTrackingHeaderStrip(
+                            missingStepLabel = autoTrackMissingStepLabel,
+                            onEnableClicked = onEnableAutoTrack
+                        )
                     }
                 }
             }
+
             if (showCalendarPicker) {
                 val range = customDateRange
                 IndGoogleCalendarDatePicker(
@@ -444,28 +397,16 @@ fun DashboardScreen(
         }
 
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                MiniDashAction("Expense", Icons.Filled.Add, IndBlue, IndBlueLight, Modifier.weight(1f).testTag("add_debit_dashboard_button")) { onOpenAddDebit() }
-                MiniDashAction("Income", Icons.Filled.Add, IndGreenDark, IndGreenLight, Modifier.weight(1f).testTag("add_credit_dashboard_button")) { showAddCreditDialog = true }
-                MiniDashAction("Import", Icons.Filled.FileUpload, IndBlue, Color(0xFFEFF6FF), Modifier.weight(1f).testTag("import_statement_dashboard_button")) { showImportStatementDialog = true }
-                MiniDashAction("Prefill", Icons.Filled.Repeat, Color(0xFF16A34A), Color(0xFFF0FDF4), Modifier.weight(1f).testTag("prefill_recurring_dashboard_button")) {
-                    viewModel.prefillRecurringForMonth(month, year)
-                }
+            Box(modifier = Modifier.padding(horizontal = horizontalPad)) {
+                DashboardExpenseDonutCard(
+                    categorySummaries = if (mainLedgerTab == "CREDITS") creditsCategorySummaries else dashboardCategorySummaries,
+                    periodLabel = dateHeaderLabel,
+                    currencySymbol = currencySymbol,
+                    isPrivacyVisible = isFinancialSafetyVisible,
+                    isIncomeMode = mainLedgerTab == "CREDITS",
+                    userProfilePicUri = userProfilePicUri
+                )
             }
-        }
-
-        item {
-            DashboardExpenseDonutCard(
-                categorySummaries = if (mainLedgerTab == "CREDITS") creditsCategorySummaries else dashboardCategorySummaries,
-                periodLabel = dateHeaderLabel,
-                currencySymbol = currencySymbol,
-                isPrivacyVisible = isFinancialSafetyVisible,
-                isIncomeMode = mainLedgerTab == "CREDITS",
-                userProfilePicUri = userProfilePicUri
-            )
         }
 
         if (pendingBankTransactions.isNotEmpty()) {
@@ -477,7 +418,9 @@ fun DashboardScreen(
                     color = IndSurface,
                     border = BorderStroke(1.dp, IndBorderSubtle),
                     shadowElevation = 1.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPad)
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -587,18 +530,21 @@ fun DashboardScreen(
         // Main Segmented Tab Switcher Bar: Debits / Expenses vs Credits / Income
         item {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = IndSurface,
-                border = BorderStroke(1.dp, IndBorderSubtle),
-                modifier = Modifier.fillMaxWidth()
+                border = BorderStroke(1.dp, IndBorder),
+                shadowElevation = 2.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = horizontalPad)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(6.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(IndBackground),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(IndCardSecondary),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     val isDebits = mainLedgerTab == "DEBITS"
                     val isCredits = mainLedgerTab == "CREDITS"
@@ -608,24 +554,25 @@ fun DashboardScreen(
                             .weight(1f)
                             .clickable { mainLedgerTab = "DEBITS" }
                             .testTag("tab_debits_outflow"),
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isDebits) IndRed else Color.Transparent
+                        shape = RoundedCornerShape(11.dp),
+                        color = if (isDebits) IndNavyHeader else Color.Transparent,
+                        shadowElevation = if (isDebits) 2.dp else 0.dp
                     ) {
                         Row(
-                            modifier = Modifier.padding(vertical = 7.dp, horizontal = 8.dp),
+                            modifier = Modifier.padding(vertical = 9.dp, horizontal = 8.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.ArrowUpward,
                                 contentDescription = "Debits",
-                                tint = if (isDebits) Color.White else IndRed,
-                                modifier = Modifier.size(14.dp)
+                                tint = if (isDebits) Color(0xFFFCA5A5) else IndRed,
+                                modifier = Modifier.size(15.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = "Expenses",
-                                fontSize = 12.sp,
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = if (isDebits) Color.White else IndTextPrimary
                             )
@@ -637,24 +584,25 @@ fun DashboardScreen(
                             .weight(1f)
                             .clickable { mainLedgerTab = "CREDITS" }
                             .testTag("tab_credits_inflow"),
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isCredits) Color(0xFF16A34A) else Color.Transparent
+                        shape = RoundedCornerShape(11.dp),
+                        color = if (isCredits) IndGreen else Color.Transparent,
+                        shadowElevation = if (isCredits) 2.dp else 0.dp
                     ) {
                         Row(
-                            modifier = Modifier.padding(vertical = 7.dp, horizontal = 8.dp),
+                            modifier = Modifier.padding(vertical = 9.dp, horizontal = 8.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.ArrowDownward,
                                 contentDescription = "Credits",
-                                tint = if (isCredits) Color.White else Color(0xFF16A34A),
-                                modifier = Modifier.size(14.dp)
+                                tint = if (isCredits) Color.White else IndGreenDark,
+                                modifier = Modifier.size(15.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = "Income",
-                                fontSize = 12.sp,
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = if (isCredits) Color.White else IndTextPrimary
                             )
@@ -694,7 +642,9 @@ fun DashboardScreen(
                 selectedCategoryFilter != "ALL" || selectedSpecificDay != null || selectedStartDay != null || selectedEndDay != null
 
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = horizontalPad),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
@@ -820,6 +770,7 @@ fun DashboardScreen(
 
         if (filteredDebits.isEmpty()) {
             item {
+                Box(modifier = Modifier.padding(horizontal = horizontalPad)) {
                 val hasDebitFilters = currentDebits.isNotEmpty() && (
                     selectedStatusFilter != "ALL" ||
                     creditCardOnlyFilter ||
@@ -857,8 +808,9 @@ fun DashboardScreen(
                         primaryButtonText = "Prefill Recurring",
                         secondaryButtonText = "Add Expense",
                         onPrimaryAction = { viewModel.prefillRecurringForMonth(month, year) },
-                        onSecondaryAction = { onOpenAddDebit() }
+                        onSecondaryAction = { onOpenAddEntry(CommonEntryType.EXPENSE) }
                     )
+                }
                 }
             }
         } else if (dashboardViewMode == "GROUP_BY_CATEGORY") {
@@ -879,6 +831,7 @@ fun DashboardScreen(
                 IndCard(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = horizontalPad)
                         .testTag("dashboard_category_${cat.categoryKey}"),
                     onClick = {
                         expandedCategoryKeys = if (isExpanded) {
@@ -1059,6 +1012,7 @@ fun DashboardScreen(
                         border = BorderStroke(0.5.dp, IndBorderSubtle),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = horizontalPad)
                             .padding(top = 4.dp, bottom = 2.dp)
                     ) {
                         Row(
@@ -1095,17 +1049,19 @@ fun DashboardScreen(
                     }
                 }
                 items(dayDebits, key = { it.id }) { item ->
-                    DebitItemCard(
-                        item = item,
-                        currencySymbol = currencySymbol,
-                        onTogglePaid = { viewModel.toggleDebitPaid(item) },
-                        onToggleCreditCard = { viewModel.toggleDebitCreditCardStatus(item) },
-                        onToggleRecurring = { viewModel.toggleDebitRecurring(item) },
-                        onEdit = { editingDebitItem = item },
-                        onDelete = { expensePendingDelete = item },
-                        customCategories = customCategories,
-                        customExpenseTags = customExpenseTags
-                    )
+                    Box(modifier = Modifier.padding(horizontal = horizontalPad)) {
+                        DebitItemCard(
+                            item = item,
+                            currencySymbol = currencySymbol,
+                            onTogglePaid = { viewModel.toggleDebitPaid(item) },
+                            onToggleCreditCard = { viewModel.toggleDebitCreditCardStatus(item) },
+                            onToggleRecurring = { viewModel.toggleDebitRecurring(item) },
+                            onEdit = { editingDebitItem = item },
+                            onDelete = { expensePendingDelete = item },
+                            customCategories = customCategories,
+                            customExpenseTags = customExpenseTags
+                        )
+                    }
                 }
             }
         }
@@ -1125,7 +1081,9 @@ fun DashboardScreen(
                     selectedSpecificDay != null || selectedStartDay != null || selectedEndDay != null
 
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPad),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
@@ -1237,6 +1195,7 @@ fun DashboardScreen(
 
             if (filteredCredits.isEmpty()) {
                 item {
+                    Box(modifier = Modifier.padding(horizontal = horizontalPad)) {
                     val hasCreditDateFilter = currentIncomeSources.isNotEmpty() && (
                         selectedCreditStatusFilter != "ALL" ||
                         selectedCreditCategoryFilter != "ALL" ||
@@ -1267,9 +1226,10 @@ fun DashboardScreen(
                             subtitle = "Add your primary salary, freelance earnings, or additional credit entries to track your inflows.",
                             primaryButtonText = "Add Credit",
                             secondaryButtonText = "Manage Base Salary",
-                            onPrimaryAction = { showAddCreditDialog = true },
+                            onPrimaryAction = { onOpenAddEntry(CommonEntryType.INCOME) },
                             onSecondaryAction = { showManageIncomeDialog = true }
                         )
+                    }
                     }
                 }
             } else if (creditsViewMode == "GROUP_BY_CATEGORY") {
@@ -1294,7 +1254,9 @@ fun DashboardScreen(
                     }
 
                     IndCard(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalPad),
                         onClick = {
                             expandedCreditCategoryKeys = if (isExpanded) {
                                 expandedCreditCategoryKeys - cat.categoryKey
@@ -1450,6 +1412,7 @@ fun DashboardScreen(
                             border = BorderStroke(0.5.dp, IndBorderSubtle),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(horizontal = horizontalPad)
                                 .padding(top = 4.dp, bottom = 2.dp)
                         ) {
                             Row(
@@ -1486,26 +1449,43 @@ fun DashboardScreen(
                         }
                     }
                     items(dayCredits, key = { "credit_${it.id}_${itemYear}_${itemMonth}" }) { item ->
-                        CreditItemCard(
-                            item = item,
-                            currencySymbol = currencySymbol,
-                            onToggleReceived = {
-                                val targetM = item.sourceMonth.takeIf { it > 0 } ?: itemMonth
-                                val targetY = item.sourceYear.takeIf { it > 0 } ?: itemYear
-                                viewModel.toggleIncomeReceived(item.id, targetM, targetY)
-                            },
-                            onToggleRecurring = {
-                                val targetM = item.sourceMonth.takeIf { it > 0 } ?: itemMonth
-                                val targetY = item.sourceYear.takeIf { it > 0 } ?: itemYear
-                                viewModel.toggleIncomeRecurring(item.id, targetM, targetY)
-                            },
-                            onEdit = { editingCreditSource = item },
-                            onDelete = { creditPendingDelete = item }
-                        )
+                        Box(modifier = Modifier.padding(horizontal = horizontalPad)) {
+                            CreditItemCard(
+                                item = item,
+                                currencySymbol = currencySymbol,
+                                onToggleReceived = {
+                                    val targetM = item.sourceMonth.takeIf { it > 0 } ?: itemMonth
+                                    val targetY = item.sourceYear.takeIf { it > 0 } ?: itemYear
+                                    viewModel.toggleIncomeReceived(item.id, targetM, targetY)
+                                },
+                                onToggleRecurring = {
+                                    val targetM = item.sourceMonth.takeIf { it > 0 } ?: itemMonth
+                                    val targetY = item.sourceYear.takeIf { it > 0 } ?: itemYear
+                                    viewModel.toggleIncomeRecurring(item.id, targetM, targetY)
+                                },
+                                onEdit = { editingCreditSource = item },
+                                onDelete = { creditPendingDelete = item }
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showQuickMenu) {
+        DashboardQuickMenuSheet(
+            userProfile = userProfile,
+            periodLabel = dateHeaderLabel,
+            onDismiss = { showQuickMenu = false },
+            onOpenProfile = onOpenProfile,
+            onImportStatement = { showImportStatementDialog = true },
+            onPrefillRecurring = { viewModel.prefillRecurringForMonth(month, year) },
+            onManageIncomeSalary = { showManageIncomeDialog = true },
+            onManageCustomCategories = { showManageCustomCategoriesDialog = true },
+            onPreviousMonth = { viewModel.previousMonth() },
+            onNextMonth = { viewModel.nextMonth() }
+        )
     }
 
     // Manage Income & Credit Dialog
@@ -2010,33 +1990,47 @@ private fun CompactMetric(
     value: String,
     color: Color,
     icon: ImageVector,
+    onDarkSurface: Boolean = false,
     onClick: (() -> Unit)? = null
 ) {
-    Column(
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (onDarkSurface) Color.White.copy(alpha = 0.09f) else IndCardSecondary,
+        border = BorderStroke(
+            1.dp,
+            if (onDarkSurface) Color.White.copy(alpha = 0.14f) else IndBorderSubtle
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 2.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Icon(icon, null, tint = color, modifier = Modifier.size(12.dp))
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(icon, null, tint = color, modifier = Modifier.size(12.dp))
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (onDarkSurface) Color.White.copy(alpha = 0.72f) else IndTextSecondary,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+            }
             Text(
-                label,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = IndTextSecondary,
+                value,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.ExtraBold,
+                color = color,
                 maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
             )
         }
-        Text(
-            value,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = color,
-            maxLines = 1,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-        )
     }
 }
 
@@ -2050,18 +2044,36 @@ private fun MiniDashAction(
     onClick: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = background,
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.22f)),
-        modifier = modifier.clickable(onClick = onClick)
+        shape = RoundedCornerShape(16.dp),
+        color = IndSurface,
+        shadowElevation = 2.dp,
+        border = BorderStroke(1.dp, IndBorder),
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Icon(icon, label, tint = tint, modifier = Modifier.size(16.dp))
-            Text(label, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = tint, maxLines = 1)
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(background),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, label, tint = tint, modifier = Modifier.size(16.dp))
+            }
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = IndNavyHeader,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
         }
     }
 }

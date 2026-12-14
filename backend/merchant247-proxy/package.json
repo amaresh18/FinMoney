@@ -1,0 +1,18 @@
+{
+  "name": "finmoney-merchant247-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Static-IP backend proxy and webhook receiver for Merchant247 External APIs v1 (BBPS, High Commission BBPS, Mobile Recharge, CIBIL Report).",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "helmet": "^8.0.0",
+    "express-rate-limit": "^7.5.0"
+  }
+}

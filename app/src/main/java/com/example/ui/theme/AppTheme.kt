@@ -6,13 +6,10 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// 🎨 Centralized App Colors Palette
+// Centralized App Colors Palette (Pearl White + Midnight Navy + Jewel Emerald)
 data class AppColors(
     val primary: Color = IndBlue,
     val primaryDark: Color = IndBlueDark,
@@ -37,93 +34,112 @@ data class AppColors(
     val warning: Color = IndAmber
 )
 
-// 🔤 Centralized App Typography Styles
+// Centralized Fintech Typography Styles (Plus Jakarta Sans + Inter with Tabular Numerals)
 data class AppTypography(
     val headlineLarge: TextStyle = TextStyle(
-        fontFamily = FontFamily.Default,
+        fontFamily = PlusJakartaSansFamily,
         fontWeight = FontWeight.ExtraBold,
-        fontSize = 32.sp,
-        lineHeight = 38.sp
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
+        letterSpacing = (-0.5).sp,
+        fontFeatureSettings = "tnum"
     ),
     val headlineMedium: TextStyle = TextStyle(
-        fontFamily = FontFamily.Default,
+        fontFamily = PlusJakartaSansFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 24.sp,
-        lineHeight = 30.sp
+        fontSize = 23.sp,
+        lineHeight = 29.sp,
+        letterSpacing = (-0.3).sp,
+        fontFeatureSettings = "tnum"
     ),
     val headlineSmall: TextStyle = TextStyle(
-        fontFamily = FontFamily.Default,
+        fontFamily = PlusJakartaSansFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp
+        fontSize = 19.sp,
+        lineHeight = 25.sp,
+        letterSpacing = (-0.2).sp,
+        fontFeatureSettings = "tnum"
     ),
     val titleLarge: TextStyle = TextStyle(
-        fontFamily = FontFamily.Default,
+        fontFamily = PlusJakartaSansFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 18.sp,
-        lineHeight = 24.sp
+        lineHeight = 24.sp,
+        letterSpacing = (-0.2).sp,
+        fontFeatureSettings = "tnum"
     ),
     val titleMedium: TextStyle = TextStyle(
-        fontFamily = FontFamily.Default,
+        fontFamily = PlusJakartaSansFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 22.sp
+        fontSize = 15.5.sp,
+        lineHeight = 21.sp,
+        letterSpacing = (-0.1).sp,
+        fontFeatureSettings = "tnum"
     ),
     val titleSmall: TextStyle = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 20.sp
+        fontFamily = PlusJakartaSansFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.5.sp,
+        lineHeight = 19.sp,
+        fontFeatureSettings = "tnum"
     ),
     val bodyLarge: TextStyle = TextStyle(
-        fontFamily = FontFamily.Default,
+        fontFamily = InterFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 16.sp,
-        lineHeight = 22.sp
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+        fontFeatureSettings = "tnum"
     ),
     val bodyMedium: TextStyle = TextStyle(
-        fontFamily = FontFamily.Default,
+        fontFamily = InterFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 20.sp
+        fontSize = 13.5.sp,
+        lineHeight = 20.sp,
+        fontFeatureSettings = "tnum"
     ),
     val bodySmall: TextStyle = TextStyle(
-        fontFamily = FontFamily.Default,
+        fontFamily = InterFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
-        lineHeight = 16.sp
+        lineHeight = 17.sp,
+        fontFeatureSettings = "tnum"
     ),
     val labelLarge: TextStyle = TextStyle(
-        fontFamily = FontFamily.Default,
+        fontFamily = InterFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 14.sp,
-        lineHeight = 18.sp
+        fontSize = 13.5.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.1.sp,
+        fontFeatureSettings = "tnum"
     ),
     val labelMedium: TextStyle = TextStyle(
-        fontFamily = FontFamily.Default,
+        fontFamily = InterFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 12.sp,
-        lineHeight = 16.sp
+        lineHeight = 16.sp,
+        letterSpacing = 0.15.sp,
+        fontFeatureSettings = "tnum"
     ),
     val labelSmall: TextStyle = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Bold,
-        fontSize = 11.sp,
-        lineHeight = 14.sp
+        fontFamily = InterFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 10.5.sp,
+        lineHeight = 14.sp,
+        letterSpacing = 0.2.sp,
+        fontFeatureSettings = "tnum"
     ),
     val caption: TextStyle = TextStyle(
-        fontFamily = FontFamily.Default,
+        fontFamily = InterFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 11.sp,
-        lineHeight = 14.sp
+        lineHeight = 15.sp,
+        fontFeatureSettings = "tnum"
     )
 )
 
-// 📏 CompositionLocal Singletons
 val LocalAppColors = staticCompositionLocalOf { AppColors() }
 val LocalAppTypography = staticCompositionLocalOf { AppTypography() }
 
-// 🏛️ Centralized AppTheme Accessor
 object AppTheme {
     val colors: AppColors
         @Composable
@@ -141,7 +157,6 @@ object AppTheme {
         get() = LocalDimensions.current
 }
 
-// 📱 AppTheme Unified Theme Composable Provider
 @Composable
 fun AppTheme(
     colors: AppColors = AppColors(),
@@ -156,6 +171,7 @@ fun AppTheme(
     ) {
         MaterialTheme(
             typography = Typography,
+            shapes = FinMoneyShapes,
             content = content
         )
     }

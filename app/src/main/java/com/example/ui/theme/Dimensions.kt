@@ -23,11 +23,11 @@ data class Dimensions(
     val screenHorizontal: Dp = 16.dp,
     val screenVertical: Dp = 16.dp,
     val cardPadding: Dp = 16.dp,
-    val cardCornerRadius: Dp = 12.dp,
-    val cardRadius: Dp = 16.dp,
+    val cardCornerRadius: Dp = 16.dp,
+    val cardRadius: Dp = 18.dp,
     val buttonRadius: Dp = 28.dp,
-    val chipCornerRadius: Dp = 8.dp,
-    val chipRadius: Dp = 8.dp,
+    val chipCornerRadius: Dp = 12.dp,
+    val chipRadius: Dp = 12.dp,
     
     // Icon sizes
     val iconSmall: Dp = 16.dp,

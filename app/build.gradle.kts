@@ -19,8 +19,8 @@ android {
     applicationId = "com.aistudio.finmoney.vqpz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 297
-    versionName = "297.0"
+    versionCode = 300
+    versionName = "300.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

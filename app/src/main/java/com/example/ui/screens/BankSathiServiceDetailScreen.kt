@@ -376,7 +376,7 @@ private fun ServiceDetailHeaderCard(
                 .fillMaxWidth()
                 .background(
                     Brush.linearGradient(
-                        colors = listOf(IndNavyHeader, IndBlueDark)
+                        colors = com.example.ui.theme.MidnightHeroGradient
                     )
                 )
                 .padding(if (compact) 14.dp else 18.dp)

@@ -1,27 +1,68 @@
 package com.example.ui.theme
 
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 
 private val DarkColorScheme = darkColorScheme(
     primary = IndBlue,
+    onPrimary = Color.White,
+    primaryContainer = IndBlueDark,
+    onPrimaryContainer = Color.White,
     secondary = IndGreen,
-    background = IndBackground,
-    surface = IndSurface,
-    onBackground = IndTextPrimary,
-    onSurface = IndTextPrimary
+    onSecondary = Color.White,
+    secondaryContainer = IndGreenDark,
+    onSecondaryContainer = Color.White,
+    background = FinAuthDarkBg,
+    onBackground = FinAuthTextPrimary,
+    surface = FinAuthCardBg,
+    onSurface = FinAuthTextPrimary,
+    surfaceVariant = Color(0xFF182B4D),
+    onSurfaceVariant = FinAuthTextSecondary,
+    outline = FinAuthCardBorder,
+    error = IndRed,
+    onError = Color.White
 )
 
 private val LightColorScheme = lightColorScheme(
     primary = IndBlue,
+    onPrimary = Color.White,
+    primaryContainer = IndBlueLight,
+    onPrimaryContainer = IndNavyHeader,
     secondary = IndGreen,
+    onSecondary = Color.White,
+    secondaryContainer = IndGreenLight,
+    onSecondaryContainer = IndGreenDark,
+    tertiary = IndAmber,
+    onTertiary = Color.White,
+    tertiaryContainer = IndAmberLight,
+    onTertiaryContainer = Color(0xFF92400E),
     background = IndBackground,
-    surface = IndSurface,
     onBackground = IndTextPrimary,
-    onSurface = IndTextPrimary
+    surface = IndSurface,
+    onSurface = IndTextPrimary,
+    surfaceVariant = IndCardSecondary,
+    onSurfaceVariant = IndTextSecondary,
+    outline = IndBorder,
+    outlineVariant = IndBorderSubtle,
+    error = IndRed,
+    onError = Color.White,
+    errorContainer = IndRedLight,
+    onErrorContainer = IndRedDark
+)
+
+val FinMoneyShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 @Composable
@@ -34,6 +75,7 @@ fun FinMoneyTheme(
         MaterialTheme(
             colorScheme = LightColorScheme,
             typography = Typography,
+            shapes = FinMoneyShapes,
             content = content
         )
     }
@@ -46,6 +88,7 @@ fun FinAuthTheme(
     MaterialTheme(
         colorScheme = DarkColorScheme,
         typography = Typography,
+        shapes = FinMoneyShapes,
         content = content
     )
 }

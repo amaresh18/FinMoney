@@ -1,12 +1,17 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,8 +38,16 @@ import com.example.data.model.SalaryRecord
 import com.example.data.model.getTagList
 import com.example.data.model.getDisplayTitle
 import com.example.ui.FinMoneyViewModel
+import com.example.ui.analytics.AnalyticsExecutiveHeroCard
+import com.example.ui.analytics.AnalyticsExecutiveInsightsGrid
+import com.example.ui.analytics.AnalyticsMetricsEngine
+import com.example.ui.analytics.AnalyticsSectionFilter
+import com.example.ui.analytics.AnalyticsSectionFilterBar
+import com.example.ui.analytics.RankedCategoryRowCard
+import com.example.ui.analytics.SixMonthSpendingTrendCard
 import com.example.ui.components.*
 import com.example.ui.theme.*
+import kotlin.math.abs
 
 @Composable
 fun AnalyticsScreen(
@@ -66,6 +79,8 @@ fun AnalyticsScreen(
 
     val monthName = FinMoneyViewModel.getMonthName(month)
 
+    var selectedSection by remember { mutableStateOf(AnalyticsSectionFilter.ALL) }
+    var showCalendarPicker by remember { mutableStateOf(false) }
     var selectedCategoryForDrillDown by remember { mutableStateOf<CategorySummary?>(null) }
     var showIncomeDrillDown by remember { mutableStateOf(false) }
 
@@ -83,360 +98,310 @@ fun AnalyticsScreen(
         allDebits.filter { it.month == month && it.year == year }
     }
 
+    val executiveMetrics = remember(summary, allDebits, month, year) {
+        AnalyticsMetricsEngine.compute(
+            summary = summary,
+            allDebits = allDebits,
+            month = month,
+            year = year
+        )
+    }
+
+    val dateLabel = remember(monthName, year, selectedStartDay, selectedEndDay, selectedSpecificDay, analyticsCustomDateRange) {
+        val range = analyticsCustomDateRange
+        if (range != null && range.isMultiMonth) {
+            val startMName = FinMoneyViewModel.getMonthName(range.startMonth)
+            val endMName = FinMoneyViewModel.getMonthName(range.endMonth)
+            if (range.startYear == range.endYear) {
+                "$startMName ${range.startDay} – $endMName ${range.endDay}, ${range.startYear}"
+            } else {
+                "$startMName ${range.startDay}, ${range.startYear} – $endMName ${range.endDay}, ${range.endYear}"
+            }
+        } else when {
+            selectedStartDay != null && selectedEndDay != null && selectedStartDay != selectedEndDay -> {
+                val minD = minOf(selectedStartDay!!, selectedEndDay!!)
+                val maxD = maxOf(selectedStartDay!!, selectedEndDay!!)
+                "$monthName $minD–$maxD, $year"
+            }
+            selectedStartDay != null -> "$monthName $selectedStartDay, $year"
+            selectedSpecificDay != null -> "$monthName $selectedSpecificDay, $year"
+            else -> "$monthName $year"
+        }
+    }
+
+    val topCategorySummary = remember(summary.categoryBreakdown) {
+        summary.categoryBreakdown.maxByOrNull { it.totalAmount }
+    }
+
+    val showCashFlow = selectedSection == AnalyticsSectionFilter.ALL || selectedSection == AnalyticsSectionFilter.CASH_FLOW
+    val showCalendar = selectedSection == AnalyticsSectionFilter.ALL || selectedSection == AnalyticsSectionFilter.CALENDAR
+    val showCategories = selectedSection == AnalyticsSectionFilter.ALL || selectedSection == AnalyticsSectionFilter.CATEGORIES
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = AppTheme.dimensions.screenHorizontal),
-        verticalArrangement = Arrangement.spacedBy(AppTheme.dimensions.medium),
-        contentPadding = PaddingValues(top = AppTheme.dimensions.medium, bottom = 96.dp)
+            .background(IndBackground)
+            .testTag("analytics_screen_list"),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(bottom = 104.dp)
     ) {
-        // Top Back & Header Bar
-        item {
-            var showCalendarPicker by remember { mutableStateOf(false) }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(IndSurface)
-                    .border(1.dp, IndBorder, RoundedCornerShape(14.dp))
-                    .clickable { showCalendarPicker = true }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBackToDashboard) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Dashboard", tint = IndNavyHeader)
-                }
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.weight(1f, fill = false).padding(horizontal = 4.dp)
-                ) {
-                    val dateLabel = remember(monthName, year, selectedStartDay, selectedEndDay, selectedSpecificDay, analyticsCustomDateRange) {
-                        val range = analyticsCustomDateRange
-                        if (range != null && range.isMultiMonth) {
-                            val startMName = FinMoneyViewModel.getMonthName(range.startMonth)
-                            val endMName = FinMoneyViewModel.getMonthName(range.endMonth)
-                            if (range.startYear == range.endYear) {
-                                "$startMName ${range.startDay} – $endMName ${range.endDay}, ${range.startYear}"
-                            } else {
-                                "$startMName ${range.startDay}, ${range.startYear} – $endMName ${range.endDay}, ${range.endYear}"
-                            }
-                        } else when {
-                            selectedStartDay != null && selectedEndDay != null && selectedStartDay != selectedEndDay -> {
-                                val minD = minOf(selectedStartDay!!, selectedEndDay!!)
-                                val maxD = maxOf(selectedStartDay!!, selectedEndDay!!)
-                                "$monthName $minD–$maxD, $year"
-                            }
-                            selectedStartDay != null -> "$monthName $selectedStartDay, $year"
-                            selectedSpecificDay != null -> "$monthName $selectedSpecificDay, $year"
-                            else -> "$monthName $year"
-                        }
-                    }
-                    Text(
-                        text = "$dateLabel Analytics",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = IndTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { viewModel.toggleFinancialSafetyVisible() }) {
-                        Icon(
-                            if (isFinancialSafetyVisible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
-                            "Privacy",
-                            tint = IndBlue,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    IconButton(onClick = { viewModel.previousAnalyticsMonth() }) {
-                        Icon(Icons.Filled.ChevronLeft, contentDescription = "Previous Month", tint = IndTextSecondary)
-                    }
-                    IconButton(onClick = { viewModel.nextAnalyticsMonth() }) {
-                        Icon(Icons.Filled.ChevronRight, contentDescription = "Next Month", tint = IndTextSecondary)
-                    }
-                }
-            }
-
-            if (showCalendarPicker) {
-                val range = analyticsCustomDateRange
-                IndGoogleCalendarDatePicker(
-                    currentMonth = month,
-                    currentYear = year,
-                    currentSelectedDay = selectedSpecificDay,
-                    currentStartDay = range?.startDay ?: selectedStartDay,
-                    currentEndDay = range?.endDay ?: selectedEndDay,
-                    currentStartMonth = range?.startMonth ?: month,
-                    currentStartYear = range?.startYear ?: year,
-                    currentEndMonth = range?.endMonth ?: month,
-                    currentEndYear = range?.endYear ?: year,
-                    onDismiss = { showCalendarPicker = false },
-                    onSelectDate = { m, y, d ->
-                        viewModel.setAnalyticsMonthYear(m, y, d)
-                        showCalendarPicker = false
-                    },
-                    onSelectDateRange = { m, y, s, e ->
-                        viewModel.setAnalyticsDateRangeFilter(m, y, s, e)
-                        showCalendarPicker = false
-                    },
-                    onSelectFullDateRange = { sy, sm, sd, ey, em, ed ->
-                        viewModel.setAnalyticsFullDateRange(sy, sm, sd, ey, em, ed)
-                        showCalendarPicker = false
-                    }
-                )
-            }
-        }
-
-        // Lemon Account P&L Style Budget Daily Limit Calendar View
-        item {
-            BudgetCalendarView(
-                selectedMonth = month,
-                selectedYear = year,
-                selectedDay = selectedSpecificDay,
+        // 1. Full-bleed Midnight Navy Executive Analytics Hero
+        item(key = "analytics_hero") {
+            AnalyticsExecutiveHeroCard(
+                periodLabel = dateLabel,
                 currencySymbol = currencySymbol,
+                metrics = executiveMetrics,
                 isPrivacyVisible = isFinancialSafetyVisible,
-                debits = allDebits,
-                incomeSources = summary.incomeSources,
-                monthlyBudgetPreference = summary.totalIncome,
-                onSelectDate = { m, y, d -> viewModel.setAnalyticsMonthYear(m, y, d) },
+                onBack = onBackToDashboard,
+                onOpenPeriodPicker = { showCalendarPicker = true },
                 onPreviousMonth = { viewModel.previousAnalyticsMonth() },
                 onNextMonth = { viewModel.nextAnalyticsMonth() },
-                onAddDebitForDate = null,
-                onEditDebit = null,
-                onDeleteDebit = null,
-                modifier = Modifier.fillMaxWidth()
+                onTogglePrivacy = { viewModel.toggleFinancialSafetyVisible() },
+                onOpenIncomeBreakdown = { showIncomeDrillDown = true },
+                fullBleed = true
             )
         }
 
-        // Summary Card
-        item {
-            IndCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "ANALYTICS FINANCIAL HEALTH",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = IndBlueDark,
-                        fontSize = 11.sp
+        // 2. Segmented Section Filter Bar (Overview / Cash Flow / Calendar / Categories)
+        item(key = "analytics_section_filter") {
+            AnalyticsSectionContainer {
+                AnalyticsSectionFilterBar(
+                    selected = selectedSection,
+                    onSelect = { selectedSection = it }
+                )
+            }
+        }
+
+        // 3. Executive Cash Flow Insights & Velocity Section
+        if (showCashFlow) {
+            item(key = "analytics_insights_bento") {
+                AnalyticsSectionContainer {
+                    AnalyticsExecutiveInsightsGrid(
+                        metrics = executiveMetrics,
+                        currencySymbol = currencySymbol,
+                        isPrivacyVisible = isFinancialSafetyVisible,
+                        onInspectTopCategory = {
+                            topCategorySummary?.let { selectedCategoryForDrillDown = it }
+                        }
                     )
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = IndGreenLight,
-                        modifier = Modifier.clickable { showIncomeDrillDown = true }
+                }
+            }
+
+            item(key = "analytics_six_month_velocity") {
+                AnalyticsSectionContainer {
+                    SixMonthSpendingTrendCard(
+                        points = executiveMetrics.sixMonthTrend,
+                        currencySymbol = currencySymbol,
+                        isPrivacyVisible = isFinancialSafetyVisible,
+                        onSelectMonthYear = { m, y ->
+                            viewModel.setAnalyticsMonthYear(m, y, null)
+                        }
+                    )
+                }
+            }
+
+            // Day-Wise Closing Net Balance Graph (Preserved 100%)
+            item(key = "analytics_closing_balance_chart") {
+                AnalyticsSectionContainer {
+                    DayWiseClosingNetBalanceChartCard(
+                        month = month,
+                        year = year,
+                        debits = allDebits,
+                        incomeSources = summary.incomeSources,
+                        startingBalance = startingBankBalance,
+                        currencySymbol = currencySymbol,
+                        isPrivacyVisible = isFinancialSafetyVisible,
+                        selectedDay = selectedSpecificDay,
+                        onSelectDay = { day ->
+                            viewModel.setAnalyticsSelectedSpecificDay(day)
+                        }
+                    )
+                }
+            }
+
+            // Upgraded Income vs Expense Cash Flow Ratio Card
+            item(key = "analytics_income_vs_expense") {
+                AnalyticsSectionContainer {
+                    AnimatedIncomeVsExpenseAnalyticsCard(
+                        summary = summary,
+                        currencySymbol = currencySymbol,
+                        isPrivacyVisible = isFinancialSafetyVisible,
+                        onOpenIncomeBreakdown = { showIncomeDrillDown = true }
+                    )
+                }
+            }
+        }
+
+        // 4. Daily Budget P&L Calendar Section (Preserved 100%)
+        if (showCalendar) {
+            item(key = "analytics_budget_calendar") {
+                AnalyticsSectionContainer {
+                    BudgetCalendarView(
+                        selectedMonth = month,
+                        selectedYear = year,
+                        selectedDay = selectedSpecificDay,
+                        currencySymbol = currencySymbol,
+                        isPrivacyVisible = isFinancialSafetyVisible,
+                        debits = allDebits,
+                        incomeSources = summary.incomeSources,
+                        monthlyBudgetPreference = summary.totalIncome,
+                        onSelectDate = { m, y, d -> viewModel.setAnalyticsMonthYear(m, y, d) },
+                        onPreviousMonth = { viewModel.previousAnalyticsMonth() },
+                        onNextMonth = { viewModel.nextAnalyticsMonth() },
+                        onAddDebitForDate = null,
+                        onEditDebit = null,
+                        onDeleteDebit = null,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+
+        // 5. Category Allocation Donut & Ranked Breakdown Section (Preserved 100%)
+        if (showCategories) {
+            item(key = "analytics_category_donut") {
+                AnalyticsSectionContainer {
+                    DashboardPieChartCard(
+                        categorySummaries = summary.categoryBreakdown,
+                        currencySymbol = currencySymbol,
+                        isPrivacyVisible = isFinancialSafetyVisible
+                    )
+                }
+            }
+
+            item(key = "analytics_category_header") {
+                AnalyticsSectionContainer {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Income Breakdown ▾", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = IndGreenDark)
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { showIncomeDrillDown = true },
-                        horizontalAlignment = Alignment.Start
-                    ) {
-                        Text("Total Income", style = MaterialTheme.typography.labelSmall, color = IndTextSecondary)
-                        Text(
-                            text = if (!isFinancialSafetyVisible) "$currencySymbol★★★★" else "$currencySymbol${"%,.0f".format(summary.totalIncome)}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = IndGreenDark,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text("Total Outflow", style = MaterialTheme.typography.labelSmall, color = IndTextSecondary)
-                        Text(
-                            text = if (!isFinancialSafetyVisible) "$currencySymbol★★★★" else "$currencySymbol${"%,.0f".format(summary.totalDebits)}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = IndRed,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.End
-                    ) {
-                        Text("Net Savings", style = MaterialTheme.typography.labelSmall, color = IndTextSecondary)
-                        Text(
-                            text = if (!isFinancialSafetyVisible) "$currencySymbol★★★★" else "$currencySymbol${"%,.0f".format(summary.netFlexibleSpending)}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = if (summary.netFlexibleSpending >= 0) IndNavyHeader else IndRed,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
-
-        // Day-Wise Closing Net Balance Graph
-        item {
-            DayWiseClosingNetBalanceChartCard(
-                month = month,
-                year = year,
-                debits = allDebits,
-                incomeSources = summary.incomeSources,
-                startingBalance = startingBankBalance,
-                currencySymbol = currencySymbol,
-                isPrivacyVisible = isFinancialSafetyVisible,
-                selectedDay = selectedSpecificDay,
-                onSelectDay = { day ->
-                    viewModel.setAnalyticsSelectedSpecificDay(day)
-                }
-            )
-        }
-
-        // Interactive Trend Chart
-        item {
-            AnimatedIncomeVsExpenseAnalyticsCard(summary = summary, currencySymbol = currencySymbol, isPrivacyVisible = isFinancialSafetyVisible)
-        }
-
-        // Donut Chart Card
-        item {
-            DashboardPieChartCard(
-                categorySummaries = summary.categoryBreakdown,
-                currencySymbol = currencySymbol,
-                isPrivacyVisible = isFinancialSafetyVisible
-            )
-        }
-
-        // Spend by Category Header
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Spend by Category (${summary.categoryBreakdown.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = IndTextPrimary
-                )
-                Text(
-                    text = "Tap to inspect items",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = IndTextMuted
-                )
-            }
-        }
-
-        if (summary.categoryBreakdown.isEmpty()) {
-            item {
-                IndCard(modifier = Modifier.fillMaxWidth()) {
-                    Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                        Text("No category expenses logged for $monthName $year.", color = IndTextSecondary)
-                    }
-                }
-            }
-        } else {
-            items(summary.categoryBreakdown) { cat ->
-                val categoryShare = if (summary.totalDebits > 0) (cat.totalAmount / summary.totalDebits).toFloat() else 0f
-                IndCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { selectedCategoryForDrillDown = cat }
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .padding(end = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            Text(
+                                text = "Spend by Category",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = IndNavyHeader
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = IndBlueLight
                             ) {
-                                CategoryIconBadge(
-                                    categoryKey = cat.categoryName,
-                                    storedIconName = categorySummaryStoredIcon(cat),
-                                    customColor = customCategoryTint(cat.colorHex)
-                                )
-                                Column {
-                                    Text(
-                                        text = cat.categoryName,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = IndTextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${cat.itemCount} items • ${cat.paidCount} paid • ${(categoryShare * 100).toInt()}% of outflow",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = IndTextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    text = if (!isFinancialSafetyVisible) "$currencySymbol★★★★" else "$currencySymbol${"%,.0f".format(cat.totalAmount)}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
+                                    text = "${summary.categoryBreakdown.size}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
                                     color = IndNavyHeader,
-                                    maxLines = 1,
-                                    softWrap = false
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
-                                if (cat.yetToPayAmount > 0) {
-                                    Text(
-                                        text = if (!isFinancialSafetyVisible) "★★★★ pending" else "$currencySymbol${"%,.0f".format(cat.yetToPayAmount)} pending",
-                                        fontSize = 10.sp,
-                                        color = IndRed,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                } else {
-                                    Text(
-                                        text = "All Paid ✓",
-                                        fontSize = 10.sp,
-                                        color = IndGreenDark,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
                             }
                         }
+                        Text(
+                            text = "Tap to inspect",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = IndTextMuted
+                        )
+                    }
+                }
+            }
 
-                        LinearProgressIndicator(
-                            progress = { categoryShare.coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                            color = try { Color(android.graphics.Color.parseColor(cat.colorHex)) } catch (e: Exception) { IndBlue },
-                            trackColor = IndCardSecondary
+            if (summary.categoryBreakdown.isEmpty()) {
+                item(key = "analytics_category_empty") {
+                    AnalyticsSectionContainer {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = IndSurface,
+                            border = BorderStroke(1.dp, IndBorderSubtle),
+                            shadowElevation = 2.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(IndBlueLight),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PieChart,
+                                        contentDescription = null,
+                                        tint = IndNavyHeader,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "No category expenses yet",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = IndNavyHeader
+                                )
+                                Text(
+                                    text = "Transactions recorded for $monthName $year will rank here automatically.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = IndTextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                itemsIndexed(
+                    items = summary.categoryBreakdown,
+                    key = { idx, cat -> "cat_${cat.categoryKey}_$idx" }
+                ) { index, cat ->
+                    val categoryShare = if (summary.totalDebits > 0) (cat.totalAmount / summary.totalDebits).toFloat() else 0f
+                    AnalyticsSectionContainer {
+                        RankedCategoryRowCard(
+                            rank = index + 1,
+                            category = cat,
+                            shareRatio = categoryShare,
+                            currencySymbol = currencySymbol,
+                            isPrivacyVisible = isFinancialSafetyVisible,
+                            onClick = { selectedCategoryForDrillDown = cat }
                         )
                     }
                 }
             }
         }
+    }
+
+    if (showCalendarPicker) {
+        val range = analyticsCustomDateRange
+        IndGoogleCalendarDatePicker(
+            currentMonth = month,
+            currentYear = year,
+            currentSelectedDay = selectedSpecificDay,
+            currentStartDay = range?.startDay ?: selectedStartDay,
+            currentEndDay = range?.endDay ?: selectedEndDay,
+            currentStartMonth = range?.startMonth ?: month,
+            currentStartYear = range?.startYear ?: year,
+            currentEndMonth = range?.endMonth ?: month,
+            currentEndYear = range?.endYear ?: year,
+            onDismiss = { showCalendarPicker = false },
+            onSelectDate = { m, y, d ->
+                viewModel.setAnalyticsMonthYear(m, y, d)
+                showCalendarPicker = false
+            },
+            onSelectDateRange = { m, y, s, e ->
+                viewModel.setAnalyticsDateRangeFilter(m, y, s, e)
+                showCalendarPicker = false
+            },
+            onSelectFullDateRange = { sy, sm, sd, ey, em, ed ->
+                viewModel.setAnalyticsFullDateRange(sy, sm, sd, ey, em, ed)
+                showCalendarPicker = false
+            }
+        )
     }
 
     // Category Drill-Down Dialog
@@ -560,95 +525,200 @@ fun AnalyticsScreen(
 }
 
 @Composable
+private fun AnalyticsSectionContainer(
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = AppTheme.dimensions.screenHorizontal),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 840.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
 fun AnimatedIncomeVsExpenseAnalyticsCard(
     summary: MonthlyFinanceSummary,
     currencySymbol: String,
-    isPrivacyVisible: Boolean
+    isPrivacyVisible: Boolean,
+    onOpenIncomeBreakdown: (() -> Unit)? = null
 ) {
-    IndCard(modifier = Modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val income = summary.totalIncome.coerceAtLeast(0.0)
+    val expense = summary.totalDebits.coerceAtLeast(0.0)
+    val net = summary.netFlexibleSpending
+    val maxVal = maxOf(income, expense, 1.0)
+    val incomeRatio by animateFloatAsState(
+        targetValue = if (income > 0.0) (income / maxVal).toFloat().coerceIn(0.06f, 1f) else 0f,
+        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+        label = "IncomeRatio"
+    )
+    val expenseRatio by animateFloatAsState(
+        targetValue = if (expense > 0.0) (expense / maxVal).toFloat().coerceIn(0.06f, 1f) else 0f,
+        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+        label = "ExpenseRatio"
+    )
+    val expenseOfIncomePct = if (income > 0.0) ((expense / income) * 100.0).toInt().coerceAtMost(999) else 0
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = IndSurface,
+        border = BorderStroke(1.dp, IndBorderSubtle),
+        shadowElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("analytics_income_vs_expense_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "INCOME VS EXPENSE TREND",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = IndBlueDark,
-                    fontSize = 11.sp
-                )
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = IndBlueLight
-                ) {
-                    Text(
-                        text = "LIVE TREND",
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = IndBlue,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Income Inflow", fontSize = 11.sp, color = IndTextSecondary)
                     Text(
-                        text = if (!isPrivacyVisible) "$currencySymbol★★★★" else "$currencySymbol${"%,.0f".format(summary.totalIncome)}",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = IndGreenDark,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = "Cash Flow Balance",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = IndNavyHeader
+                    )
+                    Text(
+                        text = if (income > 0.0) {
+                            "Spending represents $expenseOfIncomePct% of inflows"
+                        } else {
+                            "Income vs Expense comparison"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = IndTextSecondary
                     )
                 }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.End
-                ) {
-                    Text("Expense Outflow", fontSize = 11.sp, color = IndTextSecondary)
-                    Text(
-                        text = if (!isPrivacyVisible) "$currencySymbol★★★★" else "$currencySymbol${"%,.0f".format(summary.totalDebits)}",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = IndRed,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+
+                if (onOpenIncomeBreakdown != null) {
+                    Surface(
+                        onClick = onOpenIncomeBreakdown,
+                        shape = RoundedCornerShape(10.dp),
+                        color = IndBlueLight,
+                        modifier = Modifier.testTag("analytics_cashflow_income_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "Sources",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = IndNavyHeader
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.ChevronRight,
+                                contentDescription = "View income sources",
+                                tint = IndNavyHeader,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
                 }
             }
 
-            val maxVal = maxOf(summary.totalIncome, summary.totalDebits, 1.0)
-            val incomeRatio = (summary.totalIncome / maxVal).toFloat().coerceIn(0.1f, 1f)
-            val expenseRatio = (summary.totalDebits / maxVal).toFloat().coerceIn(0.1f, 1f)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                CashFlowComparisonBarRow(
+                    label = "Inflow",
+                    amountText = if (!isPrivacyVisible) "$currencySymbol••••" else AnalyticsMetricsEngine.formatFullCurrency(income, currencySymbol),
+                    ratio = incomeRatio,
+                    barColor = IndGreenDark,
+                    valueColor = IndGreenDark
+                )
+                CashFlowComparisonBarRow(
+                    label = "Outflow",
+                    amountText = if (!isPrivacyVisible) "$currencySymbol••••" else AnalyticsMetricsEngine.formatFullCurrency(expense, currencySymbol),
+                    ratio = expenseRatio,
+                    barColor = IndNavyHeader,
+                    valueColor = IndRed
+                )
+            }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Income", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 54.dp, max = 80.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    LinearProgressIndicator(
-                        progress = { incomeRatio },
-                        modifier = Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)),
-                        color = IndGreenDark,
-                        trackColor = IndCardSecondary
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (net >= 0.0) IndCardSecondary else IndRedLight,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (net >= 0.0) "Monthly Surplus" else "Monthly Deficit",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (net >= 0.0) IndNavyHeader else IndRed
                     )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Expense", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 54.dp, max = 80.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    LinearProgressIndicator(
-                        progress = { expenseRatio },
-                        modifier = Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)),
-                        color = IndRed,
-                        trackColor = IndCardSecondary
+                    Text(
+                        text = if (!isPrivacyVisible) "$currencySymbol••••"
+                        else "${if (net >= 0.0) "+" else "-"}${AnalyticsMetricsEngine.formatFullCurrency(abs(net), currencySymbol)}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (net >= 0.0) IndGreenDark else IndRed
                     )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CashFlowComparisonBarRow(
+    label: String,
+    amountText: String,
+    ratio: Float,
+    barColor: Color,
+    valueColor: Color
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = IndTextSecondary
+            )
+            Text(
+                text = amountText,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.ExtraBold,
+                color = valueColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        LinearProgressIndicator(
+            progress = { ratio.coerceIn(0f, 1f) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(9.dp)
+                .clip(RoundedCornerShape(5.dp)),
+            color = barColor,
+            trackColor = IndCardSecondary
+        )
     }
 }
 

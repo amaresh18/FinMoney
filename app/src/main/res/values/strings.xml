@@ -14,5 +14,34 @@
     <string name="banksathi_view_details">View Details</string>
     <string name="banksathi_open_widget">Open Partner Portal</string>
     <string name="banksathi_refresh_status">Refresh Status</string>
+    <string name="common_entry_title">New Entry</string>
+    <string name="common_entry_subtitle">Switch between Expense and Income anytime</string>
+    <string name="common_entry_type_expense">Expense</string>
+    <string name="common_entry_type_income">Income</string>
+    <string name="common_entry_add_button">Add Entry</string>
+    <string name="common_entry_save_expense">Save Expense</string>
+    <string name="common_entry_save_income">Save Income</string>
+    <string name="common_entry_save_and_another">Save &amp; Add Another</string>
+    <string name="common_entry_amount_label">Amount</string>
+    <string name="common_entry_category_label">Category</string>
+    <string name="common_entry_expense_title_label">Title / Merchant (Optional)</string>
+    <string name="common_entry_income_title_label">Income Source Name</string>
+    <string name="common_entry_payment_method">Payment Method</string>
+    <string name="common_entry_status_label">Status</string>
+    <string name="common_entry_recurring_expense">Repeat monthly expense</string>
+    <string name="common_entry_recurring_income">Repeat monthly income</string>
+    <string name="common_entry_notes_label">Notes (Optional)</string>
+    <string name="common_entry_loan_details">Loan &amp; EMI Details</string>
+    <string name="services_tab_bills_recharge">Bills &amp; Recharge</string>
+    <string name="services_tab_loans_cards">Loans &amp; Cards</string>
+    <string name="m247_hub_title">Bills, Recharge &amp; CIBIL</string>
+    <string name="m247_hub_subtitle">Merchant247 Partner Gateway</string>
+    <string name="m247_assigned_services_heading">Assigned Active Services</string>
+    <string name="m247_recent_transactions_heading">Recent Transactions</string>
+    <string name="m247_setup_title">Connect Merchant247 Gateway</string>
+    <string name="m247_setup_body">Deploy the included static-IP backend proxy and set MERCHANT247_BASE_URL in the AI Studio Secrets panel to enable live wallet balance, BBPS, Mobile Recharge, and CIBIL reports.</string>
+    <string name="m247_check_status">Check Status</string>
+    <string name="m247_refresh">Refresh</string>
+    <string name="m247_back">Back</string>
 </resources>
 

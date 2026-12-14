@@ -43,7 +43,7 @@ import com.example.ui.components.BrandType
 import com.example.ui.components.NotificationAccessRequestDialog
 import com.example.ui.components.AddCustomCategoryDialog
 import com.example.ui.components.ManageCustomCategoriesDialog
-import com.example.ui.components.QuickMultiAddSheet
+import com.example.ui.entry.CommonEntryType
 import com.example.util.FinMoneyPrefs
 import com.example.util.NotificationPermissionsHelper
 import com.example.ui.screens.*
@@ -155,20 +155,25 @@ fun MainScreen(
         }
     }
 
-    var showQuickMultiAddSheet by remember { mutableStateOf(false) }
+    var showCommonEntryScreen by remember { mutableStateOf(false) }
+    var commonEntryInitialType by remember { mutableStateOf(CommonEntryType.EXPENSE) }
     var showAddCustomCategoryDialog by remember { mutableStateOf(false) }
     var showManageCustomCategoriesDialog by remember { mutableStateOf(false) }
     var editingCustomCategory by remember { mutableStateOf<com.example.data.model.CustomCategory?>(null) }
     var pendingCustomCategoryName by remember { mutableStateOf<String?>(null) }
-    var pendingCustomCategoryRowId by remember { mutableStateOf<String?>(null) }
-    var lastAddedCustomCategoryForEntry by remember { mutableStateOf<String?>(null) }
     var showAnalytics by remember { mutableStateOf(false) }
     var showProfileScreen by remember { mutableStateOf(false) }
+
+    fun openCommonEntry(initialType: CommonEntryType = CommonEntryType.EXPENSE) {
+        commonEntryInitialType = initialType
+        showCommonEntryScreen = true
+    }
 
     fun dismissFullScreenOverlays() {
         showPendingTransactions = false
         showAnalytics = false
         showProfileScreen = false
+        showCommonEntryScreen = false
     }
 
     fun navigateToTab(tab: Int) {
@@ -198,15 +203,20 @@ fun MainScreen(
     }
 
     val pendingAlertsCount = pendingTransactions.size
+    val isDashboardHeroVisible = selectedTab == 0 && !overlayObscuresMainContent && !showAnalytics
+    val isAnalyticsHeroVisible = !overlayObscuresMainContent && (selectedTab == 2 || (selectedTab == 0 && showAnalytics))
+    val isFullBleedHeroVisible = isDashboardHeroVisible || isAnalyticsHeroVisible
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = IndBackground,
         topBar = {
+            if (!isFullBleedHeroVisible) {
             Column(modifier = Modifier.fillMaxWidth()) {
             Surface(
                 color = IndSurface,
-                shadowElevation = 2.dp,
-                border = androidx.compose.foundation.BorderStroke(1.dp, IndBorderSubtle)
+                shadowElevation = 3.dp,
+                border = BorderStroke(1.dp, IndBorderSubtle)
             ) {
                 Box(
                     modifier = Modifier.fillMaxWidth(),
@@ -217,15 +227,15 @@ fun MainScreen(
                             .fillMaxWidth()
                             .widthIn(max = 840.dp)
                             .statusBarsPadding()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Left: Google Profile Icon + Brand Title
+                        // Left: Profile Avatar with Emerald verification dot + FinMoney Wordmark
                         Row(
                             modifier = Modifier.weight(1f, fill = false),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(11.dp)
                         ) {
                             val headerProfilePic = userProfile?.profilePicUri?.takeIf { it.isNotBlank() }
                                 ?: userProfile?.profileImageUri?.takeIf { it.isNotBlank() }
@@ -233,10 +243,12 @@ fun MainScreen(
                             Box(
                                 modifier = Modifier
                                     .testTag("top_google_profile_button")
-                                    .size(38.dp)
+                                    .size(40.dp)
                                     .clip(CircleShape)
-                                    .background(IndBlueLight)
-                                    .border(1.5.dp, IndBlue, CircleShape)
+                                    .background(
+                                        androidx.compose.ui.graphics.Brush.linearGradient(MidnightHeroGradient)
+                                    )
+                                    .border(1.5.dp, IndGreen.copy(alpha = 0.7f), CircleShape)
                                     .clickable {
                                         dismissFullScreenOverlays()
                                         showProfileScreen = true
@@ -252,23 +264,37 @@ fun MainScreen(
                                     )
                                 } else {
                                     Text(
-                                        text = (userProfile?.name?.takeIf { it != "Signed Out" && it.isNotBlank() }?.trim()?.take(1) ?: "G").uppercase(),
+                                        text = (userProfile?.name?.takeIf { it != "Signed Out" && it.isNotBlank() }?.trim()?.take(1) ?: "F").uppercase(),
                                         style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = IndBlue
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White
                                     )
                                 }
                             }
 
-                            Column(modifier = Modifier.weight(1f, fill = false)) {
-                                Text(
-                                    text = "FinMoney",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = IndNavyHeader,
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                )
+                            Column(
+                                modifier = Modifier.weight(1f, fill = false),
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "FinMoney",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = IndNavyHeader,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(IndGreen)
+                                    )
+                                }
                                 Text(
                                     text = FinMoneyViewModel.getMonthName(currentMonth) + " " + currentYear,
                                     style = MaterialTheme.typography.labelSmall,
@@ -278,74 +304,76 @@ fun MainScreen(
                                 )
                             }
                         }
-                        // Right: Actions
+                        // Right: Quick Add & Notifications
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                        // Quick Add Multi-Debit FAB icon
-                        IconButton(
-                            onClick = { showQuickMultiAddSheet = true },
-                            modifier = Modifier
-                                .testTag("top_quick_add_button")
-                                .clip(CircleShape)
-                                .background(IndBlueLight)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = "Add Debits",
-                                tint = IndBlue
-                            )
-                        }
-
-                        // Notifications / Approvals
-                        IconButton(
-                            onClick = {
-                                if (!isAutoExpenseTrackingReady) {
-                                    beginAutoTrackPermissionFlow()
-                                } else if (showPendingTransactions) {
-                                    showPendingTransactions = false
-                                } else {
-                                    showAnalytics = false
-                                    showPendingTransactions = true
-                                }
-                            },
-                            modifier = Modifier
-                                .testTag("notifications_button")
-                                .clip(CircleShape)
-                                .background(
-                                    when {
-                                        !isAutoExpenseTrackingReady -> Color(0xFFFEF3C7)
-                                        pendingAlertsCount > 0 || unreadNotificationCount > 0 -> Color(0xFFFEF3C7)
-                                        else -> IndBlueLight
-                                    }
-                                )
-                        ) {
-                            BadgedBox(
-                                badge = {
-                                    if (unreadNotificationCount > 0) {
-                                        Badge(
-                                            containerColor = IndRed,
-                                            contentColor = Color.White
-                                        ) {
-                                            Text(
-                                                if (unreadNotificationCount > 99) "99+"
-                                                else "$unreadNotificationCount"
-                                            )
-                                        }
-                                    }
-                                }
+                            IconButton(
+                                onClick = { openCommonEntry(CommonEntryType.EXPENSE) },
+                                modifier = Modifier
+                                    .testTag("top_quick_add_button")
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(IndNavyHeader)
                             ) {
                                 Icon(
-                                    imageVector = if (pendingAlertsCount > 0) Icons.Filled.NotificationsActive else if (showPendingTransactions) Icons.Filled.Notifications else Icons.Outlined.Notifications,
-                                    contentDescription = "Notifications & Approvals",
-                                    tint = if (pendingAlertsCount > 0) Color(0xFFD97706) else IndNavyHeader
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Add Expense or Income",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
-                        }
 
+                            IconButton(
+                                onClick = {
+                                    if (!isAutoExpenseTrackingReady) {
+                                        beginAutoTrackPermissionFlow()
+                                    } else if (showPendingTransactions) {
+                                        showPendingTransactions = false
+                                    } else {
+                                        showAnalytics = false
+                                        showPendingTransactions = true
+                                    }
+                                },
+                                modifier = Modifier
+                                    .testTag("notifications_button")
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            !isAutoExpenseTrackingReady -> IndAmberLight
+                                            pendingAlertsCount > 0 || unreadNotificationCount > 0 -> IndAmberLight
+                                            else -> IndCardSecondary
+                                        }
+                                    )
+                                    .border(1.dp, IndBorder, CircleShape)
+                            ) {
+                                BadgedBox(
+                                    badge = {
+                                        if (unreadNotificationCount > 0) {
+                                            Badge(
+                                                containerColor = IndRed,
+                                                contentColor = Color.White
+                                            ) {
+                                                Text(
+                                                    if (unreadNotificationCount > 99) "99+"
+                                                    else "$unreadNotificationCount"
+                                                )
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = if (pendingAlertsCount > 0) Icons.Filled.NotificationsActive else if (showPendingTransactions) Icons.Filled.Notifications else Icons.Outlined.Notifications,
+                                        contentDescription = "Notifications & Approvals",
+                                        tint = if (pendingAlertsCount > 0) IndAmber else IndNavyHeader,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
-                }
                 }
             }
             if (!isAutoExpenseTrackingReady) {
@@ -355,122 +383,109 @@ fun MainScreen(
                 )
             }
             }
+            }
         },
         bottomBar = {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(IndSurface),
-                contentAlignment = Alignment.Center
+            Surface(
+                color = IndSurface,
+                shadowElevation = 12.dp,
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                border = BorderStroke(1.dp, IndBorder),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                NavigationBar(
-                    containerColor = IndSurface,
-                    tonalElevation = 8.dp,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 840.dp)
-                        .border(1.dp, IndBorderSubtle, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                        .navigationBarsPadding(),
+                    contentAlignment = Alignment.Center
                 ) {
-                    NavigationBarItem(
-                        icon = {
-                            Icon(
-                                imageVector = if (selectedTab == 0) Icons.Filled.AccountBalanceWallet else Icons.Outlined.AccountBalanceWallet,
-                                contentDescription = "Dashboard"
-                            )
-                        },
-                        label = {
-                            Text(
-                                "Dashboard",
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                softWrap = false
-                            )
-                        },
-                        selected = selectedTab == 0 && !overlayObscuresMainContent && !showAnalytics,
-                        onClick = { navigateToTab(0) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = IndBlue,
-                            selectedTextColor = IndBlue,
-                            indicatorColor = IndBlueLight
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 840.dp)
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        BottomNavTabSlot(
+                            label = "Home",
+                            icon = if (selectedTab == 0) Icons.Filled.AccountBalanceWallet else Icons.Outlined.AccountBalanceWallet,
+                            contentDescription = "Dashboard",
+                            selected = selectedTab == 0 && !overlayObscuresMainContent && !showAnalytics,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("nav_dashboard_tab"),
+                            onClick = { navigateToTab(0) }
                         )
-                    )
 
-                    NavigationBarItem(
-                        icon = {
-                            Icon(
-                                imageVector = if (selectedTab == 1) Icons.Filled.SwapHoriz else Icons.Outlined.SwapHoriz,
-                                contentDescription = "Lent & Borrowed"
-                            )
-                        },
-                        label = {
-                            Text(
-                                "Lent/Borrow",
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                softWrap = false
-                            )
-                        },
-                        selected = selectedTab == 1 && !overlayObscuresMainContent,
-                        onClick = { navigateToTab(1) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = IndBlue,
-                            selectedTextColor = IndBlue,
-                            indicatorColor = IndBlueLight
+                        BottomNavTabSlot(
+                            label = "Lent",
+                            icon = if (selectedTab == 1) Icons.Filled.SwapHoriz else Icons.Outlined.SwapHoriz,
+                            contentDescription = "Lent & Borrowed",
+                            selected = selectedTab == 1 && !overlayObscuresMainContent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("nav_lent_tab"),
+                            onClick = { navigateToTab(1) }
                         )
-                    )
 
-                    NavigationBarItem(
-                        icon = {
-                            Icon(
-                                imageVector = if (selectedTab == 2) Icons.Filled.BarChart else Icons.Outlined.BarChart,
-                                contentDescription = "Analytics"
-                            )
-                        },
-                        label = {
-                            Text(
-                                "Analytics",
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                softWrap = false
-                            )
-                        },
-                        selected = selectedTab == 2 && !overlayObscuresMainContent,
-                        onClick = { navigateToTab(2) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = IndBlue,
-                            selectedTextColor = IndBlue,
-                            indicatorColor = IndBlueLight
-                        )
-                    )
+                        // Center Thumb-Zone Quick-Add (+) Button for unified Expense & Income entry
+                        Box(
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                onClick = { openCommonEntry(CommonEntryType.EXPENSE) },
+                                shape = CircleShape,
+                                shadowElevation = 8.dp,
+                                color = Color.Transparent,
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .testTag("bottom_quick_add_button")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                                MidnightHeroGradient
+                                            )
+                                        )
+                                        .border(1.5.dp, Color.White.copy(alpha = 0.30f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = "Add Expense or Income",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+                        }
 
-                    NavigationBarItem(
-                        icon = {
-                            Icon(
-                                imageVector = if (selectedTab == 3 && !showProfileScreen) Icons.Filled.AccountBalance else Icons.Outlined.AccountBalance,
-                                contentDescription = "Services"
-                            )
-                        },
-                        label = {
-                            Text(
-                                "Services",
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                softWrap = false
-                            )
-                        },
-                        selected = selectedTab == 3 && !overlayObscuresMainContent && !showProfileScreen,
-                        onClick = { navigateToTab(3) },
-                        modifier = Modifier.testTag("nav_services_tab"),
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = IndBlue,
-                            selectedTextColor = IndBlue,
-                            indicatorColor = IndBlueLight
+                        BottomNavTabSlot(
+                            label = "Analytics",
+                            icon = if (selectedTab == 2) Icons.Filled.BarChart else Icons.Outlined.BarChart,
+                            contentDescription = "Analytics",
+                            selected = selectedTab == 2 && !overlayObscuresMainContent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("nav_analytics_tab"),
+                            onClick = { navigateToTab(2) }
                         )
-                    )
+
+                        BottomNavTabSlot(
+                            label = "Services",
+                            icon = if (selectedTab == 3 && !showProfileScreen) Icons.Filled.AccountBalance else Icons.Outlined.AccountBalance,
+                            contentDescription = "Services",
+                            selected = selectedTab == 3 && !overlayObscuresMainContent && !showProfileScreen,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("nav_services_tab"),
+                            onClick = { navigateToTab(3) }
+                        )
+                    }
                 }
             }
         },
@@ -479,7 +494,10 @@ fun MainScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .padding(
+                    top = if (isFullBleedHeroVisible) 0.dp else padding.calculateTopPadding(),
+                    bottom = padding.calculateBottomPadding()
+                )
                 .background(IndBackground)
         ) {
             if (showProfileScreen) {
@@ -520,7 +538,23 @@ fun MainScreen(
                                         showAnalytics = false
                                         showPendingTransactions = true
                                     },
-                                    onOpenAddDebit = { showQuickMultiAddSheet = true }
+                                    onOpenAddEntry = { entryType -> openCommonEntry(entryType) },
+                                    unreadAlertsCount = pendingAlertsCount + unreadNotificationCount,
+                                    needsAutoTrackPermission = !isAutoExpenseTrackingReady,
+                                    autoTrackMissingStepLabel = NotificationPermissionsHelper.missingStepLabel(context),
+                                    onEnableAutoTrack = { beginAutoTrackPermissionFlow() },
+                                    onOpenProfile = {
+                                        dismissFullScreenOverlays()
+                                        showProfileScreen = true
+                                    },
+                                    onOpenNotifications = {
+                                        if (!isAutoExpenseTrackingReady) {
+                                            beginAutoTrackPermissionFlow()
+                                        } else {
+                                            showAnalytics = false
+                                            showPendingTransactions = true
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -538,7 +572,7 @@ fun MainScreen(
                         viewModel = viewModel,
                         onBackToDashboard = { selectedTab = 0 }
                     )
-                    3 -> BankSathiServicesScreen(
+                    3 -> ServicesHubScreen(
                         finMoneyViewModel = viewModel,
                         onBack = { selectedTab = 0 }
                     )
@@ -548,39 +582,45 @@ fun MainScreen(
         }
     }
 
-    if (showQuickMultiAddSheet) {
-        QuickMultiAddSheet(
+    if (showCommonEntryScreen) {
+        CommonEntryScreen(
             currencySymbol = currencySymbol,
-            todayDay = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_MONTH),
             month = currentMonth,
             year = currentYear,
+            initialEntryType = commonEntryInitialType,
             customCategories = customCategories,
             customExpenseTags = customExpenseTags,
             allHistoricalDebits = allDebits,
-            initialCategoryKey = lastAddedCustomCategoryForEntry,
+            pendingCustomCategoryName = pendingCustomCategoryName,
+            onPendingCustomCategoryApplied = {
+                pendingCustomCategoryName = null
+            },
+            onOpenAddCustomCategory = {
+                showAddCustomCategoryDialog = true
+            },
             onSaveCustomExpenseTag = { name, icon, color ->
                 viewModel.addCustomExpenseTag(name, icon, color)
             },
-            pendingCustomCategoryName = pendingCustomCategoryName,
-            pendingCustomCategoryRowId = pendingCustomCategoryRowId,
-            onPendingCustomCategoryApplied = {
-                pendingCustomCategoryName = null
-                pendingCustomCategoryRowId = null
+            onSaveExpense = { debitItem ->
+                viewModel.insertDebits(listOf(debitItem))
             },
-            onDismiss = {
-                showQuickMultiAddSheet = false
-                lastAddedCustomCategoryForEntry = null
+            onSaveIncome = { payload ->
+                viewModel.addIncomeCredit(
+                    title = payload.title,
+                    amount = payload.amount,
+                    category = payload.category,
+                    dateString = payload.dateString,
+                    month = payload.month,
+                    year = payload.year,
+                    isRecurring = payload.isRecurring,
+                    isReceived = payload.isReceived
+                )
             },
-            onSaveBatch = { batch ->
-                viewModel.insertDebits(batch)
-                showQuickMultiAddSheet = false
-                lastAddedCustomCategoryForEntry = null
-            },
-            onOpenAddCustomCategory = { rowId ->
-                pendingCustomCategoryRowId = rowId
-                showAddCustomCategoryDialog = true
+            onClose = {
+                showCommonEntryScreen = false
             }
         )
+    }
     }
 
     if (showAddCustomCategoryDialog || editingCustomCategory != null) {
@@ -603,7 +643,6 @@ fun MainScreen(
                 } else {
                     viewModel.addCustomCategory(name, icon, color)
                     pendingCustomCategoryName = name
-                    lastAddedCustomCategoryForEntry = name
                     showAddCustomCategoryDialog = false
                 }
             }
@@ -635,3 +674,49 @@ fun MainScreen(
         )
     }
 }
+
+@Composable
+private fun BottomNavTabSlot(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (selected) IndBlueLight else Color.Transparent)
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (selected) IndNavyHeader else IndTextSecondary,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) IndNavyHeader else IndTextSecondary,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            softWrap = false
+        )
+    }
+}
+

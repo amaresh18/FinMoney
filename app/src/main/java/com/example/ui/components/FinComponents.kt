@@ -33,9 +33,9 @@ fun IndCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     backgroundColor: Color = IndSurface,
-    borderColor: Color = IndBorder,
-    shape: RoundedCornerShape = RoundedCornerShape(12.dp),
-    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    borderColor: Color = IndBorderSubtle,
+    shape: RoundedCornerShape = RoundedCornerShape(18.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
     val cardShape = RoundedCornerShape(AppTheme.dimensions.cardCornerRadius)
@@ -53,7 +53,7 @@ fun IndCard(
         modifier = clickableModifier.border(1.dp, borderColor, actualShape),
         shape = actualShape,
         color = backgroundColor,
-        shadowElevation = 1.dp
+        shadowElevation = 2.dp
     ) {
         Column(
             modifier = Modifier.padding(contentPadding),
@@ -164,9 +164,9 @@ fun CategoryIconBadge(
     Box(
         modifier = modifier
             .size(badgeSize)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(bgColor)
-            .border(1.dp, tintColor.copy(alpha = 0.2f), RoundedCornerShape(12.dp)),
+            .border(1.dp, tintColor.copy(alpha = 0.16f), RoundedCornerShape(14.dp)),
         contentAlignment = Alignment.Center
     ) {
         Icon(
