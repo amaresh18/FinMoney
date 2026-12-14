@@ -51,11 +51,9 @@ class Merchant247Repository(
         }
 
         if (config.isBackendProxyMode) {
-            val firebaseToken = runCatching { proxyBearerTokenProvider() }.getOrNull()?.trim().orEmpty()
             val bearer = when {
-                firebaseToken.isNotBlank() -> firebaseToken
                 Merchant247Config.isRealSecret(config.proxyToken) -> config.proxyToken.trim()
-                else -> ""
+                else -> runCatching { proxyBearerTokenProvider() }.getOrNull()?.trim().orEmpty()
             }
             return Merchant247Result.Success(if (bearer.isNotBlank()) "Bearer $bearer" else "Bearer proxy-session")
         }
