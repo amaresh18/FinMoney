@@ -1,7 +1,11 @@
 import crypto from "node:crypto";
+import dns from "node:dns";
 import express from "express";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
+
+// Ensure outbound requests to Merchant247 always use Cloud NAT IPv4 static address.
+dns.setDefaultResultOrder("ipv4first");
 
 const app = express();
 
@@ -91,6 +95,20 @@ function requireClientAuth(req, res, next) {
   return next();
 }
 
+async function detectEgressIp() {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    const resp = await fetch("https://api.ipify.org?format=json", { signal: controller.signal });
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    return typeof data?.ip === "string" ? data.ip : null;
+  } catch {
+    return null;
+  }
+}
+
 async function getMerchant247Token(forceRefresh = false) {
   const now = Date.now();
   if (!forceRefresh && cachedToken && now < cachedExpiresAtMs - 60_000) {
@@ -118,9 +136,19 @@ async function getMerchant247Token(forceRefresh = false) {
     json = null;
   }
   if (!resp.ok || !json?.data?.access_token) {
-    const err = new Error(json?.message || `Merchant247 authentication failed (HTTP ${resp.status})`);
+    let message = json?.message || `Merchant247 authentication failed (HTTP ${resp.status})`;
+    if (resp.status === 403) {
+      const egressIp = await detectEgressIp();
+      console.error("[Merchant247 Auth 403]", JSON.stringify({ message, egressIp, upstream: UPSTREAM_BASE }));
+      if (egressIp) {
+        message = `${message} (Proxy outbound IP: ${egressIp})`;
+      }
+    }
+    const err = new Error(message);
     err.statusCode = resp.status;
-    err.upstreamBody = json || { status_code: resp.status, status: false, message: text || "Auth failed", data: null };
+    err.upstreamBody = json
+      ? { ...json, message }
+      : { status_code: resp.status, status: false, message: text || message, data: null };
     throw err;
   }
   cachedToken = json.data.access_token;
@@ -131,6 +159,15 @@ async function getMerchant247Token(forceRefresh = false) {
 
 app.get("/health", (_req, res) => {
   res.status(200).json({ ok: true, service: "finmoney-merchant247-proxy" });
+});
+
+app.get("/egress-ip", apiLimiter, requireClientAuth, async (_req, res) => {
+  const egressIp = await detectEgressIp();
+  res.status(200).json({
+    ok: Boolean(egressIp),
+    egress_ip: egressIp,
+    upstream_base: UPSTREAM_BASE
+  });
 });
 
 // Proxy all assigned Merchant247 External APIs v1 endpoints
@@ -177,6 +214,19 @@ app.all("/api/v1/external/*", apiLimiter, requireClientAuth, async (req, res) =>
       upstreamResp = await forwardOnce(token);
     }
     const rawText = await upstreamResp.text();
+    if (upstreamResp.status === 403) {
+      const egressIp = await detectEgressIp();
+      console.error("[Merchant247 API 403]", JSON.stringify({ routeKey, egressIp, rawText: rawText.slice(0, 300) }));
+      if (egressIp) {
+        try {
+          const parsed = JSON.parse(rawText);
+          parsed.message = `${parsed.message || "Forbidden"} (Proxy outbound IP: ${egressIp})`;
+          return res.status(403).json(parsed);
+        } catch {
+          // fall through to raw response
+        }
+      }
+    }
     const contentType = upstreamResp.headers.get("content-type") || "application/json";
     res.status(upstreamResp.status).set("Content-Type", contentType).send(rawText);
   } catch (err) {

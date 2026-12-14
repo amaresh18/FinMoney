@@ -939,10 +939,12 @@ class Merchant247Repository(
             val friendly = when (httpCode) {
                 401 -> serverMessage.ifBlank { "Unauthorized (401). Check your Merchant247 credentials or backend proxy authentication." }
                 403 -> {
+                    val gatewayHost = runCatching { java.net.URI(config.normalizedBaseUrl).host.orEmpty() }.getOrDefault("")
+                    val viaLabel = if (gatewayHost.isNotBlank()) " via $gatewayHost" else ""
                     if (serverMessage.contains("ip", ignoreCase = true) || serverMessage.contains("allow", ignoreCase = true)) {
-                        "Access denied (403): Server IP is not whitelisted in Merchant247 Developer Settings -> Whitelisted IPs."
+                        "Access denied (403$viaLabel): $serverMessage — Check Merchant247 Developer Settings -> Whitelisted IPs."
                     } else {
-                        serverMessage.ifBlank { "Forbidden (403). Verify server IP allowlist and that this service is active." }
+                        serverMessage.ifBlank { "Forbidden (403$viaLabel). Verify server IP allowlist and that this service is active." }
                     }
                 }
                 422 -> {
