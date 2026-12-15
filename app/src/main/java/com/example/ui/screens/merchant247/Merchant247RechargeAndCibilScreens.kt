@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -35,12 +37,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -55,10 +59,12 @@ import com.example.ui.theme.IndAmberLight
 import com.example.ui.theme.IndBlue
 import com.example.ui.theme.IndBlueLight
 import com.example.ui.theme.IndBorder
-import com.example.ui.theme.IndPurple
+import com.example.ui.theme.IndGreen
 import com.example.ui.theme.IndTextPrimary
 import com.example.ui.theme.IndTextSecondary
 import java.util.Locale
+
+private val QUICK_RECHARGE_AMOUNTS = listOf(199, 239, 299, 349, 666)
 
 @Composable
 fun MobileRechargeScreen(
@@ -70,13 +76,36 @@ fun MobileRechargeScreen(
     onSubmitRecharge: (String, String, String?) -> Unit,
     onDismissAlert: () -> Unit
 ) {
-    var mobileNumber by rememberSaveable { mutableStateOf("") }
-    var amountText by rememberSaveable { mutableStateOf("") }
+    val defaultMobile = uiState.prefillMobileNumber.ifBlank { uiState.userDefaultMobile }
+    var mobileNumber by rememberSaveable(defaultMobile) { mutableStateOf(defaultMobile) }
+    var amountText by rememberSaveable(uiState.prefillAmountText) { mutableStateOf(uiState.prefillAmountText) }
     var regionCode by rememberSaveable { mutableStateOf("") }
+    var lastAutoFetchedNumber by rememberSaveable { mutableStateOf("") }
+
+    LaunchedEffect(defaultMobile) {
+        if (mobileNumber.isBlank() && defaultMobile.isNotBlank()) {
+            mobileNumber = defaultMobile
+        }
+    }
+
+    // Automatically fetch plans as soon as a valid 10-digit Indian mobile number is entered
+    LaunchedEffect(mobileNumber, uiState.isConfigured) {
+        if (uiState.isConfigured &&
+            Merchant247Validators.isValidTenDigitMobile(mobileNumber) &&
+            mobileNumber != lastAutoFetchedNumber &&
+            uiState.mobilePlansResult?.number != mobileNumber
+        ) {
+            lastAutoFetchedNumber = mobileNumber
+            onFetchPlans(mobileNumber)
+        }
+    }
+
+    val parsedAmount = amountText.trim().toDoubleOrNull() ?: 0.0
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .statusBarsPadding()
             .testTag("m247_recharge_screen"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -84,7 +113,7 @@ fun MobileRechargeScreen(
         item {
             ServiceTopHeader(
                 title = "Mobile Recharge",
-                subtitle = "Prepaid Operators, Circle Plans & Instant Recharge",
+                subtitle = "Instant prepaid recharge • Zero convenience fee",
                 onBack = onBack
             )
         }
@@ -108,25 +137,36 @@ fun MobileRechargeScreen(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    OutlinedTextField(
+                        value = mobileNumber,
+                        onValueChange = { mobileNumber = it.filter(Char::isDigit).take(10) },
+                        label = { Text("10-Digit Mobile Number") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("m247_recharge_number_input")
+                    )
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Operator",
+                            text = "Select Operator",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = IndTextPrimary
                         )
-                        IconButton(onClick = onRefreshOperators, modifier = Modifier.size(48.dp)) {
+                        IconButton(onClick = onRefreshOperators, modifier = Modifier.size(44.dp)) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh operators", tint = IndBlue)
                         }
                     }
 
                     if (uiState.operators.isEmpty()) {
                         Text(
-                            text = "No operators loaded yet. Connect Merchant247 gateway and tap refresh.",
+                            text = "Tap refresh to load mobile operators.",
                             style = MaterialTheme.typography.bodySmall,
                             color = IndTextSecondary
                         )
@@ -143,27 +183,15 @@ fun MobileRechargeScreen(
                         }
                     }
 
-                    OutlinedTextField(
-                        value = mobileNumber,
-                        onValueChange = { mobileNumber = it.filter(Char::isDigit).take(10) },
-                        label = { Text("10-Digit Mobile Number") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("m247_recharge_number_input")
-                    )
-
-                    OutlinedButton(
-                        onClick = { onFetchPlans(mobileNumber) },
-                        enabled = !uiState.isLoading,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("m247_recharge_plans_btn")
-                    ) {
-                        Text("Browse Plans for Number")
+                    // Popular quick-amount chips for effortless 1-tap selection
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(QUICK_RECHARGE_AMOUNTS) { quickAmt ->
+                            FilterChip(
+                                selected = amountText == quickAmt.toString(),
+                                onClick = { amountText = quickAmt.toString() },
+                                label = { Text("₹$quickAmt", fontWeight = FontWeight.SemiBold) }
+                            )
+                        }
                     }
 
                     OutlinedTextField(
@@ -177,30 +205,54 @@ fun MobileRechargeScreen(
                             .testTag("m247_recharge_amount_input")
                     )
 
-                    Button(
-                        onClick = {
-                            onSubmitRecharge(
-                                mobileNumber,
-                                amountText,
-                                regionCode.takeIf { it.isNotBlank() } ?: uiState.mobilePlansResult?.regionCode
-                            )
-                        },
-                        enabled = !uiState.isLoading,
-                        colors = ButtonDefaults.buttonColors(containerColor = IndPurple),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("m247_recharge_pay_btn")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (uiState.isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Text("Proceed to Recharge", fontWeight = FontWeight.Bold)
+                        OutlinedButton(
+                            onClick = { onFetchPlans(mobileNumber) },
+                            enabled = !uiState.isLoading,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("m247_recharge_plans_btn")
+                        ) {
+                            Text("Browse Plans")
+                        }
+
+                        Button(
+                            onClick = {
+                                onSubmitRecharge(
+                                    mobileNumber,
+                                    amountText,
+                                    regionCode.takeIf { it.isNotBlank() } ?: uiState.mobilePlansResult?.regionCode
+                                )
+                            },
+                            enabled = !uiState.isLoading,
+                            colors = ButtonDefaults.buttonColors(containerColor = IndGreen),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .height(50.dp)
+                                .testTag("m247_recharge_pay_btn")
+                        ) {
+                            if (uiState.isLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Text(
+                                    text = if (parsedAmount > 0.0) {
+                                        "Pay ₹${String.format(Locale.US, "%.0f", parsedAmount)}"
+                                    } else {
+                                        "Recharge Now"
+                                    },
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
@@ -211,18 +263,19 @@ fun MobileRechargeScreen(
         if (plans.isNotEmpty()) {
             item {
                 Text(
-                    text = "Available Plans (${plans.size})",
+                    text = "Tap Any Plan for 1-Click Recharge (${plans.size})",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = IndTextPrimary
                 )
             }
             items(plans.take(20)) { plan ->
+                val amtStr = String.format(Locale.US, "%.0f", plan.amount)
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            amountText = String.format(Locale.US, "%.0f", plan.amount)
+                            amountText = amtStr
                             plan.regionCode?.let { regionCode = it }
                         },
                     shape = RoundedCornerShape(14.dp),
@@ -236,23 +289,11 @@ fun MobileRechargeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = IndBlueLight
-                        ) {
-                            Text(
-                                text = "₹${String.format(Locale.US, "%.0f", plan.amount)}",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = IndBlue,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
-                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = plan.validity,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
+                                text = "₹$amtStr • ${plan.validity}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
                                 color = IndTextPrimary
                             )
                             Text(
@@ -260,6 +301,22 @@ fun MobileRechargeScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = IndTextSecondary
                             )
+                        }
+                        Button(
+                            onClick = {
+                                amountText = amtStr
+                                val reg = plan.regionCode ?: regionCode.takeIf { it.isNotBlank() } ?: uiState.mobilePlansResult?.regionCode
+                                onSubmitRecharge(mobileNumber, amtStr, reg)
+                            },
+                            enabled = !uiState.isLoading,
+                            colors = ButtonDefaults.buttonColors(containerColor = IndGreen),
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .testTag("m247_plan_pay_$amtStr")
+                        ) {
+                            Text("Pay ₹$amtStr", fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
                 }
@@ -283,9 +340,8 @@ fun MobileRechargeScreen(
                         )
                         Text("Number: ${res.number} • ₹${String.format(Locale.US, "%.2f", res.amount)}", style = MaterialTheme.typography.bodySmall, color = fg)
                         if (res.transactionId.isNotBlank()) {
-                            Text("Transaction ID: ${res.transactionId}", style = MaterialTheme.typography.bodySmall, color = fg)
+                            Text("Ref: ${res.transactionId}", style = MaterialTheme.typography.bodySmall, color = fg)
                         }
-                        Text("Partner Ref: ${res.partnerReference}", style = MaterialTheme.typography.labelSmall, color = fg)
                     }
                 }
             }
@@ -304,10 +360,10 @@ fun CibilReportScreen(
     onPollStatus: (String) -> Unit,
     onDismissAlert: () -> Unit
 ) {
-    var fullName by rememberSaveable { mutableStateOf("") }
+    var fullName by rememberSaveable(uiState.userDefaultName) { mutableStateOf(uiState.userDefaultName) }
     var dob by rememberSaveable { mutableStateOf("") }
     var pan by rememberSaveable { mutableStateOf("") }
-    var mobile by rememberSaveable { mutableStateOf("") }
+    var mobile by rememberSaveable(uiState.userDefaultMobile) { mutableStateOf(uiState.userDefaultMobile) }
     var address by rememberSaveable { mutableStateOf("") }
     var pincode by rememberSaveable { mutableStateOf("") }
     var consentAccepted by rememberSaveable { mutableStateOf(false) }
@@ -315,19 +371,20 @@ fun CibilReportScreen(
     val quote = uiState.cibilQuote
     val consentVersion = quote?.consentVersion ?: Merchant247Validators.REQUIRED_CIBIL_CONSENT_VERSION
     val consentText = quote?.consentText
-        ?: "I hereby authorize FinMoney and its bureau partner to fetch my CIBIL credit report using the PAN, DOB, and mobile number provided above."
+        ?: "I authorize FinMoney to fetch my official CIBIL credit score & report using the details entered above."
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .statusBarsPadding()
             .testTag("m247_cibil_screen"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
             ServiceTopHeader(
-                title = "CIBIL Credit Report",
-                subtitle = "Live Quote, cibil-v2 Consent & Bureau Score",
+                title = "Credit Score Check",
+                subtitle = "Official CIBIL score & detailed bureau report",
                 onBack = onBack
             )
         }
@@ -356,21 +413,21 @@ fun CibilReportScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "CIBIL Report Fee (Charge)",
+                            text = "Credit Report Fee",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = IndAmber
                         )
                         Text(
-                            text = quote?.let { "₹${String.format(Locale.US, "%.2f", it.totalDebitAmountRupees)} • $consentVersion" }
-                                ?: "Tap refresh to fetch live quote ($consentVersion)",
+                            text = quote?.let { "₹${String.format(Locale.US, "%.2f", it.totalDebitAmountRupees)}" }
+                                ?: "Tap refresh to check current fee",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = IndTextPrimary
                         )
                     }
                     IconButton(onClick = onRefreshQuote, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh CIBIL quote", tint = IndAmber)
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh credit report fee", tint = IndAmber)
                     }
                 }
             }
@@ -502,7 +559,7 @@ fun CibilReportScreen(
                                 strokeWidth = 2.dp
                             )
                         } else {
-                            Text("Fetch CIBIL Report", fontWeight = FontWeight.Bold)
+                            Text("Check Credit Score", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -522,7 +579,7 @@ fun CibilReportScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "CIBIL Status: ${result.status.label}",
+                            text = "Report Status: ${result.status.label}",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = fg
@@ -537,13 +594,13 @@ fun CibilReportScreen(
                         }
                         Text(result.reportSummary, style = MaterialTheme.typography.bodySmall, color = fg)
                         if (result.transactionId.isNotBlank()) {
-                            Text("Transaction ID: ${result.transactionId}", style = MaterialTheme.typography.labelSmall, color = fg)
+                            Text("Ref: ${result.transactionId}", style = MaterialTheme.typography.labelSmall, color = fg)
                             if (!result.status.isTerminal) {
                                 OutlinedButton(
                                     onClick = { onPollStatus(result.transactionId) },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Poll CIBIL Status")
+                                    Text("Refresh Report Status")
                                 }
                             }
                         }

@@ -1807,127 +1807,106 @@ fun DebitItemCard(
         formatTransactionTimestamp(prefix, timestamp, item.dueDateDay, item.month, item.year)
     }
 
-    IndCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onEdit() }
-            .testTag("debit_card_item_${item.id}"),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+    val metaLine = remember(categoryLabel, isLoan, isChit, isCcItem, item.isRecurring, paidMonths, item.totalTenureMonths, item.currentMonthTenure) {
+        buildString {
+            append(prettyCategory(categoryLabel))
+            if (isLoan && item.totalTenureMonths > 0) {
+                append(" • EMI $paidMonths/${item.totalTenureMonths}")
+            } else if (isChit && item.totalTenureMonths > 0) {
+                append(" • Chit ${item.currentMonthTenure}/${item.totalTenureMonths}")
+            }
+            if (isCcItem) {
+                append(" • 💳 CC")
+            }
+            if (item.isRecurring) {
+                append(" • 🔁 Recurring")
+            }
+        }
+    }
+
+    SleekTransactionCardShell(
+        modifier = Modifier.testTag("debit_card_item_${item.id}"),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+        onClick = onEdit
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left: Purple Box (Subcategory / Brand logo badge with category fallback) + Middle Column (Blue/Green/Orange lines)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                // Purple Box: Sub-category / Brand logo badge (falls back to category icon)
                 DebitExpenseLeadingBadge(
                     item = item,
                     customCategories = customCategories,
-                    customExpenseTags = customExpenseTags
+                    customExpenseTags = customExpenseTags,
+                    badgeSize = 44.dp,
+                    circular = true
                 )
 
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    // Blue Box: Category Name (Top Line)
                     Text(
-                        text = prettyCategory(categoryLabel),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color(0xFF64748B),
+                        text = displayTitle,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = SleekTxTokens.TitleInk,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    // Green Box: Title / Description of Expense (Middle Line)
                     Text(
-                        text = displayTitle,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.5.sp,
-                        color = IndTextPrimary,
+                        text = metaLine,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SleekTxTokens.SubtitleSlate,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Text(
+                        text = formattedDateTime,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Normal,
+                        color = SleekTxTokens.MutedSlate,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
 
                     if (itemTags.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(2.dp))
                         com.example.ui.components.AxioExpenseTagsRow(
                             tags = itemTags,
                             maxVisible = 3
                         )
                     }
-
-                    val bottomInfo = remember(formattedDateTime, isLoan, isChit, isCcItem, item.isRecurring, paidMonths, item.totalTenureMonths, item.currentMonthTenure) {
-                        buildString {
-                            append(formattedDateTime)
-                            if (isLoan && item.totalTenureMonths > 0) {
-                                append(" • EMI $paidMonths/${item.totalTenureMonths}")
-                            } else if (isChit && item.totalTenureMonths > 0) {
-                                append(" • Chit ${item.currentMonthTenure}/${item.totalTenureMonths}")
-                            }
-                            if (isCcItem) {
-                                append(" • 💳 CC")
-                            }
-                            if (item.isRecurring) {
-                                append(" • 🔁 Recurring")
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = bottomInfo,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Normal,
-                        color = IndTextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(10.dp))
 
-            // Red Box: Right side Amount with Chevron Arrow (Black for debit)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(5.dp),
                 modifier = Modifier.wrapContentWidth()
             ) {
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(1.dp)
-                ) {
-                    Text(
-                        text = "$currencySymbol${"%,.0f".format(item.amount)}",
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 15.5.sp,
-                        color = Color(0xFF0F172A),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    if (!item.isPaid) {
-                        Text(
-                            text = "Pending",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFD97706),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
+                Text(
+                    text = "$currencySymbol${"%,.0f".format(item.amount)}",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 15.5.sp,
+                    color = SleekTxTokens.ExpenseAmountInk,
+                    maxLines = 1,
+                    softWrap = false
+                )
 
-                Icon(
-                    imageVector = Icons.Filled.ChevronRight,
-                    contentDescription = "Details",
-                    tint = Color(0xFF94A3B8),
-                    modifier = Modifier.size(18.dp)
+                SleekTransactionStatusPill(
+                    label = if (item.isPaid) "PAID" else "PENDING",
+                    tone = if (item.isPaid) SleekTxStatusTone.SUCCESS else SleekTxStatusTone.PENDING
                 )
             }
         }
@@ -2263,108 +2242,89 @@ fun CreditItemCard(
         formatTransactionTimestamp(prefix, item.receivedDateTimestamp, day, m, y)
     }
 
-    IndCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onEdit() }
-            .testTag("credit_card_item_${item.id}"),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+    val creditMetaLine = remember(categoryName, item.isRecurring) {
+        buildString {
+            append(prettyCategory(categoryName))
+            if (item.isRecurring) {
+                append(" • 🔁 Recurring")
+            }
+        }
+    }
+
+    SleekTransactionCardShell(
+        modifier = Modifier.testTag("credit_card_item_${item.id}"),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+        onClick = onEdit
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left: Purple Box (Category Icon Badge) + Middle Column (Blue = Category, Green = Title, Orange = Timestamp)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                // Purple Box: Sub-category / Brand logo badge
-                CategoryIconBadge(categoryKey = categoryName)
+                CategoryIconBadge(
+                    categoryKey = categoryName,
+                    badgeSize = 44.dp,
+                    iconSize = 21.dp,
+                    circular = true
+                )
 
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    // Blue Box: Category Name (Top Line)
-                    Text(
-                        text = prettyCategory(categoryName),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color(0xFF64748B),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    // Green Box: Title / Description of Expense/Credit (Middle Line)
                     Text(
                         text = displayTitle,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.5.sp,
-                        color = IndTextPrimary,
+                        fontSize = 15.sp,
+                        color = SleekTxTokens.TitleInk,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    val bottomCreditInfo = remember(formattedDateTime, item.isRecurring) {
-                        buildString {
-                            append(formattedDateTime)
-                            if (item.isRecurring) {
-                                append(" • 🔁 Recurring")
-                            }
-                        }
-                    }
+                    Text(
+                        text = creditMetaLine,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SleekTxTokens.SubtitleSlate,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
 
                     Text(
-                        text = bottomCreditInfo,
+                        text = formattedDateTime,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Normal,
-                        color = IndTextMuted,
+                        color = SleekTxTokens.MutedSlate,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(10.dp))
 
-            // Red Box: Amount with arrow (Green for credits)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(5.dp),
                 modifier = Modifier.wrapContentWidth()
             ) {
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(1.dp)
-                ) {
-                    Text(
-                        text = "+ $currencySymbol${"%,.0f".format(item.amount)}",
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 15.5.sp,
-                        color = Color(0xFF16A34A),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    if (!item.isReceived) {
-                        Text(
-                            text = "Pending",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFD97706),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
+                Text(
+                    text = "+ $currencySymbol${"%,.0f".format(item.amount)}",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 15.5.sp,
+                    color = SleekTxTokens.IncomeAmountEmerald,
+                    maxLines = 1,
+                    softWrap = false
+                )
 
-                Icon(
-                    imageVector = Icons.Filled.ChevronRight,
-                    contentDescription = "Details",
-                    tint = Color(0xFF94A3B8),
-                    modifier = Modifier.size(18.dp)
+                SleekTransactionStatusPill(
+                    label = if (item.isReceived) "CREDITED" else "PENDING",
+                    tone = if (item.isReceived) SleekTxStatusTone.SUCCESS else SleekTxStatusTone.PENDING
                 )
             }
         }

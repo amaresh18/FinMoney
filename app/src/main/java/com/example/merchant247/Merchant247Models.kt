@@ -148,7 +148,13 @@ data class BbpsBiller(
     val billerName: String,
     val categoryName: String = "",
     val fetchRequirement: String = "",
-    val isAdhoc: Boolean = false
+    val isAdhoc: Boolean = false,
+    val coverage: String = ""
+)
+
+data class BbpsBillersPage(
+    val billers: List<BbpsBiller>,
+    val nextCursor: String? = null
 )
 
 data class BbpsInputParamSpec(
@@ -165,7 +171,23 @@ data class BbpsBillerInfo(
     val billerName: String,
     val fetchRequired: Boolean,
     val billerAdhoc: Boolean,
-    val inputParams: List<BbpsInputParamSpec>
+    val inputParams: List<BbpsInputParamSpec>,
+    val fetchRequirementMode: String = if (fetchRequired) "MANDATORY" else "NOT_SUPPORTED",
+    val paymentExactness: String = ""
+) {
+    val isFetchMandatory: Boolean
+        get() = fetchRequirementMode.equals("MANDATORY", ignoreCase = true)
+
+    val isFetchSupported: Boolean
+        get() = fetchRequired && !fetchRequirementMode.equals("NOT_SUPPORTED", ignoreCase = true)
+
+    val isExactAmountOnly: Boolean
+        get() = paymentExactness.equals("Exact", ignoreCase = true)
+}
+
+data class BbpsAdditionalInfoItem(
+    val name: String,
+    val value: String
 )
 
 data class BbpsBillFetchResult(
@@ -178,7 +200,8 @@ data class BbpsBillFetchResult(
     val billNumber: String,
     val billPeriod: String,
     val rawBillerResponseJson: String?,
-    val rawAdditionalInfoJson: String?
+    val rawAdditionalInfoJson: String?,
+    val additionalInfoItems: List<BbpsAdditionalInfoItem> = emptyList()
 )
 
 data class BbpsPaymentResult(
@@ -344,6 +367,45 @@ object Merchant247Validators {
         if (amount < 1.0 || amount > MAX_RECHARGE_AMOUNT) return "Recharge amount must be between ₹1 and ₹1,00,00,000."
         if (!hasAtMostTwoDecimals(amount)) return "Amount can have at most 2 decimal places."
         if (!isValidPartnerReference(partnerReference)) return "Invalid partner reference format."
+        return null
+    }
+
+    fun validateBbpsInputParams(
+        specs: List<BbpsInputParamSpec>,
+        params: Map<String, String>
+    ): String? {
+        if (specs.isEmpty()) {
+            val hasAny = params.values.any { it.trim().isNotBlank() }
+            return if (hasAny) null else "Enter the required consumer / service number."
+        }
+        for (spec in specs) {
+            val value = params[spec.paramName]?.trim().orEmpty()
+            if (value.isBlank()) {
+                if (!spec.isOptional) {
+                    return "Enter ${spec.paramName}."
+                }
+                continue
+            }
+            if (spec.dataType.equals("NUMERIC", ignoreCase = true) && !value.all { it.isDigit() }) {
+                return "${spec.paramName} must contain only digits."
+            }
+            spec.minLength?.takeIf { it > 0 }?.let { minLen ->
+                if (value.length < minLen) {
+                    return "${spec.paramName} must be at least $minLen characters."
+                }
+            }
+            spec.maxLength?.takeIf { it > 0 }?.let { maxLen ->
+                if (value.length > maxLen) {
+                    return "${spec.paramName} must be at most $maxLen characters."
+                }
+            }
+            spec.regex?.takeIf { it.isNotBlank() }?.let { pattern ->
+                val matched = runCatching { Regex(pattern).matches(value) }.getOrDefault(true)
+                if (!matched) {
+                    return "Invalid format for ${spec.paramName}."
+                }
+            }
+        }
         return null
     }
 

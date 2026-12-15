@@ -569,113 +569,109 @@ private fun DailyCalendarViewContent(
                     )
 
                     selectedDayDebits.forEach { debit ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .wrapContentHeight()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(IndCardSecondary)
-                                .border(1.dp, IndBorderSubtle, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        SleekTransactionCardShell(
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            elevation = 1.dp
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 8.dp),
-                                verticalArrangement = Arrangement.Center
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Text(
-                                        text = debit.title.ifBlank { debit.category },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = IndTextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
+                                    CategoryIconBadge(
+                                        categoryKey = debit.category,
+                                        badgeSize = 40.dp,
+                                        iconSize = 19.dp,
+                                        circular = true
                                     )
-                                    if (debit.isRecurring) {
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = IndBlueLight,
-                                            border = androidx.compose.foundation.BorderStroke(0.5.dp, IndBlue)
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = debit.title.ifBlank { debit.category },
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SleekTxTokens.TitleInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                                         ) {
                                             Text(
-                                                text = "🔄 Recurring",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontSize = 8.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = IndBlue,
+                                                text = debit.category,
+                                                fontSize = 11.sp,
+                                                color = SleekTxTokens.SubtitleSlate,
                                                 maxLines = 1,
-                                                softWrap = false,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
                                             )
-                                        }
-                                    } else {
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = Color(0xFFF3E8FF),
-                                            border = androidx.compose.foundation.BorderStroke(0.5.dp, Color(0xFFC084FC))
-                                        ) {
-                                            Text(
-                                                text = "★ One-time",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontSize = 8.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color(0xFF7E22CE),
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = if (debit.isRecurring) IndBlueLight else Color(0xFFF3E8FF)
+                                            ) {
+                                                Text(
+                                                    text = if (debit.isRecurring) "🔄 Recurring" else "★ One-time",
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (debit.isRecurring) IndBlue else Color(0xFF7E22CE),
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "${debit.category} • ${if (debit.isPaid) "Paid" else "Due"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = IndTextSecondary,
-                                    fontSize = 10.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
 
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.wrapContentWidth()
-                            ) {
-                                Text(
-                                    text = formatCurrency(debit.amount, currencySymbol, isPrivacyVisible),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = IndRedDark,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-
-                                if (onEditDebit != null) {
-                                    IconButton(
-                                        onClick = { onEditDebit(debit) },
-                                        modifier = Modifier.size(28.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.wrapContentWidth()
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.End,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Icon(Icons.Default.Edit, contentDescription = "Edit", tint = IndBlue, modifier = Modifier.size(14.dp))
+                                        Text(
+                                            text = formatCurrency(debit.amount, currencySymbol, isPrivacyVisible),
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = SleekTxTokens.ExpenseAmountInk,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        SleekTransactionStatusPill(
+                                            label = if (debit.isPaid) "PAID" else "DUE",
+                                            tone = if (debit.isPaid) SleekTxStatusTone.SUCCESS else SleekTxStatusTone.PENDING
+                                        )
                                     }
-                                }
 
-                                if (onDeleteDebit != null) {
-                                    IconButton(
-                                        onClick = { onDeleteDebit(debit) },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = IndRed, modifier = Modifier.size(14.dp))
+                                    if (onEditDebit != null) {
+                                        IconButton(
+                                            onClick = { onEditDebit(debit) },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Edit", tint = IndBlue, modifier = Modifier.size(14.dp))
+                                        }
+                                    }
+
+                                    if (onDeleteDebit != null) {
+                                        IconButton(
+                                            onClick = { onDeleteDebit(debit) },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = IndRed, modifier = Modifier.size(14.dp))
+                                        }
                                     }
                                 }
                             }

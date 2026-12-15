@@ -49,15 +49,20 @@ fun ExpenseTagBadge(
     modifier: Modifier = Modifier,
     badgeSize: Dp = 40.dp,
     monogramSize: TextUnit = 13.sp,
-    cornerRadius: Dp = 12.dp
+    cornerRadius: Dp = 12.dp,
+    circular: Boolean = false
 ) {
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = if (circular) androidx.compose.foundation.shape.CircleShape else RoundedCornerShape(cornerRadius)
+    val resolvedBg = if (circular && visual.brandIconRes == null) SleekTxTokens.IconDiscBg else visual.backgroundColor
     Box(
         modifier = modifier
             .size(badgeSize)
             .clip(shape)
-            .background(visual.backgroundColor)
-            .border(1.dp, IndBorderSubtle, shape),
+            .background(resolvedBg)
+            .then(
+                if (circular) Modifier.border(0.8.dp, SleekTxTokens.CardBorder, shape)
+                else Modifier.border(1.dp, IndBorderSubtle, shape)
+            ),
         contentAlignment = Alignment.Center
     ) {
         when {
@@ -67,7 +72,7 @@ fun ExpenseTagBadge(
                     contentDescription = visual.displayName,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(4.dp),
+                        .padding(if (circular) 6.dp else 4.dp),
                     contentScale = ContentScale.Fit
                 )
             }
@@ -99,7 +104,8 @@ fun DebitExpenseLeadingBadge(
     customCategories: List<com.example.data.model.CustomCategory>,
     customExpenseTags: List<CustomExpenseTag> = emptyList(),
     modifier: Modifier = Modifier,
-    badgeSize: Dp = 40.dp
+    badgeSize: Dp = 40.dp,
+    circular: Boolean = false
 ) {
     val subTitle = debitSubcategoryTitle(item)
     val tagVisual = subTitle?.let { title ->
@@ -118,7 +124,8 @@ fun DebitExpenseLeadingBadge(
         ExpenseTagBadge(
             visual = tagVisual,
             modifier = modifier,
-            badgeSize = badgeSize
+            badgeSize = badgeSize,
+            circular = circular
         )
     } else {
         val categoryLabel = debitCategoryDisplayLabel(item)
@@ -128,8 +135,10 @@ fun DebitExpenseLeadingBadge(
             categoryKey = categoryLabel,
             modifier = modifier,
             badgeSize = badgeSize,
+            iconSize = if (circular) 21.dp else 22.dp,
             storedIconName = storedIcon,
-            customColor = customMeta?.colorHex?.let { customCategoryTint(it) }
+            customColor = customMeta?.colorHex?.let { customCategoryTint(it) },
+            circular = circular
         )
     }
 }

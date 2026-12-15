@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">FinMoney</string>
-    <string name="nav_services">Services</string>
+    <string name="nav_services">Bills &amp; Recharges</string>
     <string name="banksathi_hub_title">Financial Services</string>
     <string name="banksathi_hub_subtitle">Powered by BankSathi Partner Network</string>
     <string name="banksathi_search_placeholder">Search loans, cards, insurance, demat...</string>
@@ -32,14 +32,14 @@
     <string name="common_entry_recurring_income">Repeat monthly income</string>
     <string name="common_entry_notes_label">Notes (Optional)</string>
     <string name="common_entry_loan_details">Loan &amp; EMI Details</string>
-    <string name="services_tab_bills_recharge">Bills &amp; Recharge</string>
+    <string name="services_tab_bills_recharge">Bills &amp; Recharges</string>
     <string name="services_tab_loans_cards">Loans &amp; Cards</string>
-    <string name="m247_hub_title">Bills, Recharge &amp; CIBIL</string>
-    <string name="m247_hub_subtitle">Merchant247 Partner Gateway</string>
-    <string name="m247_assigned_services_heading">Assigned Active Services</string>
-    <string name="m247_recent_transactions_heading">Recent Transactions</string>
-    <string name="m247_setup_title">Connect Merchant247 Gateway</string>
-    <string name="m247_setup_body">Deploy the included static-IP backend proxy and set MERCHANT247_BASE_URL in the AI Studio Secrets panel to enable live wallet balance, BBPS, Mobile Recharge, and CIBIL reports.</string>
+    <string name="m247_hub_title">Bills &amp; Recharges</string>
+    <string name="m247_hub_subtitle">Instant Bharat Connect Bills &amp; Recharges</string>
+    <string name="m247_assigned_services_heading">Bill &amp; Recharge Services</string>
+    <string name="m247_recent_transactions_heading">Recent Payments &amp; Recharges</string>
+    <string name="m247_setup_title">Bill Payments Temporarily Unavailable</string>
+    <string name="m247_setup_body">Please try again shortly to fetch and pay your utility bills.</string>
     <string name="m247_check_status">Check Status</string>
     <string name="m247_refresh">Refresh</string>
     <string name="m247_back">Back</string>

@@ -72,7 +72,7 @@ interface Merchant247ApiService {
         @Header("Authorization") authorization: String,
         @Query("category_id") categoryId: Int? = null,
         @Query("search") search: String? = null,
-        @Query("per_page") perPage: Int? = 50,
+        @Query("per_page") perPage: Int? = 100,
         @Query("cursor") cursor: String? = null
     ): Response<ResponseBody>
 

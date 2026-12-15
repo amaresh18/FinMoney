@@ -40,6 +40,10 @@ import com.example.ui.FinMoneyViewModel
 import com.example.ui.components.BrandLogoView
 import com.example.ui.components.IndCard
 import com.example.ui.components.NotificationAccessRequestDialog
+import com.example.ui.components.SleekTransactionCardShell
+import com.example.ui.components.SleekTransactionStatusPill
+import com.example.ui.components.SleekTxStatusTone
+import com.example.ui.components.SleekTxTokens
 import com.example.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.*
@@ -666,26 +670,25 @@ fun PendingTransactionCard(
         )
     }
 
-    IndCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("pending_tx_card_${transaction.id}"),
+    SleekTransactionCardShell(
+        modifier = Modifier.testTag("pending_tx_card_${transaction.id}"),
         backgroundColor = when {
-            isDup -> Color(0xFFFEF3C7).copy(alpha = 0.5f)
-            isInc -> Color(0xFFFFE4E6).copy(alpha = 0.5f)
-            else -> AppTheme.colors.surface
+            isDup -> Color(0xFFFFFBEB)
+            isInc -> Color(0xFFFFF1F2)
+            else -> SleekTxTokens.CardBackground
         },
         borderColor = when {
             isDup -> Color(0xFFF59E0B)
             isInc -> AppTheme.colors.error
-            else -> AppTheme.colors.border
-        }
+            else -> SleekTxTokens.CardBorder
+        },
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp)
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(AppTheme.dimensions.small + 2.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Header Row: Authentic Brand Logo / Bank & Amount
+            // Header Row: Circular Brand Disc, Title & Subtitle, Amount + Status Dot Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -694,26 +697,28 @@ fun PendingTransactionCard(
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(AppTheme.dimensions.medium)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Recognizable brand logo badge or bank insignia
                     BrandLogoView(
                         name = if (transaction.merchant.isNotBlank()) transaction.merchant else transaction.bankName,
-                        badgeSize = 40.dp,
-                        shape = RoundedCornerShape(AppTheme.dimensions.chipCornerRadius + 2.dp),
+                        badgeSize = 44.dp,
+                        shape = CircleShape,
                         fallbackCategory = selectedCategory
                     )
 
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(AppTheme.dimensions.extraSmall)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
                                 text = if (transaction.merchant.isNotBlank()) transaction.merchant else transaction.bankName,
-                                style = AppTheme.typography.titleMedium,
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = AppTheme.colors.secondary,
+                                color = SleekTxTokens.TitleInk,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
@@ -722,29 +727,50 @@ fun PendingTransactionCard(
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = "Verified Merchant",
-                                    tint = AppTheme.colors.accent,
-                                    modifier = Modifier.size(13.dp)
+                                    tint = SleekTxTokens.SuccessDot,
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                         }
                         Text(
                             text = "${enrichedMerchant.subtitle} • ${transaction.bankName}${if (transaction.accountNumberLast4.isNotBlank()) " (••${transaction.accountNumberLast4})" else ""} • $dateFormatted",
-                            style = AppTheme.typography.caption,
-                            color = AppTheme.colors.textSecondary,
+                            fontSize = 11.5.sp,
+                            color = SleekTxTokens.SubtitleSlate,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(AppTheme.dimensions.small))
+                Spacer(modifier = Modifier.width(8.dp))
 
-                Text(
-                    text = "${if (isCredit) "+" else "-"}$currencySymbol${"%,.2f".format(transaction.amount)}",
-                    style = AppTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = if (isCredit) AppTheme.colors.accent else AppTheme.colors.error
-                )
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = "${if (isCredit) "+" else "-"}$currencySymbol${"%,.2f".format(transaction.amount)}",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (isCredit) SleekTxTokens.IncomeAmountEmerald else SleekTxTokens.ExpenseAmountInk,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    SleekTransactionStatusPill(
+                        label = when {
+                            isDup -> "DUPLICATE"
+                            isInc -> "REVIEW"
+                            isCredit -> "INCOME"
+                            else -> "PENDING"
+                        },
+                        tone = when {
+                            isDup -> SleekTxStatusTone.PENDING
+                            isInc -> SleekTxStatusTone.FAILED
+                            isCredit -> SleekTxStatusTone.SUCCESS
+                            else -> SleekTxStatusTone.PENDING
+                        }
+                    )
+                }
             }
 
             // Merchant / Category / Ref Row

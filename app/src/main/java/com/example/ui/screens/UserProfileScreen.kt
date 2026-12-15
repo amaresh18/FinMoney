@@ -613,7 +613,7 @@ fun UserProfileScreen(
                     OutlinedButton(
                         onClick = {
                             try {
-                                val intent = BankSyncManager.createNotificationSettingsIntent()
+                                val intent = BankSyncManager.createNotificationSettingsIntent(context)
                                 context.startActivity(intent)
                             } catch (e: Exception) {
                                 android.widget.Toast.makeText(context, "Open Settings -> Notification Access", android.widget.Toast.LENGTH_SHORT).show()

@@ -109,9 +109,13 @@ object BankSyncManager {
     }
 
     /**
-     * Intent to open the Android Notification Listener settings screen.
+     * Intent to open FinMoney's direct Android Notification Listener toggle screen (API 30+)
+     * or highlighted list screen on older Android versions.
      */
-    fun createNotificationSettingsIntent(): Intent {
+    fun createNotificationSettingsIntent(context: Context? = null): Intent {
+        if (context != null) {
+            return com.example.util.NotificationAccessIntentBuilder.buildDirectNotificationListenerIntent(context)
+        }
         return Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }

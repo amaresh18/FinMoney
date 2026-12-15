@@ -9,19 +9,29 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.model.DebitItem
+import com.example.merchant247.BbpsBiller
 import com.example.merchant247.CibilFetchRequest
+import com.example.merchant247.HistoricalBillerExtractor
+import com.example.merchant247.InMemoryMerchant247SavedBillerStore
 import com.example.merchant247.InMemoryMerchant247TransactionStore
 import com.example.merchant247.Merchant247ApiService
 import com.example.merchant247.Merchant247Config
 import com.example.merchant247.Merchant247Repository
 import com.example.merchant247.Merchant247Result
 import com.example.merchant247.Merchant247ServiceType
+import com.example.merchant247.Merchant247TransactionRecord
 import com.example.merchant247.Merchant247TxStatus
 import com.example.merchant247.Merchant247Validators
 import com.example.merchant247.Merchant247ViewModel
+import com.example.merchant247.MobileOperator
+import com.example.merchant247.SavedBillerBrand
+import com.example.merchant247.SavedBillerRecord
 import com.example.ui.screens.merchant247.CibilReportScreen
 import com.example.ui.screens.merchant247.Merchant247HubScreen
+import com.example.ui.screens.merchant247.UpcomingBillUiItem
 import com.example.ui.theme.FinMoneyTheme
 import com.google.gson.JsonParser
 import kotlinx.coroutines.runBlocking
@@ -41,6 +51,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -489,5 +500,1662 @@ class Merchant247IntegrationTest {
         composeTestRule.waitForIdle()
 
         assertTrue(vm.uiState.value.errorMessage.orEmpty().contains("consent", ignoreCase = true))
+    }
+
+    @Test
+    fun bbps_unwrapsNestedBillerInputParamsDoubleEncodedJsonAndConvertsPaisaToRupees() = runBlocking {
+        val cfg = Merchant247Config(baseUrl = "https://proxy.finmoney.in/api/v1/external/", proxyToken = "tok")
+        val store = InMemoryMerchant247TransactionStore()
+        val client = buildMockClient { req, _ ->
+            when {
+                req.url.encodedPath.endsWith("/bbps/billers/info") ->
+                    200 to """"{\"status_code\":200,\"status\":true,\"data\":{\"billerInfoResponse\":{\"biller\":{\"billerId\":\"TGSPDCL01\",\"billerName\":\"TGSPDCL\",\"billerInputParams\":{\"paramInfo\":{\"paramName\":\"Unique Service Number\",\"dataType\":\"NUMERIC\",\"minLength\":9,\"maxLength\":13}}}}}}""""
+                req.url.encodedPath.endsWith("/bbps/bill/fetch") ->
+                    200 to """{"status_code":200,"status":true,"message":"Fetched","data":{"request_id":"REQ_USN_1","billerId":"TGSPDCL01","billerResponse":{"customerName":"Amaresh","billAmount":"10000","dueDate":"2026-12-28","billNumber":"USN9988"}}}"""
+                req.url.encodedPath.endsWith("/mobile-recharge/operators") ->
+                    200 to """{"status_code":200,"status":true,"message":"Operators fetched successfully.","data":{"operators":[{"id":11,"name":"Jio"},{"id":12,"name":"Airtel"}]}}"""
+                else -> 404 to "{}"
+            }
+        }
+        val repo = Merchant247Repository(cfg, store, apiProvider = { Merchant247ApiService.create(it, client) })
+
+        val info = repo.getBbpsBillerInfo("TGSPDCL01") as Merchant247Result.Success
+        assertEquals(1, info.data.inputParams.size)
+        assertEquals("Unique Service Number", info.data.inputParams.first().paramName)
+
+        val fetched = repo.fetchBbpsBill("TGSPDCL01", "9876543210", mapOf("Unique Service Number" to "1122334455")) as Merchant247Result.Success
+        assertEquals(100.0, fetched.data.billAmount ?: 0.0, 0.01)
+
+        val ops = repo.getMobileOperators() as Merchant247Result.Success
+        assertEquals(2, ops.data.size)
+        assertEquals("Jio", ops.data.first().operatorName)
+    }
+
+    @Test
+    fun savedBillers_validatesPositiveAndNegativeCasesAndPrefillsOnOpen() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val repo = Merchant247Repository(
+            config = Merchant247Config(baseUrl = "https://your-merchant247-proxy.example.com/api/v1/external/"),
+            transactionStore = InMemoryMerchant247TransactionStore()
+        )
+        val billerStore = InMemoryMerchant247SavedBillerStore()
+        val vm = Merchant247ViewModel(app, repo, billerStore)
+
+        // Negative cases: short account & invalid mobile prepaid number
+        assertNotNull(vm.addSavedBiller("Home", "12", SavedBillerBrand.ELECTRICITY))
+        assertNotNull(vm.addSavedBiller("Amma", "12345", SavedBillerBrand.JIO))
+        assertTrue(vm.savedBillers.value.isEmpty())
+
+        // Positive cases: Electricity USN & 10-digit Jio Prepaid
+        assertNull(vm.addSavedBiller("Home Power", "16757640", SavedBillerBrand.ELECTRICITY))
+        assertNull(vm.addSavedBiller("Amma", "9876543210", SavedBillerBrand.JIO))
+        assertEquals(2, vm.savedBillers.value.size)
+
+        val jioBiller = vm.savedBillers.value.first { it.brand == SavedBillerBrand.JIO }
+        vm.openSavedBiller(jioBiller)
+        assertEquals(Merchant247ServiceType.MOBILE_RECHARGE, vm.uiState.value.activeService)
+        assertEquals("9876543210", vm.uiState.value.prefillMobileNumber)
+        assertEquals("Jio", vm.uiState.value.prefillOperatorHint)
+
+        val elecBiller = vm.savedBillers.value.first { it.brand == SavedBillerBrand.ELECTRICITY }
+        vm.openSavedBiller(elecBiller)
+        assertEquals(Merchant247ServiceType.BBPS, vm.uiState.value.activeService)
+        assertEquals("16757640", vm.uiState.value.prefillConsumerNumber)
+        assertEquals("Electricity", vm.uiState.value.pendingBbpsCategoryHint)
+
+        vm.deleteSavedBiller(jioBiller.id)
+        assertEquals(1, vm.savedBillers.value.size)
+    }
+
+    @Test
+    fun billsAndRechargesHub_rendersUpcomingPaymentPayBillsAndAddBillerFlow() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val repo = Merchant247Repository(
+            config = Merchant247Config(baseUrl = "https://your-merchant247-proxy.example.com/api/v1/external/"),
+            transactionStore = InMemoryMerchant247TransactionStore()
+        )
+        val verifiedBiller = SavedBillerRecord(
+            id = "bbps_tgspdcl_16258886",
+            nickname = "Home Power",
+            categoryLabel = "Electricity",
+            accountNumber = "16258886",
+            brand = SavedBillerBrand.ELECTRICITY,
+            billerId = "THEN00000TELPR",
+            billerName = "TGSPDCL Telangana",
+            paramName = "Unique Service Number",
+            fromHistory = false,
+            verifiedFromApi = true
+        )
+        val billerStore = InMemoryMerchant247SavedBillerStore(listOf(verifiedBiller))
+        val vm = Merchant247ViewModel(app, repo, billerStore)
+
+        // Local FinMoney ledger upcoming items MUST NOT be shown in Upcoming Payments
+        val localLedgerUpcoming = listOf(
+            UpcomingBillUiItem(
+                id = "elec_1",
+                dueLabel = "Due 18 Dec",
+                categoryLabel = "Electricity",
+                title = "16757640",
+                subtitle = "Monthly recurring • Zero convenience fee",
+                amount = 3966.0,
+                brand = SavedBillerBrand.ELECTRICITY,
+                bbpsCategoryHint = "Electricity"
+            )
+        )
+
+        composeTestRule.setContent {
+            FinMoneyTheme {
+                Merchant247HubScreen(
+                    upcomingBills = localLedgerUpcoming,
+                    onBack = {},
+                    viewModel = vm
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Header rendered cleanly; local ledger upcoming bill MUST NOT appear
+        composeTestRule.onNodeWithTag("m247_bills_recharges_title").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_upcoming_payments_section").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("m247_upcoming_elec_1").assertDoesNotExist()
+
+        // Verified API biller IS rendered under Your billers, and Manage dialog can inspect/delete it
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_your_billers_section"))
+        composeTestRule.onNodeWithTag("m247_your_billers_section").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_saved_biller_bbps_tgspdcl_16258886"))
+        composeTestRule.onNodeWithTag("m247_saved_biller_bbps_tgspdcl_16258886").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("m247_add_manage_biller_btn").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("m247_delete_biller_bbps_tgspdcl_16258886").performClick()
+        composeTestRule.waitForIdle()
+
+        assertTrue(vm.savedBillers.value.isEmpty())
+        composeTestRule.onNodeWithText("Done").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("m247_your_billers_section").assertDoesNotExist()
+
+        // Tap Electricity tile in Pay Bills grid -> opens BBPS with Electricity hint
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bill_electricity"))
+        composeTestRule.onNodeWithTag("m247_bill_electricity").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(Merchant247ServiceType.BBPS, vm.uiState.value.activeService)
+        assertEquals("Electricity", vm.uiState.value.pendingBbpsCategoryHint)
+    }
+
+    @Test
+    fun historicalBillerExtractor_discoversMobileAndUtilityAccountsAndIgnoresNonBills() {
+        // Positive & Negative mobile normalization
+        assertEquals("9876543210", HistoricalBillerExtractor.normalizeIndianMobile("+91 98765-43210"))
+        assertEquals("", HistoricalBillerExtractor.normalizeIndianMobile("12345"))
+        assertEquals("", HistoricalBillerExtractor.normalizeIndianMobile("0000000000"))
+
+        val debits = listOf(
+            DebitItem(
+                id = 1L,
+                category = "Electricity",
+                title = "TGSPDCL Power Bill",
+                amount = 3966.0,
+                notes = "USN: 16757640",
+                month = 11,
+                year = 2026
+            ),
+            DebitItem(
+                id = 2L,
+                category = "Electricity",
+                title = "TGSPDCL Power Bill",
+                amount = 3100.0,
+                notes = "USN: 16757640",
+                month = 10,
+                year = 2026
+            ),
+            DebitItem(
+                id = 3L,
+                category = "Recharge",
+                title = "Jio Prepaid Amma",
+                amount = 299.0,
+                notes = "9247204856",
+                month = 11,
+                year = 2026
+            ),
+            DebitItem(
+                id = 4L,
+                category = "Groceries",
+                title = "Fresh Vegetables",
+                amount = 650.0,
+                notes = "Market",
+                month = 11,
+                year = 2026
+            )
+        )
+
+        val discovered = HistoricalBillerExtractor.extractFromDebits(debits, "9876543210")
+        assertEquals(2, discovered.size)
+
+        val elec = discovered.first { it.brand == SavedBillerBrand.ELECTRICITY }
+        assertEquals("16757640", elec.accountNumber)
+        assertEquals(3966.0, elec.lastAmount ?: 0.0, 0.01) // Latest month retained
+
+        val jio = discovered.first { it.brand == SavedBillerBrand.JIO }
+        assertEquals("9247204856", jio.accountNumber)
+        assertEquals(299.0, jio.lastAmount ?: 0.0, 0.01)
+    }
+
+    @Test
+    fun prefetchAndOneClickPay_fetchesLiveDueBillPaysInOneClickAndHandlesNegativeCases() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val cfg = Merchant247Config(baseUrl = "https://proxy.finmoney.in/api/v1/external/", proxyToken = "tok")
+        val txStore = InMemoryMerchant247TransactionStore()
+        var payCalls = 0
+        val client = buildMockClient { req, body ->
+            when {
+                req.url.encodedPath.endsWith("/bbps/bill/fetch") -> {
+                    if (body.contains("16757640")) {
+                        200 to """{"status_code":200,"status":true,"message":"Fetched","data":{"request_id":"REQ_PREF_1","billerId":"TGSPDCL01","billerResponse":{"customerName":"Amaresh","billAmount":"1450.00","dueDate":"2026-12-22","billNumber":"BN1675"}}}"""
+                    } else {
+                        // Second biller has no dues -> must fail silently without hub error banner
+                        400 to """{"status_code":400,"status":false,"message":"No bill due"}"""
+                    }
+                }
+                req.url.encodedPath.endsWith("/bbps/bill/pay") -> {
+                    payCalls++
+                    200 to """{"status_code":200,"status":true,"message":"Paid","data":{"transaction":{"id":"BBPS_1CLICK_9","status":"success"}}}"""
+                }
+                else -> 404 to "{}"
+            }
+        }
+        val repo = Merchant247Repository(cfg, txStore, apiProvider = { Merchant247ApiService.create(it, client) })
+        val billerStore = InMemoryMerchant247SavedBillerStore(
+            listOf(
+                SavedBillerRecord(
+                    id = "b_elec_due",
+                    nickname = "Home Power",
+                    categoryLabel = "Electricity",
+                    accountNumber = "16757640",
+                    brand = SavedBillerBrand.ELECTRICITY,
+                    billerId = "TGSPDCL01",
+                    billerName = "TGSPDCL",
+                    paramName = "Unique Service Number"
+                ),
+                SavedBillerRecord(
+                    id = "b_elec_nodue",
+                    nickname = "Office Power",
+                    categoryLabel = "Electricity",
+                    accountNumber = "99999999",
+                    brand = SavedBillerBrand.ELECTRICITY,
+                    billerId = "TGSPDCL01",
+                    billerName = "TGSPDCL",
+                    paramName = "Unique Service Number"
+                )
+            )
+        )
+        val vm = Merchant247ViewModel(app, repo, billerStore)
+
+        // Sync user profile mobile -> triggers silent background prefetch
+        vm.syncUserContextAndHistory("+91 9876543210", "Amaresh", emptyList())
+
+        // Wait for async prefetch coroutine to finish
+        val deadline = System.currentTimeMillis() + 3000L
+        while (vm.uiState.value.prefetchedBills.isEmpty() && System.currentTimeMillis() < deadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+        }
+        ShadowLooper.idleMainLooper()
+
+        assertNull("Silent prefetch failure on 2nd biller must not set error banner", vm.uiState.value.errorMessage)
+        assertEquals(1, vm.uiState.value.prefetchedBills.size)
+        val prefetched = vm.uiState.value.prefetchedBills.first()
+        assertEquals(1450.0, prefetched.billAmount, 0.01)
+
+        // Negative case: High-value bill (> ₹50,000) must route to PAN form instead of silent 1-click pay
+        vm.payPrefetchedBillOneClick(prefetched.copy(billAmount = 55_000.0))
+        assertEquals(Merchant247ServiceType.BBPS, vm.uiState.value.activeService)
+        assertEquals(0, payCalls)
+        vm.closeService()
+
+        // Positive case: Render hub, verify NO partner jargon, tap 1-click Pay -> Confirm -> Paid!
+        composeTestRule.setContent {
+            FinMoneyTheme {
+                Merchant247HubScreen(viewModel = vm)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Partner Wallet", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("High Commission", substring = true).assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_one_click_pay_b_elec_due"))
+        composeTestRule.onNodeWithTag("m247_one_click_pay_b_elec_due").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("m247_confirm_one_click_pay_btn").performClick()
+        val payDeadline = System.currentTimeMillis() + 3000L
+        while (payCalls == 0 && System.currentTimeMillis() < payDeadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+        }
+        ShadowLooper.idleMainLooper()
+        composeTestRule.waitForIdle()
+
+        assertEquals(1, payCalls)
+        assertTrue(vm.uiState.value.prefetchedBills.isEmpty())
+    }
+
+    @Test
+    fun oneClickRepeatRecharge_resolvesOperatorRechargesAndRejectsBadNumber() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val cfg = Merchant247Config(baseUrl = "https://proxy.finmoney.in/api/v1/external/", proxyToken = "tok")
+        val txStore = InMemoryMerchant247TransactionStore()
+        var rechargeCalls = 0
+        val client = buildMockClient { req, _ ->
+            when {
+                req.url.encodedPath.endsWith("/mobile-recharge/operators") ->
+                    200 to """{"status_code":200,"status":true,"message":"OK","data":[{"operator_id":1,"operator_name":"Jio"}]}"""
+                req.url.encodedPath.endsWith("/mobile-recharge/payment") -> {
+                    rechargeCalls++
+                    200 to """{"status_code":200,"status":true,"message":"Success","data":{"transaction_id":"TX_1CLICK_R","partner_reference":"REF_1","transaction_status":"success"}}"""
+                }
+                else -> 404 to "{}"
+            }
+        }
+        val repo = Merchant247Repository(cfg, txStore, apiProvider = { Merchant247ApiService.create(it, client) })
+        val billerStore = InMemoryMerchant247SavedBillerStore()
+        val vm = Merchant247ViewModel(app, repo, billerStore)
+
+        // Negative case: invalid number does not call recharge API
+        val badBiller = SavedBillerRecord(
+            nickname = "Bad",
+            categoryLabel = "Prepaid",
+            accountNumber = "12345",
+            brand = SavedBillerBrand.JIO,
+            lastAmount = 299.0
+        )
+        vm.quickRepeatRechargeOneClick(badBiller)
+        assertNotNull(vm.uiState.value.errorMessage)
+        assertEquals(0, rechargeCalls)
+
+        // Positive case: valid Jio prepaid biller resolves operator and recharges in 1 click
+        val goodBiller = SavedBillerRecord(
+            nickname = "Amma",
+            categoryLabel = "Prepaid",
+            accountNumber = "9876543210",
+            brand = SavedBillerBrand.JIO,
+            lastAmount = 299.0
+        )
+        vm.quickRepeatRechargeOneClick(goodBiller)
+        val deadline = System.currentTimeMillis() + 3000L
+        while (rechargeCalls == 0 && System.currentTimeMillis() < deadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+        }
+        ShadowLooper.idleMainLooper()
+        assertEquals(1, rechargeCalls)
+        assertEquals(Merchant247TxStatus.SUCCESS, vm.uiState.value.lastRechargeResult?.status)
+    }
+
+    @Test
+    fun supportedBillersAndUpcoming_excludesNonBillsAndIncludesCcBbpsRechargeDthFastag() {
+        val debits = listOf(
+            // Non-supported personal expenses that MUST NEVER appear in Upcoming Payments or Your Billers
+            DebitItem(
+                id = 10L,
+                category = "RENT",
+                title = "House Rent",
+                amount = 18000.0,
+                notes = "Account 12345678",
+                isPaid = false,
+                month = 12,
+                year = 2026
+            ),
+            DebitItem(
+                id = 11L,
+                category = "MAID",
+                title = "Maid & Cook Salary",
+                amount = 4500.0,
+                notes = "9876543210",
+                isPaid = false,
+                month = 12,
+                year = 2026
+            ),
+            DebitItem(
+                id = 12L,
+                category = "CHIT",
+                title = "Monthly Chit Fund",
+                amount = 10000.0,
+                notes = "Chit ID 88990011",
+                isPaid = false,
+                month = 12,
+                year = 2026
+            ),
+            DebitItem(
+                id = 13L,
+                category = "LENDING",
+                title = "Hand Loan to Raju",
+                amount = 5000.0,
+                notes = "9876500011",
+                isPaid = false,
+                month = 12,
+                year = 2026
+            ),
+            DebitItem(
+                id = 14L,
+                category = "SHOPPING",
+                title = "Amazon Order XX9999",
+                amount = 2499.0,
+                isPaidViaCreditCard = true,
+                isPaid = false,
+                month = 12,
+                year = 2026
+            ),
+            // Supported BBPS / Credit Card Bill / Recharge / DTH / FASTag / Postpaid / Bank Loan EMI
+            DebitItem(
+                id = 20L,
+                category = "Credit Card",
+                title = "HDFC Credit Card Bill",
+                amount = 12450.0,
+                notes = "Card XX1407",
+                isPaid = false,
+                month = 12,
+                year = 2026
+            ),
+            DebitItem(
+                id = 21L,
+                category = "DTH",
+                title = "Tata Play DTH",
+                amount = 450.0,
+                notes = "Subscriber ID 1098421804",
+                isPaid = false,
+                month = 12,
+                year = 2026
+            ),
+            DebitItem(
+                id = 22L,
+                category = "Utilities",
+                title = "HDFC FASTag Recharge",
+                amount = 500.0,
+                notes = "Vehicle TS09EA8832",
+                isPaid = false,
+                month = 12,
+                year = 2026
+            ),
+            DebitItem(
+                id = 23L,
+                category = "EMI",
+                title = "HDFC Bank Home Loan EMI",
+                amount = 24500.0,
+                notes = "LAN HL8831920",
+                isPaid = false,
+                month = 12,
+                year = 2026
+            ),
+            DebitItem(
+                id = 24L,
+                category = "INTERNET",
+                title = "Airtel Xstream Fiber",
+                amount = 999.0,
+                notes = "Account 0402841029",
+                isPaid = true,
+                month = 11,
+                year = 2026
+            )
+        )
+
+        // 1. Your billers discovery: only the 5 supported entries with valid accounts are extracted
+        val discovered = HistoricalBillerExtractor.extractFromDebits(debits, "9876543210")
+        assertEquals(5, discovered.size)
+        assertTrue(discovered.any { it.brand == SavedBillerBrand.CREDIT_CARD && it.accountNumber == "XX1407" })
+        assertTrue(discovered.any { it.brand == SavedBillerBrand.DTH && it.accountNumber == "1098421804" })
+        assertTrue(discovered.any { it.brand == SavedBillerBrand.FASTAG && it.accountNumber == "TS09EA8832" })
+        assertTrue(discovered.any { it.brand == SavedBillerBrand.LOAN && it.accountNumber == "HL8831920" })
+        assertTrue(discovered.any { it.brand == SavedBillerBrand.BROADBAND && it.accountNumber == "0402841029" })
+        assertFalse(discovered.any { !it.brand.isSupportedBiller })
+
+        // 2. Upcoming payments filter: Rent/Maid/Chit/Lending/Card-spend MUST return null; paid Broadband ignored
+        val upcomingMatches = debits.mapNotNull { HistoricalBillerExtractor.extractSupportedUpcomingBill(it) }
+        assertEquals(4, upcomingMatches.size)
+        assertEquals(
+            setOf(
+                SavedBillerBrand.CREDIT_CARD,
+                SavedBillerBrand.DTH,
+                SavedBillerBrand.FASTAG,
+                SavedBillerBrand.LOAN
+            ),
+            upcomingMatches.map { it.brand }.toSet()
+        )
+    }
+
+    @Test
+    fun syncUserContext_purgesStaleLocalHistoryAndOnlyKeepsRealMerchant247ApiBillers() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val txStore = InMemoryMerchant247TransactionStore()
+        // Seed one real Merchant247 BBPS API transaction
+        txStore.upsert(
+            Merchant247TransactionRecord(
+                id = "BBPS_REAL_77",
+                serviceType = Merchant247ServiceType.BBPS,
+                title = "TGSPDCL Electricity",
+                subtitle = "16757640 • REQ_77",
+                amount = 1850.0,
+                status = Merchant247TxStatus.SUCCESS,
+                transactionId = "BBPS_REAL_77"
+            )
+        )
+        val repo = Merchant247Repository(
+            config = Merchant247Config(baseUrl = "https://your-merchant247-proxy.example.com/api/v1/external/"),
+            transactionStore = txStore
+        )
+        val staleUnsupported = SavedBillerRecord(
+            id = "hist_other_99999999",
+            nickname = "House Rent",
+            categoryLabel = "Rent",
+            accountNumber = "99999999",
+            brand = SavedBillerBrand.OTHER,
+            fromHistory = true
+        )
+        val staleLocalDebitBiller = SavedBillerRecord(
+            id = "hist_cc_XX6725",
+            nickname = "ICICI Credit Card Bill",
+            categoryLabel = "Credit Card",
+            accountNumber = "XX6725",
+            brand = SavedBillerBrand.CREDIT_CARD,
+            fromHistory = true
+        )
+        val unverifiedManualBiller = SavedBillerRecord(
+            id = "manual_fake_1",
+            nickname = "Unverified Electricity",
+            categoryLabel = "Electricity",
+            accountNumber = "55443322",
+            brand = SavedBillerBrand.ELECTRICITY,
+            fromHistory = false,
+            verifiedFromApi = false
+        )
+        val billerStore = InMemoryMerchant247SavedBillerStore(
+            listOf(staleUnsupported, staleLocalDebitBiller, unverifiedManualBiller)
+        )
+        val vm = Merchant247ViewModel(app, repo, billerStore)
+
+        val localDebits = listOf(
+            DebitItem(
+                id = 1L,
+                category = "RENT",
+                title = "House Rent",
+                amount = 15000.0,
+                isPaid = false,
+                month = 12,
+                year = 2026
+            ),
+            DebitItem(
+                id = 2L,
+                category = "Credit Card",
+                title = "ICICI Credit Card Bill",
+                amount = 8450.0,
+                notes = "Card XX6725",
+                isPaid = false,
+                month = 12,
+                year = 2026
+            )
+        )
+
+        vm.syncUserContextAndHistory("9876543210", "Amaresh", localDebits)
+
+        // All stale local-ledger & unverified billers MUST be purged; ONLY the real Merchant247 API tx biller remains
+        assertEquals(1, vm.savedBillers.value.size)
+        val onlyBiller = vm.savedBillers.value.first()
+        assertEquals(SavedBillerBrand.ELECTRICITY, onlyBiller.brand)
+        assertEquals("16757640", onlyBiller.accountNumber)
+        assertTrue(onlyBiller.isFromMerchant247Api)
+
+        val localUpcoming = listOf(
+            UpcomingBillUiItem(
+                id = "cc_1",
+                dueLabel = "Due 18 Dec",
+                categoryLabel = "Credit Card",
+                title = "ICICI Credit Card • XX6725",
+                subtitle = "Zero convenience fee",
+                amount = 8450.0,
+                brand = SavedBillerBrand.CREDIT_CARD,
+                bbpsCategoryHint = "Credit Card",
+                accountNumber = "XX6725"
+            )
+        )
+
+        composeTestRule.setContent {
+            FinMoneyTheme {
+                Merchant247HubScreen(
+                    upcomingBills = localUpcoming,
+                    userMobile = "9876543210",
+                    userName = "Amaresh",
+                    historicalDebits = localDebits,
+                    onBack = {},
+                    viewModel = vm
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Local ledger upcoming bill MUST NOT render; real API-verified biller DOES render and prefills BBPS on click
+        composeTestRule.onNodeWithTag("m247_upcoming_payments_section").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("m247_upcoming_pay_cc_1").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_your_billers_section"))
+        composeTestRule.onNodeWithTag("m247_your_billers_section").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_saved_biller_${onlyBiller.id}"))
+        composeTestRule.onNodeWithTag("m247_saved_biller_${onlyBiller.id}").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(Merchant247ServiceType.BBPS, vm.uiState.value.activeService)
+        assertEquals("Electricity", vm.uiState.value.pendingBbpsCategoryHint)
+        assertEquals("16757640", vm.uiState.value.prefillConsumerNumber)
+    }
+
+    // --- 7. Live 6-Step BBPS Flow (Positive & Negative Scenarios) ---
+
+    @Test
+    fun bbps_fullSixStepFlowMatchesLiveCurlContractsAndCursorPagination() = runBlocking {
+        val cfg = Merchant247Config(
+            baseUrl = "https://proxy.finmoney.in/api/v1/external/",
+            proxyToken = "proxy_tok_bbps_6step"
+        )
+        val txStore = InMemoryMerchant247TransactionStore()
+        var capturedBillersPerPage: String? = null
+        var capturedFetchBody = ""
+        var capturedPayBody = ""
+
+        val client = buildMockClient { req, body ->
+            val path = req.url.encodedPath
+            when {
+                path.endsWith("/bbps/categories") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":[
+                      {"id":9,"slug":"electricity","name":"Electricity","pricing_mode":"commission","is_active":true},
+                      {"id":12,"slug":"gas","name":"Gas","pricing_mode":"commission","is_active":true}
+                    ]}
+                """.trimIndent()
+                path.endsWith("/bbps/billers") -> {
+                    capturedBillersPerPage = req.url.queryParameter("per_page")
+                    val cursor = req.url.queryParameter("cursor")
+                    if (cursor == null) {
+                        200 to """
+                            {"status_code":200,"status":true,"message":"OK","data":{
+                              "billers":[{"biller_id":"DELECTRICITY01","biller_name":"Demo Electricity","category_name":"Electricity","biller_coverage":"IND","biller_adhoc":false}],
+                              "next_cursor":"CUR_PAGE_2"
+                            }}
+                        """.trimIndent()
+                    } else {
+                        200 to """
+                            {"status_code":200,"status":true,"message":"OK","data":{
+                              "billers":[{"biller_id":"THEN00000TELPR","biller_name":"TGSPDCL Telangana","category_name":"Electricity","biller_coverage":"Telangana","biller_adhoc":false}],
+                              "next_cursor":null
+                            }}
+                        """.trimIndent()
+                    }
+                }
+                path.endsWith("/bbps/billers/info") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":{
+                      "biller":{
+                        "billerId":"THEN00000TELPR",
+                        "billerName":"TGSPDCL Telangana",
+                        "billerFetchRequiremet":"MANDATORY",
+                        "billerPaymentExactness":"Exact",
+                        "billerAdhoc":false,
+                        "billerInputParams":{"paramInfo":[
+                          {"paramName":"Unique Service Number","dataType":"NUMERIC","isOptional":false,"minLength":8,"maxLength":12}
+                        ]}
+                      }
+                    }}
+                """.trimIndent()
+                path.endsWith("/bbps/bill/fetch") -> {
+                    capturedFetchBody = body
+                    200 to """
+                        {"status_code":200,"status":true,"message":"Bill fetched","data":{
+                          "request_id":"REQ-123",
+                          "biller_id":"THEN00000TELPR",
+                          "responseCode":"000",
+                          "responseReason":"Successful",
+                          "billerResponse":{
+                            "billAmount":"10000",
+                            "billDate":"2026-11-02",
+                            "billNumber":"179077622476",
+                            "billPeriod":"MONTHLY",
+                            "customerName":"John Doe",
+                            "dueDate":"2026-11-17"
+                          },
+                          "additionalInfo":{"info":{"infoName":"Section","infoValue":"Secunderabad"}}
+                        }}
+                    """.trimIndent()
+                }
+                path.endsWith("/bbps/bill/pay") -> {
+                    capturedPayBody = body
+                    200 to """
+                        {"status_code":200,"status":true,"message":"Bill paid","data":{
+                          "transaction":{"id":"BBPS_TX_901","request_id":"REQ-123","transaction_status":"success"}
+                        }}
+                    """.trimIndent()
+                }
+                path.endsWith("/bbps/transactions") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":[
+                      {"id":"BBPS_TX_OTHER","request_id":"REQ-OTHER","biller_name":"Other Biller","amount":"250.00","transaction_status":"failed"},
+                      {"id":"BBPS_TX_901","request_id":"REQ-123","biller_name":"TGSPDCL Telangana","amount":"100.00","transaction_status":"success"}
+                    ]}
+                """.trimIndent()
+                else -> 404 to "{}"
+            }
+        }
+
+        val repo = Merchant247Repository(cfg, txStore, apiProvider = { Merchant247ApiService.create(it, client) })
+
+        // Step 1: Categories
+        val catsRes = repo.getBbpsCategories() as Merchant247Result.Success
+        assertEquals(2, catsRes.data.size)
+        assertEquals(9, catsRes.data.first().id)
+
+        // Step 2: Billers with per_page=100 + cursor pagination
+        val page1 = repo.getBbpsBillersPage(categoryId = 9, perPage = 100) as Merchant247Result.Success
+        assertEquals("100", capturedBillersPerPage)
+        assertEquals("CUR_PAGE_2", page1.data.nextCursor)
+        val page2 = repo.getBbpsBillersPage(categoryId = 9, perPage = 100, cursor = page1.data.nextCursor) as Merchant247Result.Success
+        assertNull(page2.data.nextCursor)
+        assertEquals("THEN00000TELPR", page2.data.billers.first().billerId)
+        assertEquals("Telangana", page2.data.billers.first().coverage)
+
+        // Step 3: Biller Info
+        val info = (repo.getBbpsBillerInfo("THEN00000TELPR") as Merchant247Result.Success).data
+        assertTrue(info.isFetchMandatory)
+        assertTrue(info.isExactAmountOnly)
+        assertFalse(info.billerAdhoc)
+        assertEquals("Unique Service Number", info.inputParams.single().paramName)
+        assertEquals("NUMERIC", info.inputParams.single().dataType)
+
+        // Step 4: Bill Fetch
+        val fetched = (repo.fetchBbpsBill(
+            billerId = "THEN00000TELPR",
+            mobileNumber = "9493833887",
+            params = mapOf("Unique Service Number" to "16757640")
+        ) as Merchant247Result.Success).data
+        val fetchJson = JsonParser.parseString(capturedFetchBody).asJsonObject
+        assertEquals("THEN00000TELPR", fetchJson.get("biller_id").asString)
+        assertEquals("9493833887", fetchJson.get("mobile_number").asString)
+        assertEquals("16757640", fetchJson.getAsJsonObject("params").get("Unique Service Number").asString)
+        assertEquals(100.0, fetched.billAmount!!, 0.001)
+        assertEquals("John Doe", fetched.customerName)
+        assertEquals("2026-11-02", fetched.billDate)
+        assertEquals("2026-11-17", fetched.dueDate)
+        assertEquals("MONTHLY", fetched.billPeriod)
+        assertEquals(1, fetched.additionalInfoItems.size)
+        assertEquals("Section", fetched.additionalInfoItems.first().name)
+        assertEquals("Secunderabad", fetched.additionalInfoItems.first().value)
+
+        // Step 5: Bill Pay — amount MUST be 2-decimal string "100.00" and additional_info.info MUST be an array
+        val payRes = (repo.payBbpsBill(
+            billerAdhoc = false,
+            billerId = "THEN00000TELPR",
+            billerName = "TGSPDCL Telangana",
+            mobileNumber = "9493833887",
+            requestId = fetched.requestId,
+            amount = fetched.billAmount!!,
+            customerPan = null,
+            params = mapOf("Unique Service Number" to "16757640"),
+            rawBillerResponseJson = fetched.rawBillerResponseJson,
+            rawAdditionalInfoJson = fetched.rawAdditionalInfoJson
+        ) as Merchant247Result.Success).data
+        assertEquals(Merchant247TxStatus.SUCCESS, payRes.status)
+        val payJson = JsonParser.parseString(capturedPayBody).asJsonObject
+        assertTrue(payJson.get("amount").asJsonPrimitive.isString)
+        assertEquals("100.00", payJson.get("amount").asString)
+        assertFalse(payJson.get("biller_adhoc").asBoolean)
+        assertFalse(payJson.has("customer_pan"))
+        assertTrue(payJson.getAsJsonObject("additional_info").get("info").isJsonArray)
+        assertEquals("10000", payJson.getAsJsonObject("biller_response").get("billAmount").asString)
+
+        // Step 6: Transactions status matching (must NOT blindly pick first item "failed")
+        val statusRes = (repo.refreshBbpsTransactionStatus("REQ-123") as Merchant247Result.Success).data
+        assertEquals(Merchant247TxStatus.SUCCESS, statusRes)
+        val history = (repo.getBbpsTransactions() as Merchant247Result.Success).data
+        assertEquals(2, history.size)
+    }
+
+    @Test
+    fun bbps_negativeCases_embeddedNpciErrorEmptyParamsSubRupeePaiseAndDefaultAdditionalInfo() = runBlocking {
+        val cfg = Merchant247Config(
+            baseUrl = "https://proxy.finmoney.in/api/v1/external/",
+            proxyToken = "proxy_tok_bbps_neg"
+        )
+        var mode = "NPCI_ERR"
+        var capturedPayBody = ""
+        val client = buildMockClient { req, body ->
+            when {
+                req.url.encodedPath.endsWith("/bbps/bill/fetch") && mode == "NPCI_ERR" -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":{
+                      "responseCode":"001",
+                      "responseReason":"FAILURE",
+                      "errorInfo":{"error":{"errorCode":"BFR004","errorMessage":"No bill due for consumer 16757640"}}
+                    }}
+                """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/bill/fetch") && mode == "SUB_RUPEE" -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":{
+                      "request_id":"REQ-50P",
+                      "responseCode":"000",
+                      "billerResponse":{"billAmount":"50","customerName":"Mini Bill"}
+                    }}
+                """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/bill/pay") -> {
+                    capturedPayBody = body
+                    200 to """{"status_code":200,"status":true,"message":"OK","data":{"id":"TX_50P","transaction_status":"success"}}"""
+                }
+                else -> 404 to "{}"
+            }
+        }
+        val repo = Merchant247Repository(cfg, InMemoryMerchant247TransactionStore(), apiProvider = { Merchant247ApiService.create(it, client) })
+
+        // 1. Blank params rejected before hitting network
+        val emptyParamRes = repo.fetchBbpsBill("THEN00000TELPR", "9493833887", emptyMap())
+        assertTrue(emptyParamRes is Merchant247Result.Error)
+
+        // 2. Embedded NPCI error in HTTP 200 response surfaces as Merchant247Result.Error
+        val npciErrRes = repo.fetchBbpsBill("THEN00000TELPR", "9493833887", mapOf("Unique Service Number" to "16757640"))
+        assertTrue(npciErrRes is Merchant247Result.Error)
+        assertTrue((npciErrRes as Merchant247Result.Error).message.contains("No bill due"))
+
+        // 3. Sub-₹1 NPCI paise string ("50") converts to ₹0.50 (NOT ₹50.00!)
+        mode = "SUB_RUPEE"
+        val subRupeeRes = (repo.fetchBbpsBill("THEN00000TELPR", "9493833887", mapOf("Unique Service Number" to "16757640")) as Merchant247Result.Success).data
+        assertEquals(0.50, subRupeeRes.billAmount!!, 0.001)
+
+        // 4. Paying with null rawAdditionalInfoJson still sends additional_info: {"info": []} when biller_response exists
+        val payRes = repo.payBbpsBill(
+            billerAdhoc = false,
+            billerId = "THEN00000TELPR",
+            billerName = "TGSPDCL",
+            mobileNumber = "9493833887",
+            requestId = subRupeeRes.requestId,
+            amount = 0.50,
+            params = mapOf("Unique Service Number" to "16757640"),
+            rawBillerResponseJson = subRupeeRes.rawBillerResponseJson,
+            rawAdditionalInfoJson = null
+        )
+        assertTrue(payRes is Merchant247Result.Success)
+        val payJson = JsonParser.parseString(capturedPayBody).asJsonObject
+        assertEquals("0.50", payJson.get("amount").asString)
+        assertTrue(payJson.has("additional_info"))
+        assertEquals(0, payJson.getAsJsonObject("additional_info").getAsJsonArray("info").size())
+    }
+
+    @Test
+    fun bbps_validatorsAndViewModelGuards_enforcesParamRulesMandatoryFetchExactAmountAndAdhoc() {
+        val specs = listOf(
+            com.example.merchant247.BbpsInputParamSpec(
+                paramName = "Unique Service Number",
+                dataType = "NUMERIC",
+                isOptional = false,
+                minLength = 8,
+                maxLength = 12,
+                regex = "^[0-9]{8,12}$"
+            ),
+            com.example.merchant247.BbpsInputParamSpec(
+                paramName = "Email",
+                dataType = "ALPHANUMERIC",
+                isOptional = true
+            )
+        )
+        assertNotNull(Merchant247Validators.validateBbpsInputParams(specs, emptyMap()))
+        assertNotNull(Merchant247Validators.validateBbpsInputParams(specs, mapOf("Unique Service Number" to "1234")))
+        assertNotNull(Merchant247Validators.validateBbpsInputParams(specs, mapOf("Unique Service Number" to "1234ABCD")))
+        assertNotNull(Merchant247Validators.validateBbpsInputParams(specs, mapOf("Unique Service Number" to "1234567890123")))
+        assertNull(Merchant247Validators.validateBbpsInputParams(specs, mapOf("Unique Service Number" to "16757640")))
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val cfg = Merchant247Config(
+            baseUrl = "https://proxy.finmoney.in/api/v1/external/",
+            proxyToken = "proxy_tok_guards"
+        )
+        var payCalls = 0
+        var billerMode = "MANDATORY"
+        val client = buildMockClient { req, _ ->
+            when {
+                req.url.encodedPath.endsWith("/bbps/billers/info") && billerMode == "MANDATORY" -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":{
+                      "billerId":"THEN00000TELPR","billerName":"TGSPDCL",
+                      "billerFetchRequiremet":"MANDATORY","billerPaymentExactness":"Exact","billerAdhoc":false,
+                      "billerInputParams":{"paramInfo":[{"paramName":"Unique Service Number","dataType":"NUMERIC","minLength":8,"maxLength":12}]}
+                    }}
+                """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/billers/info") && billerMode == "NOT_SUPPORTED" -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":{
+                      "billerId":"FASTAG001","billerName":"Demo FASTag",
+                      "billerFetchRequiremet":"NOT_SUPPORTED","billerAdhoc":true,
+                      "billerInputParams":{"paramInfo":[{"paramName":"Vehicle Number","dataType":"ALPHANUMERIC","minLength":6,"maxLength":12}]}
+                    }}
+                """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/bill/pay") -> {
+                    payCalls++
+                    200 to """{"status_code":200,"status":true,"message":"OK","data":{"id":"TX_ADHOC_1","transaction_status":"success"}}"""
+                }
+                else -> 404 to "{}"
+            }
+        }
+        val repo = Merchant247Repository(cfg, InMemoryMerchant247TransactionStore(), apiProvider = { Merchant247ApiService.create(it, client) })
+        val vm = Merchant247ViewModel(app, repo, InMemoryMerchant247SavedBillerStore())
+
+        // Mandatory-fetch biller blocks payment before fetch
+        vm.selectBbpsBiller(com.example.merchant247.BbpsBiller("THEN00000TELPR", "TGSPDCL"))
+        val t1 = System.currentTimeMillis() + 2000L
+        while (vm.uiState.value.bbpsBillerInfo == null && System.currentTimeMillis() < t1) {
+            ShadowLooper.idleMainLooper(); Thread.sleep(10)
+        }
+        vm.payBbpsBill("9493833887", "100.00", null, mapOf("Unique Service Number" to "16757640"))
+        assertTrue(vm.uiState.value.errorMessage.orEmpty().contains("fetch your bill first", ignoreCase = true))
+        assertEquals(0, payCalls)
+
+        // Adhoc / NOT_SUPPORTED-fetch biller succeeds without prior fetch
+        billerMode = "NOT_SUPPORTED"
+        vm.selectBbpsBiller(com.example.merchant247.BbpsBiller("FASTAG001", "Demo FASTag"))
+        val t2 = System.currentTimeMillis() + 2000L
+        while (vm.uiState.value.bbpsBillerInfo?.billerId != "FASTAG001" && System.currentTimeMillis() < t2) {
+            ShadowLooper.idleMainLooper(); Thread.sleep(10)
+        }
+        vm.payBbpsBill("9493833887", "500.00", null, mapOf("Vehicle Number" to "TS09EA8832"))
+        val t3 = System.currentTimeMillis() + 2000L
+        while (payCalls == 0 && System.currentTimeMillis() < t3) {
+            ShadowLooper.idleMainLooper(); Thread.sleep(10)
+        }
+        ShadowLooper.idleMainLooper()
+        assertEquals(1, payCalls)
+        assertEquals(Merchant247TxStatus.SUCCESS, vm.uiState.value.lastBbpsPaymentResult?.status)
+    }
+
+    @Test
+    fun bbps_backgroundPrefetch_resolvesRealParamNameFromBillerInfoBeforeFetching() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val cfg = Merchant247Config(
+            baseUrl = "https://proxy.finmoney.in/api/v1/external/",
+            proxyToken = "proxy_tok_prefetch_param"
+        )
+        var capturedFetchBody = ""
+        val client = buildMockClient { req, body ->
+            when {
+                req.url.encodedPath.endsWith("/bbps/billers/info") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":{
+                      "billerId":"THEN00000TELPR","billerName":"TGSPDCL","billerFetchRequiremet":"MANDATORY","billerAdhoc":false,
+                      "billerInputParams":{"paramInfo":[{"paramName":"Unique Service Number","dataType":"NUMERIC"}]}
+                    }}
+                """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/bill/fetch") -> {
+                    capturedFetchBody = body
+                    200 to """
+                        {"status_code":200,"status":true,"message":"OK","data":{
+                          "request_id":"REQ-PF-1",
+                          "responseCode":"000",
+                          "billerResponse":{"billAmount":"396600","customerName":"Amaresh","dueDate":"2026-12-18","billNumber":"BILL9988"}
+                        }}
+                    """.trimIndent()
+                }
+                else -> 404 to "{}"
+            }
+        }
+        val saved = SavedBillerRecord(
+            nickname = "Home Electricity",
+            categoryLabel = "Electricity",
+            accountNumber = "16757640",
+            brand = SavedBillerBrand.ELECTRICITY,
+            billerId = "THEN00000TELPR",
+            billerName = "TGSPDCL",
+            paramName = "", // Intentionally blank — prefetch must resolve "Unique Service Number" via /billers/info
+            customerMobile = "9493833887"
+        )
+        val billerStore = InMemoryMerchant247SavedBillerStore(listOf(saved))
+        val repo = Merchant247Repository(cfg, InMemoryMerchant247TransactionStore(), apiProvider = { Merchant247ApiService.create(it, client) })
+        val vm = Merchant247ViewModel(app, repo, billerStore)
+
+        val deadline = System.currentTimeMillis() + 3000L
+        while (vm.uiState.value.prefetchedBills.isEmpty() && System.currentTimeMillis() < deadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+        }
+        ShadowLooper.idleMainLooper()
+
+        assertTrue(capturedFetchBody.isNotBlank())
+        val fetchJson = JsonParser.parseString(capturedFetchBody).asJsonObject
+        assertEquals("16757640", fetchJson.getAsJsonObject("params").get("Unique Service Number").asString)
+        assertEquals(1, vm.uiState.value.prefetchedBills.size)
+        assertEquals(3966.0, vm.uiState.value.prefetchedBills.first().billAmount, 0.01)
+        assertEquals("Unique Service Number", vm.savedBillers.value.first().paramName)
+    }
+
+    @Test
+    fun bbpsUi_displaysBillersBeyond12CollapsesPickerOnSelectAndCompletesFetchPay() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val cfg = Merchant247Config(
+            baseUrl = "https://proxy.finmoney.in/api/v1/external/",
+            proxyToken = "proxy_tok_ui_bbps"
+        )
+        val fifteenBillersJson = (1..14).joinToString(",") { idx ->
+            """{"biller_id":"ELEC_BILLER_$idx","biller_name":"Power Board $idx","category_name":"Electricity","biller_coverage":"State $idx"}"""
+        } + """,""" + """{"biller_id":"THEN00000TELPR","biller_name":"TGSPDCL Telangana","category_name":"Electricity","biller_coverage":"Telangana"}"""
+
+        val client = buildMockClient { req, _ ->
+            when {
+                req.url.encodedPath.endsWith("/bbps/categories") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":[{"id":9,"slug":"electricity","name":"Electricity","is_active":true}]}
+                """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/billers") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":{"billers":[$fifteenBillersJson],"next_cursor":"CUR_NEXT"}}
+                """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/billers/info") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":{
+                      "billerId":"THEN00000TELPR","billerName":"TGSPDCL Telangana",
+                      "billerFetchRequiremet":"MANDATORY","billerPaymentExactness":"Exact","billerAdhoc":false,
+                      "billerInputParams":{"paramInfo":[{"paramName":"Unique Service Number","dataType":"NUMERIC","minLength":8,"maxLength":12}]}
+                    }}
+                """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/bill/fetch") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":{
+                      "request_id":"REQ-UI-1",
+                      "responseCode":"000",
+                      "billerResponse":{"billAmount":"10000","customerName":"John Doe","billNumber":"179077622476","dueDate":"2026-11-17","billDate":"2026-11-02","billPeriod":"MONTHLY"}
+                    }}
+                """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/bill/pay") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":{"id":"TX_UI_1","transaction_status":"success"}}
+                """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/transactions") -> 200 to """{"status_code":200,"status":true,"message":"OK","data":[]}"""
+                else -> 404 to "{}"
+            }
+        }
+        val repo = Merchant247Repository(cfg, InMemoryMerchant247TransactionStore(), apiProvider = { Merchant247ApiService.create(it, client) })
+        val vm = Merchant247ViewModel(app, repo, InMemoryMerchant247SavedBillerStore())
+        vm.openService(Merchant247ServiceType.BBPS)
+
+        composeTestRule.setContent {
+            FinMoneyTheme {
+                Merchant247HubScreen(
+                    userMobile = "9493833887",
+                    userName = "John Doe",
+                    onBack = {},
+                    viewModel = vm
+                )
+            }
+        }
+
+        val t1 = System.currentTimeMillis() + 3000L
+        while (vm.uiState.value.bbpsBillers.size < 15 && System.currentTimeMillis() < t1) {
+            ShadowLooper.idleMainLooper(); Thread.sleep(15)
+        }
+        composeTestRule.waitForIdle()
+
+        // Filter locally for the 15th biller (previously unreachable past .take(12)!)
+        composeTestRule.onNodeWithTag("m247_bbps_search_input").performTextInput("TGSPDCL")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("m247_biller_THEN00000TELPR").assertIsDisplayed().performClick()
+
+        val t2 = System.currentTimeMillis() + 3000L
+        while (vm.uiState.value.bbpsBillerInfo == null && System.currentTimeMillis() < t2) {
+            ShadowLooper.idleMainLooper(); Thread.sleep(15)
+        }
+        composeTestRule.waitForIdle()
+
+        // Biller list collapsed into compact header with Change button and param field is immediately visible
+        composeTestRule.onNodeWithTag("m247_bbps_change_biller_btn").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_bbps_param_0").assertIsDisplayed().performTextInput("16757640")
+        composeTestRule.onNodeWithTag("m247_bbps_fetch_btn").performScrollTo().performClick()
+
+        val t3 = System.currentTimeMillis() + 3000L
+        while (vm.uiState.value.bbpsFetchResult == null && System.currentTimeMillis() < t3) {
+            ShadowLooper.idleMainLooper(); Thread.sleep(15)
+        }
+        composeTestRule.waitForIdle()
+        assertNotNull("Expected bbpsFetchResult, error=${vm.uiState.value.errorMessage}", vm.uiState.value.bbpsFetchResult)
+
+        composeTestRule.onNodeWithTag("m247_bbps_screen")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bbps_fetch_summary"))
+        composeTestRule.onNodeWithTag("m247_bbps_fetch_summary").assertIsDisplayed()
+        composeTestRule.onNodeWithText("John Doe").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_bbps_screen")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bbps_pay_btn"))
+        composeTestRule.onNodeWithTag("m247_bbps_pay_btn").performClick()
+
+        val t4 = System.currentTimeMillis() + 3000L
+        while (vm.uiState.value.lastBbpsPaymentResult == null && System.currentTimeMillis() < t4) {
+            ShadowLooper.idleMainLooper(); Thread.sleep(15)
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("m247_bbps_screen")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bbps_payment_receipt"))
+        composeTestRule.onNodeWithTag("m247_bbps_payment_receipt").assertIsDisplayed()
+    }
+
+    @Test
+    fun bbpsCatalogOrganizer_ranksPopularFirstAndRareLastWithoutDroppingAnyItem() {
+        val shuffledCategories = listOf(
+            com.example.merchant247.BbpsCategory(id = 40, name = "Donations", slug = "donations"),
+            com.example.merchant247.BbpsCategory(id = 41, name = "Clubs and Associations", slug = "clubs"),
+            com.example.merchant247.BbpsCategory(id = 42, name = "Future Civic Utility", slug = "future-civic"),
+            com.example.merchant247.BbpsCategory(id = 43, name = "Water", slug = "water"),
+            com.example.merchant247.BbpsCategory(id = 44, name = "Electricity", slug = "electricity"),
+            com.example.merchant247.BbpsCategory(id = 45, name = "Credit Card", slug = "credit-card"),
+            com.example.merchant247.BbpsCategory(id = 46, name = "LPG Gas", slug = "lpg-gas"),
+            com.example.merchant247.BbpsCategory(id = 47, name = "Hospital", slug = "hospital"),
+            com.example.merchant247.BbpsCategory(id = 48, name = "", slug = "")
+        )
+
+        val sortedCats = com.example.merchant247.BbpsCatalogOrganizer.sortCategoriesByPopularity(shuffledCategories)
+        assertEquals(shuffledCategories.size, sortedCats.size)
+        assertEquals("Electricity", sortedCats[0].name)
+        assertEquals("LPG Gas", sortedCats[1].name)
+        assertEquals("Credit Card", sortedCats[2].name)
+        assertEquals("Water", sortedCats[3].name)
+        assertTrue(sortedCats.indexOfFirst { it.name == "Hospital" } > sortedCats.indexOfFirst { it.name == "Water" })
+        assertTrue(sortedCats.indexOfFirst { it.name == "Donations" } > sortedCats.indexOfFirst { it.name == "Hospital" })
+        assertTrue(sortedCats.indexOfFirst { it.name == "Future Civic Utility" } > sortedCats.indexOfFirst { it.name == "Donations" })
+        assertEquals("", sortedCats.last().name)
+
+        // Negative & positive icon resolution checks
+        assertEquals(
+            com.example.ui.screens.merchant247.BillTileIconType.ELECTRICITY,
+            com.example.ui.screens.merchant247.resolveBillTileIconType("Electricity")
+        )
+        assertEquals(
+            com.example.ui.screens.merchant247.BillTileIconType.DONATIONS,
+            com.example.ui.screens.merchant247.resolveBillTileIconType("Donations")
+        )
+        assertEquals(
+            com.example.ui.screens.merchant247.BillTileIconType.OTHER_BILLER,
+            com.example.ui.screens.merchant247.resolveBillTileIconType("Unknown Future Civic", "")
+        )
+        assertEquals(
+            com.example.ui.screens.merchant247.BillTileIconType.OTHER_BILLER,
+            com.example.ui.screens.merchant247.resolveBillTileIconType("", "")
+        )
+
+        // Billers ranking: SAVED -> POPULAR -> STANDARD -> RARE, deduplicating duplicate IDs without losing distinct billers
+        val shuffledBillers = listOf(
+            com.example.merchant247.BbpsBiller("RARE_1", "A.P. Rural Cooperative Power", "Electricity", coverage = "AP"),
+            com.example.merchant247.BbpsBiller("RARE_2", "Zonal Club Association", "Clubs", coverage = "IND"),
+            com.example.merchant247.BbpsBiller("RARE_3", "", "Electricity", coverage = ""),
+            com.example.merchant247.BbpsBiller("STD_1", "Meghalaya Power Distribution", "Electricity", coverage = "Meghalaya"),
+            com.example.merchant247.BbpsBiller("POP_HDFC", "HDFC Bank Credit Card", "Credit Card", coverage = "IND"),
+            com.example.merchant247.BbpsBiller("THEN00000TELPR", "TGSPDCL Telangana", "Electricity", coverage = "Telangana"),
+            com.example.merchant247.BbpsBiller("THEN00000TELPR", "TGSPDCL Telangana Duplicate", "Electricity", coverage = "Telangana"),
+            com.example.merchant247.BbpsBiller("SAVED_LOCAL", "My Apartment Society", "Housing Society", coverage = "TS")
+        )
+        val ranked = com.example.merchant247.BbpsCatalogOrganizer.sortBillersByPopularity(
+            billers = shuffledBillers,
+            savedBillerIds = setOf("SAVED_LOCAL")
+        )
+        assertEquals(7, ranked.size)
+        assertEquals("SAVED_LOCAL", ranked[0].biller.billerId)
+        assertEquals(com.example.merchant247.BbpsBillerTier.SAVED, ranked[0].tier)
+        assertEquals(com.example.merchant247.BbpsBillerTier.POPULAR, ranked[1].tier)
+        assertEquals(com.example.merchant247.BbpsBillerTier.POPULAR, ranked[2].tier)
+        assertEquals("STD_1", ranked[3].biller.billerId)
+        assertEquals(com.example.merchant247.BbpsBillerTier.STANDARD, ranked[3].tier)
+        assertTrue(ranked.subList(4, 7).all { it.tier == com.example.merchant247.BbpsBillerTier.RARE })
+    }
+
+    @Test
+    fun hubPayBillsSeeMore_expandsRareCategoriesWithIconsAndOpensBbps() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val cfg = Merchant247Config(
+            baseUrl = "https://proxy.finmoney.in/api/v1/external/",
+            proxyToken = "proxy_tok_hub_more"
+        )
+        val client = buildMockClient { req, _ ->
+            when {
+                req.url.encodedPath.endsWith("/bbps/categories") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":[
+                      {"id":99,"slug":"rare-civic-service","name":"Rare Civic Service","is_active":true},
+                      {"id":30,"slug":"donations","name":"Donations","is_active":true},
+                      {"id":9,"slug":"electricity","name":"Electricity","is_active":true}
+                    ]}
+                """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/billers") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":{"billers":[
+                      {"biller_id":"DON001","biller_name":"National Relief Trust","category_name":"Donations","biller_coverage":"IND"}
+                    ]}}
+                """.trimIndent()
+                else -> 200 to """{"status_code":200,"status":true,"message":"OK","data":[]}"""
+            }
+        }
+        val repo = Merchant247Repository(cfg, InMemoryMerchant247TransactionStore(), apiProvider = { Merchant247ApiService.create(it, client) })
+        val vm = Merchant247ViewModel(app, repo, InMemoryMerchant247SavedBillerStore())
+
+        composeTestRule.setContent {
+            FinMoneyTheme {
+                Merchant247HubScreen(
+                    userMobile = "9493833887",
+                    userName = "Test User",
+                    onBack = {},
+                    viewModel = vm
+                )
+            }
+        }
+
+        val t1 = System.currentTimeMillis() + 3000L
+        while (vm.uiState.value.bbpsCategories.size < 3 && System.currentTimeMillis() < t1) {
+            ShadowLooper.idleMainLooper(); Thread.sleep(15)
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_pay_bills_see_more_btn"))
+        composeTestRule.onNodeWithTag("m247_pay_bills_see_more_btn").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_more_billers_section_heading"))
+        composeTestRule.onNodeWithTag("m247_more_billers_section_heading").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bill_education"))
+        composeTestRule.onNodeWithTag("m247_bill_education").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bill_donations"))
+        composeTestRule.onNodeWithTag("m247_bill_donations").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bill_live_99"))
+        composeTestRule.onNodeWithTag("m247_bill_live_99").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bill_donations"))
+        composeTestRule.onNodeWithTag("m247_bill_donations").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(Merchant247ServiceType.BBPS, vm.uiState.value.activeService)
+    }
+
+    @Test
+    fun bbpsScreen_showsPopularBillersGridFirstAndRareBillersLastWithIcons() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val cfg = Merchant247Config(
+            baseUrl = "https://proxy.finmoney.in/api/v1/external/",
+            proxyToken = "proxy_tok_ranked_ui"
+        )
+        val client = buildMockClient { req, _ ->
+            when {
+                req.url.encodedPath.endsWith("/bbps/categories") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":[
+                      {"id":30,"slug":"donations","name":"Donations","is_active":true},
+                      {"id":9,"slug":"electricity","name":"Electricity","is_active":true}
+                    ]}
+                """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/billers") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":{"billers":[
+                      {"biller_id":"RARE_COOP_1","biller_name":"A.P. Rural Cooperative Power","category_name":"Electricity","biller_coverage":"AP"},
+                      {"biller_id":"RARE_SOC_2","biller_name":"Zonal Society Utility","category_name":"Electricity","biller_coverage":"KA"},
+                      {"biller_id":"STD_MEGH_1","biller_name":"Meghalaya State Power","category_name":"Electricity","biller_coverage":"Meghalaya"},
+                      {"biller_id":"POP_MSEDCL","biller_name":"MSEDCL Maharashtra","category_name":"Electricity","biller_coverage":"Maharashtra"},
+                      {"biller_id":"POP_BESCOM","biller_name":"BESCOM Bangalore","category_name":"Electricity","biller_coverage":"Karnataka"},
+                      {"biller_id":"POP_TATA","biller_name":"Tata Power Mumbai","category_name":"Electricity","biller_coverage":"Maharashtra"},
+                      {"biller_id":"THEN00000TELPR","biller_name":"TGSPDCL Telangana","category_name":"Electricity","biller_coverage":"Telangana"}
+                    ]}}
+                """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/billers/info") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":{
+                      "billerId":"RARE_COOP_1","billerName":"A.P. Rural Cooperative Power",
+                      "billerFetchRequiremet":"MANDATORY","billerAdhoc":false,
+                      "billerInputParams":{"paramInfo":[{"paramName":"Service No","dataType":"NUMERIC"}]}
+                    }}
+                """.trimIndent()
+                else -> 200 to """{"status_code":200,"status":true,"message":"OK","data":[]}"""
+            }
+        }
+        val repo = Merchant247Repository(cfg, InMemoryMerchant247TransactionStore(), apiProvider = { Merchant247ApiService.create(it, client) })
+        val vm = Merchant247ViewModel(app, repo, InMemoryMerchant247SavedBillerStore())
+        vm.openService(Merchant247ServiceType.BBPS)
+
+        composeTestRule.setContent {
+            FinMoneyTheme {
+                Merchant247HubScreen(
+                    userMobile = "9493833887",
+                    userName = "John Doe",
+                    onBack = {},
+                    viewModel = vm
+                )
+            }
+        }
+
+        val t1 = System.currentTimeMillis() + 3000L
+        while (vm.uiState.value.bbpsBillers.size < 7 && System.currentTimeMillis() < t1) {
+            ShadowLooper.idleMainLooper(); Thread.sleep(15)
+        }
+        composeTestRule.waitForIdle()
+
+        assertEquals("Electricity", vm.uiState.value.selectedBbpsCategory?.name)
+
+        composeTestRule.onNodeWithTag("m247_bbps_popular_section").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_biller_THEN00000TELPR").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_biller_POP_BESCOM").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_biller_POP_TATA").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("m247_bbps_screen")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bbps_all_section"))
+        composeTestRule.onNodeWithTag("m247_bbps_all_section").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("m247_bbps_screen")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bbps_rare_section"))
+        composeTestRule.onNodeWithTag("m247_bbps_rare_section").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_bbps_screen")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_biller_RARE_COOP_1"))
+        composeTestRule.onNodeWithTag("m247_biller_RARE_COOP_1").assertIsDisplayed()
+
+        // Negative search: unmatched query displays graceful fallback
+        composeTestRule.onNodeWithTag("m247_bbps_screen")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bbps_search_input"))
+        composeTestRule.onNodeWithTag("m247_bbps_search_input").performTextInput("NonExistentXYZ")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("No loaded biller matched \"NonExistentXYZ\".").assertIsDisplayed()
+
+        // Positive search for a rare biller finds & selects it immediately
+        composeTestRule.onNodeWithTag("m247_bbps_search_input").performTextReplacement("Rural Cooperative")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("m247_biller_RARE_COOP_1").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("RARE_COOP_1", vm.uiState.value.selectedBbpsBiller?.billerId)
+    }
+
+    @Test
+    fun proxyAuth_handlesSanitizedTokenFirebaseRefreshStaleTokenFallbackAndSignedOutGuard() = runBlocking {
+        // 1. Positive: sanitizes accidental quotes and leading "Bearer " prefix in MERCHANT247_PROXY_TOKEN
+        val quotedCfg = Merchant247Config(
+            baseUrl = "https://finmoney-git-581728202990.asia-south1.run.app/api/v1/external/",
+            proxyToken = "  \"Bearer clean_secret_99\"  "
+        )
+        assertEquals("clean_secret_99", quotedCfg.normalizedProxyToken)
+        assertFalse(Merchant247Config.isRealSecret("replace_with_long_random_token"))
+        assertFalse(Merchant247Config.isRealSecret("\"your_merchant247_proxy_token\""))
+
+        // 2. Positive: Firebase ID token expires (401) -> auto-refreshes with forceRefresh=true and succeeds
+        val sentHeaders = mutableListOf<String>()
+        val refreshFlags = mutableListOf<Boolean>()
+        val firebaseOnlyCfg = Merchant247Config(
+            baseUrl = "https://finmoney-git-581728202990.asia-south1.run.app/api/v1/external/",
+            proxyToken = "your_merchant247_proxy_token"
+        )
+        val refreshClient = buildMockClient { req, _ ->
+            val auth = req.header("Authorization").orEmpty()
+            sentHeaders += auth
+            if (auth == "Bearer fresh_firebase_jwt") {
+                200 to """{"status_code":200,"status":true,"message":"OK","data":[{"id":1,"name":"Jio","type":"prepaid"}]}"""
+            } else {
+                401 to """{"status_code":401,"status":false,"message":"Unauthorized proxy request.","data":null}"""
+            }
+        }
+        val refreshRepo = Merchant247Repository(
+            config = firebaseOnlyCfg,
+            transactionStore = InMemoryMerchant247TransactionStore(),
+            apiProvider = { Merchant247ApiService.create(it, refreshClient) },
+            proxyBearerTokenProvider = { forceRefresh ->
+                refreshFlags += forceRefresh
+                if (forceRefresh) "fresh_firebase_jwt" else "expired_firebase_jwt"
+            }
+        )
+        val opRes = refreshRepo.getMobileOperators()
+        assertTrue("Expected success after Firebase ID token refresh, got $opRes", opRes is Merchant247Result.Success)
+        assertEquals(listOf(false, true), refreshFlags)
+        assertEquals(listOf("Bearer expired_firebase_jwt", "Bearer fresh_firebase_jwt"), sentHeaders)
+
+        // 3. Positive: stale static MERCHANT247_PROXY_TOKEN gets 401 -> falls back to live Firebase ID token and succeeds
+        val fallbackHeaders = mutableListOf<String>()
+        val staleStaticCfg = Merchant247Config(
+            baseUrl = "https://finmoney-git-581728202990.asia-south1.run.app/api/v1/external/",
+            proxyToken = "stale_shared_secret"
+        )
+        val fallbackClient = buildMockClient { req, _ ->
+            val auth = req.header("Authorization").orEmpty()
+            fallbackHeaders += auth
+            if (auth == "Bearer live_firebase_jwt_fallback") {
+                200 to """{"status_code":200,"status":true,"message":"OK","data":[{"id":9,"slug":"electricity","name":"Electricity"}]}"""
+            } else {
+                401 to """{"status_code":401,"status":false,"message":"Unauthorized proxy request.","data":null}"""
+            }
+        }
+        val fallbackRepo = Merchant247Repository(
+            config = staleStaticCfg,
+            transactionStore = InMemoryMerchant247TransactionStore(),
+            apiProvider = { Merchant247ApiService.create(it, fallbackClient) },
+            proxyBearerTokenProvider = { _ -> "live_firebase_jwt_fallback" }
+        )
+        val catRes = fallbackRepo.getBbpsCategories()
+        assertTrue("Expected success after Firebase fallback, got $catRes", catRes is Merchant247Result.Success)
+        assertEquals(listOf("Bearer stale_shared_secret", "Bearer live_firebase_jwt_fallback"), fallbackHeaders)
+
+        // 4. Negative: signed-out user with placeholder proxyToken does NOT send fake "Bearer proxy-session"
+        var networkCallsWhenSignedOut = 0
+        val signedOutClient = buildMockClient { _, _ ->
+            networkCallsWhenSignedOut++
+            401 to """{"status_code":401,"status":false,"message":"Unauthorized proxy request."}"""
+        }
+        val signedOutRepo = Merchant247Repository(
+            config = firebaseOnlyCfg,
+            transactionStore = InMemoryMerchant247TransactionStore(),
+            apiProvider = { Merchant247ApiService.create(it, signedOutClient) },
+            proxyBearerTokenProvider = { null }
+        )
+        val signedOutRes = signedOutRepo.getMobileOperators()
+        assertTrue(signedOutRes is Merchant247Result.Error)
+        assertEquals(0, networkCallsWhenSignedOut)
+        assertTrue((signedOutRes as Merchant247Result.Error).message.contains("sign in", ignoreCase = true))
+    }
+
+    @Test
+    fun upcomingPaymentsAndYourBillers_appearOnlyAfterLiveBbpsOrMerchant247ApiResponses() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val cfg = Merchant247Config(
+            baseUrl = "https://proxy.finmoney.in/api/v1/external/",
+            proxyToken = "live_api_only_tok"
+        )
+        val txStore = InMemoryMerchant247TransactionStore()
+        var currentBillAmount = "0"
+        val client = buildMockClient { req, _ ->
+            when {
+                req.url.encodedPath.endsWith("/bbps/categories") ->
+                    200 to """{"status_code":200,"status":true,"message":"OK","data":[{"id":9,"slug":"electricity","name":"Electricity"}]}"""
+                req.url.encodedPath.endsWith("/bbps/billers/info") ->
+                    200 to """
+                        {"status_code":200,"status":true,"message":"OK","data":{"biller":{
+                          "billerId":"THEN00000TELPR","billerName":"TGSPDCL Telangana","billerFetchRequiremet":"MANDATORY",
+                          "billerInputParams":{"paramInfo":[{"paramName":"Unique Service Number","isOptional":false,"minLength":6,"maxLength":12}]}
+                        }}}
+                    """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/bill/fetch") ->
+                    200 to """
+                        {"status_code":200,"status":true,"message":"Fetched","data":{
+                          "request_id":"REQ_LIVE_99",
+                          "biller_id":"THEN00000TELPR",
+                          "billerResponse":{
+                            "billAmount":"$currentBillAmount",
+                            "customerName":"Amaresh",
+                            "dueDate":"2026-12-20",
+                            "billNumber":"BN9901"
+                          }
+                        }}
+                    """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/bill/pay") ->
+                    200 to """
+                        {"status_code":200,"status":true,"message":"Paid","data":{
+                          "transaction":{"id":"BBPS_PAID_99","request_id":"REQ_LIVE_99","transaction_status":"success"}
+                        }}
+                    """.trimIndent()
+                req.url.encodedPath.endsWith("/mobile-recharge/operators") ->
+                    200 to """{"status_code":200,"status":true,"message":"OK","data":[{"operator_id":1,"operator_name":"Jio"}]}"""
+                req.url.encodedPath.endsWith("/mobile-recharge/payment") ->
+                    200 to """{"status_code":200,"status":true,"message":"Success","data":{"transaction_id":"MREC_99","partner_reference":"REF_99","transaction_status":"success"}}"""
+                else -> 404 to "{}"
+            }
+        }
+        val repo = Merchant247Repository(cfg, txStore, apiProvider = { Merchant247ApiService.create(it, client) })
+        // Pre-seed stale legacy local-history record that must be ignored & purged
+        val staleHistory = SavedBillerRecord(
+            id = "hist_elec_stale",
+            nickname = "Old Local Ledger Bill",
+            categoryLabel = "Electricity",
+            accountNumber = "11112222",
+            brand = SavedBillerBrand.ELECTRICITY,
+            fromHistory = true,
+            verifiedFromApi = false
+        )
+        val billerStore = InMemoryMerchant247SavedBillerStore(listOf(staleHistory))
+        val vm = Merchant247ViewModel(app, repo, billerStore)
+
+        val localDebits = listOf(
+            DebitItem(
+                id = 101L,
+                category = "Electricity",
+                title = "Local Ledger Power",
+                amount = 2400.0,
+                notes = "USN 11112222",
+                isPaid = false,
+                month = 12,
+                year = 2026
+            )
+        )
+        val localUpcoming = listOf(
+            UpcomingBillUiItem(
+                id = "local_101",
+                dueLabel = "Due 20 Dec",
+                categoryLabel = "Electricity",
+                title = "11112222",
+                subtitle = "Local ledger",
+                amount = 2400.0,
+                brand = SavedBillerBrand.ELECTRICITY,
+                bbpsCategoryHint = "Electricity",
+                accountNumber = "11112222"
+            )
+        )
+
+        composeTestRule.setContent {
+            FinMoneyTheme {
+                Merchant247HubScreen(
+                    upcomingBills = localUpcoming,
+                    userMobile = "9876543210",
+                    userName = "Amaresh",
+                    historicalDebits = localDebits,
+                    onBack = {},
+                    viewModel = vm
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // NEGATIVE 1: Before any BBPS / Merchant247 API fetch, BOTH sections MUST NOT exist even with local ledger data
+        composeTestRule.onNodeWithTag("m247_upcoming_payments_section").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("m247_your_billers_section").assertDoesNotExist()
+        assertTrue("Stale local-history records must be purged", vm.savedBillers.value.isEmpty())
+
+        // NEGATIVE 2: Live BBPS fetch returns ₹0 due -> Your Billers appears (verified from BBPS), Upcoming Payments stays hidden
+        vm.selectBbpsBiller(BbpsBiller("THEN00000TELPR", "TGSPDCL Telangana", "Electricity"))
+        val infoDeadline = System.currentTimeMillis() + 3000L
+        while (vm.uiState.value.bbpsBillerInfo == null && System.currentTimeMillis() < infoDeadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+        }
+        vm.fetchBbpsBill("9876543210", mapOf("Unique Service Number" to "16757640"))
+        val zeroDeadline = System.currentTimeMillis() + 3000L
+        while (vm.uiState.value.bbpsFetchResult == null && System.currentTimeMillis() < zeroDeadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+        }
+        ShadowLooper.idleMainLooper()
+        composeTestRule.waitForIdle()
+
+        assertTrue(vm.uiState.value.prefetchedBills.isEmpty())
+        assertEquals(1, vm.savedBillers.value.size)
+        assertTrue(vm.savedBillers.value.first().isFromMerchant247Api)
+        composeTestRule.onNodeWithTag("m247_upcoming_payments_section").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_your_billers_section"))
+        composeTestRule.onNodeWithTag("m247_your_billers_section").assertIsDisplayed()
+
+        // POSITIVE 1: Live BBPS fetch returns ₹3,966 due -> BOTH Upcoming Payments & Your Billers appear
+        currentBillAmount = "396600" // 3966.00 rupees in paise per BBPS contract
+        vm.fetchBbpsBill("9876543210", mapOf("Unique Service Number" to "16757640"))
+        val dueDeadline = System.currentTimeMillis() + 3000L
+        while (vm.uiState.value.prefetchedBills.isEmpty() && System.currentTimeMillis() < dueDeadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+        }
+        ShadowLooper.idleMainLooper()
+        composeTestRule.waitForIdle()
+
+        assertEquals(1, vm.uiState.value.prefetchedBills.size)
+        assertEquals(3966.0, vm.uiState.value.prefetchedBills.first().billAmount, 0.01)
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_upcoming_payments_section"))
+        composeTestRule.onNodeWithTag("m247_upcoming_payments_section").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_your_billers_section"))
+        composeTestRule.onNodeWithTag("m247_your_billers_section").assertIsDisplayed()
+
+        // POSITIVE 2: Paying that live BBPS bill removes it from Upcoming Payments while keeping Your Billers
+        vm.payBbpsBill(
+            mobileNumber = "9876543210",
+            amountText = "3966.00",
+            customerPan = null,
+            params = mapOf("Unique Service Number" to "16757640")
+        )
+        val payDeadline = System.currentTimeMillis() + 3000L
+        while (vm.uiState.value.prefetchedBills.isNotEmpty() && System.currentTimeMillis() < payDeadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+        }
+        ShadowLooper.idleMainLooper()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("m247_upcoming_payments_section").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_your_billers_section"))
+        composeTestRule.onNodeWithTag("m247_your_billers_section").assertIsDisplayed()
+
+        // POSITIVE 3: Completing a real Merchant247 Mobile Recharge adds that verified prepaid operator to Your Billers
+        vm.selectOperator(MobileOperator(operatorId = 1, operatorName = "Jio"))
+        vm.submitMobileRecharge("9247204856", "299")
+        val recDeadline = System.currentTimeMillis() + 3000L
+        while (vm.savedBillers.value.size < 2 && System.currentTimeMillis() < recDeadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+        }
+        ShadowLooper.idleMainLooper()
+        composeTestRule.waitForIdle()
+
+        assertEquals(2, vm.savedBillers.value.size)
+        assertTrue(vm.savedBillers.value.all { it.isFromMerchant247Api })
+        assertTrue(vm.savedBillers.value.any { it.brand == SavedBillerBrand.JIO && it.accountNumber == "9247204856" })
+    }
+
+    @Test
+    fun hubBentoRedesign_showsFourPerRowServicesAndHandlesPositiveNegativeSearchFiltering() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val cfg = Merchant247Config(
+            baseUrl = "https://proxy.finmoney.in/api/v1/external/",
+            proxyToken = "bento_ui_test_tok"
+        )
+        val client = buildMockClient { req, _ ->
+            when {
+                req.url.encodedPath.endsWith("/bbps/categories") ->
+                    200 to """{"status_code":200,"status":true,"message":"OK","data":[{"id":9,"slug":"electricity","name":"Electricity"},{"id":12,"slug":"fastag","name":"FASTag"}]}"""
+                else -> 200 to """{"status_code":200,"status":true,"message":"OK","data":[]}"""
+            }
+        }
+        val repo = Merchant247Repository(cfg, InMemoryMerchant247TransactionStore(), apiProvider = { Merchant247ApiService.create(it, client) })
+        val vm = Merchant247ViewModel(app, repo, InMemoryMerchant247SavedBillerStore())
+
+        composeTestRule.setContent {
+            FinMoneyTheme {
+                Merchant247HubScreen(
+                    userMobile = "9876543210",
+                    userName = "Amaresh",
+                    onBack = {},
+                    viewModel = vm
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Positive 1: Floating pill search bar & editorial title visible at top
+        composeTestRule.onNodeWithTag("m247_hub_search_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_bills_recharges_title").assertIsDisplayed()
+
+        // Positive 2: All 4 Recharge bento services are present in 1 row
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_recharge_fastag"))
+        composeTestRule.onNodeWithTag("m247_service_${Merchant247ServiceType.MOBILE_RECHARGE.id}").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_recharge_dth").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_recharge_fastag").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_service_${Merchant247ServiceType.CIBIL_REPORT.id}").assertIsDisplayed()
+
+        // Positive 3: All 4 Pay Bills first-row bento services render side-by-side
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bill_electricity"))
+        composeTestRule.onNodeWithTag("m247_bill_electricity").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_bill_lpg").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_bill_credit_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_bill_postpaid").assertIsDisplayed()
+
+        // Negative: Unmatched query displays graceful empty state with Browse All Billers CTA
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_hub_search_input"))
+        composeTestRule.onNodeWithTag("m247_hub_search_input").performTextInput("ZzzNoSuchUtility")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("m247_search_empty_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_search_browse_all_btn").assertIsDisplayed()
+
+        // Positive 4: Clear search restores default hub; valid query filters & opens exact service
+        composeTestRule.onNodeWithTag("m247_hub_search_clear_btn").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("m247_search_empty_card").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("m247_hub_search_input").performTextInput("FASTag")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("m247_search_results_heading").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_recharge_fastag").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(Merchant247ServiceType.BBPS, vm.uiState.value.activeService)
+        assertEquals("FASTag", vm.uiState.value.pendingBbpsCategoryHint)
     }
 }

@@ -13,6 +13,7 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.ResponseBody
 import retrofit2.Response
+import java.util.Locale
 
 /**
  * Production repository for Merchant247 External APIs v1 covering all 4 assigned partner services:
@@ -26,7 +27,7 @@ class Merchant247Repository(
     val config: Merchant247Config,
     private val transactionStore: Merchant247TransactionPersistence,
     private val apiProvider: (Merchant247Config) -> Merchant247ApiService = { Merchant247ApiService.create(it) },
-    private val proxyBearerTokenProvider: suspend () -> String? = { null },
+    private val proxyBearerTokenProvider: suspend (forceRefresh: Boolean) -> String? = { null },
     private val nowProvider: () -> Long = { System.currentTimeMillis() }
 ) {
     private val gson = Gson()
@@ -51,11 +52,28 @@ class Merchant247Repository(
         }
 
         if (config.isBackendProxyMode) {
-            val bearer = when {
-                Merchant247Config.isRealSecret(config.proxyToken) -> config.proxyToken.trim()
-                else -> runCatching { proxyBearerTokenProvider() }.getOrNull()?.trim().orEmpty()
+            val staticToken = config.normalizedProxyToken
+            val hasStaticToken = Merchant247Config.isRealSecret(staticToken)
+            if (!forceRefresh && hasStaticToken) {
+                return Merchant247Result.Success("Bearer $staticToken")
             }
-            return Merchant247Result.Success(if (bearer.isNotBlank()) "Bearer $bearer" else "Bearer proxy-session")
+
+            val firebaseToken = runCatching { proxyBearerTokenProvider(forceRefresh) }
+                .getOrNull()
+                ?.let { Merchant247Config.sanitizeBearerToken(it) }
+                .orEmpty()
+            if (firebaseToken.isNotBlank()) {
+                return Merchant247Result.Success("Bearer $firebaseToken")
+            }
+
+            if (hasStaticToken) {
+                return Merchant247Result.Success("Bearer $staticToken")
+            }
+
+            return Merchant247Result.Error(
+                message = "Please sign in with your Google account to use Bills & Recharges.",
+                httpCode = 401
+            )
         }
 
         return authMutex.withLock {
@@ -119,11 +137,14 @@ class Merchant247Repository(
 
         return try {
             val firstResp = call(service, firstAuth)
-            if (firstResp.code() == 401 && config.isDirectCredentialsMode) {
+            if (firstResp.code() == 401 && (config.isDirectCredentialsMode || config.isBackendProxyMode)) {
                 val refreshed = getValidAuthHeader(forceRefresh = true)
-                if (refreshed is Merchant247Result.Error) return refreshed
-                val retryResp = call(service, (refreshed as Merchant247Result.Success).data)
-                parseEnvelope(retryResp)
+                if (refreshed is Merchant247Result.Success && refreshed.data != firstAuth) {
+                    val retryResp = call(service, refreshed.data)
+                    parseEnvelope(retryResp)
+                } else {
+                    parseEnvelope(firstResp)
+                }
             } else {
                 parseEnvelope(firstResp)
             }
@@ -159,11 +180,17 @@ class Merchant247Repository(
         return when (val res = executeAuthenticated { svc, auth -> svc.getMobileOperators(auth) }) {
             is Merchant247Result.Error -> res
             is Merchant247Result.Success -> {
-                val arr = res.data.dataAsArray()
+                val arr = res.data.dataAsArray("operators", "items", "data")
                 val operators = arr.mapNotNull { el ->
                     val obj = el.asJsonObjectOrNull() ?: return@mapNotNull null
-                    val id = obj.intOrNull("operator_id") ?: obj.intOrNull("id") ?: return@mapNotNull null
-                    val name = obj.stringOrEmpty("operator_name").ifBlank { obj.stringOrEmpty("name") }
+                    val id = obj.intOrNull("operator_id")
+                        ?: obj.intOrNull("id")
+                        ?: obj.intOrNull("operatorId")
+                        ?: return@mapNotNull null
+                    val name = obj.stringOrEmpty("operator_name")
+                        .ifBlank { obj.stringOrEmpty("operatorName") }
+                        .ifBlank { obj.stringOrEmpty("name") }
+                        .ifBlank { obj.stringOrEmpty("title") }
                     if (name.isBlank()) null else MobileOperator(id, name)
                 }
                 Merchant247Result.Success(operators, res.data.message, res.httpCode)
@@ -310,10 +337,14 @@ class Merchant247Repository(
         return when (val res = executeAuthenticated { svc, auth -> svc.getBbpsCategories(auth) }) {
             is Merchant247Result.Error -> res
             is Merchant247Result.Success -> {
-                val items = res.data.dataAsArray().mapNotNull { el ->
+                val items = res.data.dataAsArray("categories", "items", "data").mapNotNull { el ->
                     val obj = el.asJsonObjectOrNull() ?: return@mapNotNull null
-                    val id = obj.intOrNull("id") ?: return@mapNotNull null
+                    val id = obj.intOrNull("id")
+                        ?: obj.intOrNull("category_id")
+                        ?: return@mapNotNull null
                     val name = obj.stringOrEmpty("name")
+                        .ifBlank { obj.stringOrEmpty("category_name") }
+                        .ifBlank { obj.stringOrEmpty("title") }
                     if (name.isBlank()) null else BbpsCategory(
                         id = id,
                         slug = obj.stringOrEmpty("slug"),
@@ -330,15 +361,28 @@ class Merchant247Repository(
     suspend fun getBbpsBillers(
         categoryId: Int? = null,
         search: String? = null,
-        perPage: Int = 50
+        perPage: Int = 100
     ): Merchant247Result<List<BbpsBiller>> {
+        return when (val page = getBbpsBillersPage(categoryId = categoryId, search = search, perPage = perPage)) {
+            is Merchant247Result.Error -> page
+            is Merchant247Result.Success -> Merchant247Result.Success(page.data.billers, page.message, page.httpCode)
+        }
+    }
+
+    suspend fun getBbpsBillersPage(
+        categoryId: Int? = null,
+        search: String? = null,
+        perPage: Int = 100,
+        cursor: String? = null
+    ): Merchant247Result<BbpsBillersPage> {
         return when (
             val res = executeAuthenticated { svc, auth ->
                 svc.getBbpsBillers(
                     authorization = auth,
                     categoryId = categoryId,
                     search = search?.trim()?.takeIf { it.isNotBlank() },
-                    perPage = perPage
+                    perPage = perPage.coerceIn(1, 100),
+                    cursor = cursor?.trim()?.takeIf { it.isNotBlank() }
                 )
             }
         ) {
@@ -347,20 +391,39 @@ class Merchant247Repository(
                 val arr = res.data.dataAsArray("billers", "items", "data")
                 val billers = arr.mapNotNull { el ->
                     val obj = el.asJsonObjectOrNull() ?: return@mapNotNull null
-                    val id = obj.stringOrEmpty("biller_id").ifBlank { obj.stringOrEmpty("billerId") }
-                    val name = obj.stringOrEmpty("biller_name").ifBlank {
-                        obj.stringOrEmpty("billerName").ifBlank { obj.stringOrEmpty("name") }
-                    }
+                    val id = obj.stringOrEmpty("biller_id")
+                        .ifBlank { obj.stringOrEmpty("billerId") }
+                        .ifBlank { obj.stringOrEmpty("id") }
+                    val name = obj.stringOrEmpty("biller_name")
+                        .ifBlank { obj.stringOrEmpty("billerName") }
+                        .ifBlank { obj.stringOrEmpty("name") }
+                    val categoryObjName = obj.get("category")?.asJsonObjectOrNull()?.stringOrEmpty("name").orEmpty()
+                    val catName = obj.stringOrEmpty("category_name")
+                        .ifBlank { obj.stringOrEmpty("billerCategory") }
+                        .ifBlank { categoryObjName }
+                        .ifBlank { obj.stringOrEmpty("category") }
                     if (id.isBlank() || name.isBlank()) null else BbpsBiller(
                         billerId = id,
                         billerName = name,
-                        categoryName = obj.stringOrEmpty("category_name").ifBlank { obj.stringOrEmpty("billerCategory") },
+                        categoryName = catName,
                         fetchRequirement = obj.stringOrEmpty("biller_fetch_requirement")
-                            .ifBlank { obj.stringOrEmpty("billerFetchRequiremet") },
-                        isAdhoc = obj.booleanOrDefault("biller_adhoc", obj.booleanOrDefault("billerAdhoc", false))
+                            .ifBlank { obj.stringOrEmpty("billerFetchRequiremet") }
+                            .ifBlank { obj.stringOrEmpty("billerFetchRequirement") },
+                        isAdhoc = obj.booleanOrDefault(
+                            "biller_adhoc",
+                            obj.booleanOrDefault("billerAdhoc", obj.booleanOrDefault("is_adhoc", false))
+                        ),
+                        coverage = obj.stringOrEmpty("biller_coverage")
+                            .ifBlank { obj.stringOrEmpty("billerCoverage") }
+                            .ifBlank { obj.stringOrEmpty("coverage") }
                     )
                 }
-                Merchant247Result.Success(billers, res.data.message, res.httpCode)
+                val nextCursor = extractNextCursor(res.data)
+                Merchant247Result.Success(
+                    BbpsBillersPage(billers = billers, nextCursor = nextCursor),
+                    res.data.message,
+                    res.httpCode
+                )
             }
         }
     }
@@ -372,22 +435,48 @@ class Merchant247Repository(
             is Merchant247Result.Error -> res
             is Merchant247Result.Success -> {
                 val rootObj = res.data.dataAsObject() ?: JsonObject()
-                val billerObj = rootObj.get("biller")?.asJsonObjectOrNull() ?: rootObj
+                val billerObj = unwrapBillerInfoObject(rootObj)
                 val fetchReqStr = billerObj.stringOrEmpty("billerFetchRequiremet")
                     .ifBlank { billerObj.stringOrEmpty("billerFetchRequirement") }
+                    .ifBlank { billerObj.stringOrEmpty("biller_fetch_requirement") }
                     .ifBlank { billerObj.stringOrEmpty("fetch_requirement") }
+                    .ifBlank { rootObj.stringOrEmpty("biller_fetch_requirement") }
+                    .ifBlank { rootObj.stringOrEmpty("billerFetchRequiremet") }
+                    .trim()
                     .uppercase()
-                val fetchRequired = fetchReqStr != "NOT_SUPPORTED" && fetchReqStr != "0" && fetchReqStr != "FALSE"
-                val isAdhoc = billerObj.booleanOrDefault("billerAdhoc", billerObj.booleanOrDefault("biller_adhoc", false))
+                val normalizedMode = when {
+                    fetchReqStr == "NOT_SUPPORTED" || fetchReqStr == "0" || fetchReqStr == "FALSE" -> "NOT_SUPPORTED"
+                    fetchReqStr == "OPTIONAL" -> "OPTIONAL"
+                    else -> "MANDATORY"
+                }
+                val fetchRequired = normalizedMode != "NOT_SUPPORTED"
+                val isAdhoc = billerObj.booleanOrDefault(
+                    "billerAdhoc",
+                    billerObj.booleanOrDefault(
+                        "biller_adhoc",
+                        rootObj.booleanOrDefault("biller_adhoc", rootObj.booleanOrDefault("billerAdhoc", false))
+                    )
+                )
+                val paymentExactness = billerObj.stringOrEmpty("billerPaymentExactness")
+                    .ifBlank { billerObj.stringOrEmpty("biller_payment_exactness") }
+                    .ifBlank { billerObj.stringOrEmpty("payment_exactness") }
+                    .ifBlank { rootObj.stringOrEmpty("biller_payment_exactness") }
 
-                val rawParams = extractBbpsInputParams(billerObj)
+                val rawParams = extractBbpsInputParams(billerObj).ifEmpty { extractBbpsInputParams(rootObj) }
                 Merchant247Result.Success(
                     BbpsBillerInfo(
-                        billerId = billerObj.stringOrEmpty("billerId").ifBlank { cleanId },
-                        billerName = billerObj.stringOrEmpty("billerName").ifBlank { billerObj.stringOrEmpty("biller_name") },
+                        billerId = billerObj.stringOrEmpty("billerId")
+                            .ifBlank { billerObj.stringOrEmpty("biller_id") }
+                            .ifBlank { rootObj.stringOrEmpty("biller_id") }
+                            .ifBlank { cleanId },
+                        billerName = billerObj.stringOrEmpty("billerName")
+                            .ifBlank { billerObj.stringOrEmpty("biller_name") }
+                            .ifBlank { rootObj.stringOrEmpty("biller_name") },
                         fetchRequired = fetchRequired,
                         billerAdhoc = isAdhoc,
-                        inputParams = rawParams
+                        inputParams = rawParams,
+                        fetchRequirementMode = normalizedMode,
+                        paymentExactness = paymentExactness
                     ),
                     message = res.data.message,
                     httpCode = res.httpCode
@@ -414,6 +503,9 @@ class Merchant247Repository(
                 if (k.isNotBlank() && v.isNotBlank()) addProperty(k.trim(), v.trim())
             }
         }
+        if (paramsObj.size() == 0) {
+            return Merchant247Result.Error("Please enter the required biller consumer/USN parameter before fetching.")
+        }
         val payload = JsonObject().apply {
             addProperty("biller_id", cleanBillerId)
             addProperty("mobile_number", cleanMobile)
@@ -423,26 +515,61 @@ class Merchant247Repository(
         return when (val res = executeAuthenticated { svc, auth -> svc.fetchBbpsBill(auth, payload.toJsonRequestBody()) }) {
             is Merchant247Result.Error -> res
             is Merchant247Result.Success -> {
-                val obj = res.data.dataAsObject() ?: return Merchant247Result.Error("Empty bill fetch response.")
-                val billerResp = obj.get("billerResponse")?.asJsonObjectOrNull()
-                    ?: obj.get("biller_response")?.asJsonObjectOrNull()
-                val addInfo = obj.get("additionalInfo") ?: obj.get("additional_info")
-                val rawAmount = billerResp?.doubleOrNull("billAmount")
-                    ?: billerResp?.doubleOrNull("amount")
-                    ?: obj.doubleOrNull("bill_amount")
-                // NPCI sometimes returns billAmount in paise or rupees; preserve exact numeric value when sensible.
+                val rootObj = res.data.dataAsObject() ?: return Merchant247Result.Error("Empty bill fetch response.")
+                val fetchContainer = unwrapBillFetchContainer(rootObj)
+
+                extractNpciErrorMessage(fetchContainer, rootObj)?.let { npciError ->
+                    return Merchant247Result.Error(npciError, httpCode = res.httpCode)
+                }
+
+                val billerResp = extractJsonObjectChild(fetchContainer, "billerResponse", "biller_response")
+                    ?: extractJsonObjectChild(rootObj, "billerResponse", "biller_response")
+                val rawAddInfoEl = fetchContainer.get("additionalInfo")
+                    ?: fetchContainer.get("additional_info")
+                    ?: rootObj.get("additionalInfo")
+                    ?: rootObj.get("additional_info")
+                val normalizedAddInfo = normalizeAdditionalInfoElement(rawAddInfoEl)
+                val addInfoItems = parseAdditionalInfoItems(normalizedAddInfo)
+
+                val amountRupees = parseNpciBillAmountRupees(billerResp, fetchContainer, rootObj)
+                val requestId = fetchContainer.stringOrEmpty("request_id")
+                    .ifBlank { fetchContainer.stringOrEmpty("requestId") }
+                    .ifBlank { fetchContainer.stringOrEmpty("reqId") }
+                    .ifBlank { rootObj.stringOrEmpty("request_id") }
+                    .ifBlank { rootObj.stringOrEmpty("requestId") }
+                    .ifBlank { rootObj.stringOrEmpty("reqId") }
+
                 val fetchResult = BbpsBillFetchResult(
-                    requestId = obj.stringOrEmpty("request_id").ifBlank { obj.stringOrEmpty("requestId") },
-                    billerId = obj.stringOrEmpty("billerId").ifBlank { cleanBillerId },
+                    requestId = requestId,
+                    billerId = fetchContainer.stringOrEmpty("billerId")
+                        .ifBlank { fetchContainer.stringOrEmpty("biller_id") }
+                        .ifBlank { rootObj.stringOrEmpty("biller_id") }
+                        .ifBlank { cleanBillerId },
                     customerName = billerResp?.stringOrEmpty("customerName")
-                        ?: obj.stringOrEmpty("customer_name"),
-                    billAmount = rawAmount,
-                    dueDate = billerResp?.stringOrEmpty("dueDate").orEmpty(),
-                    billDate = billerResp?.stringOrEmpty("billDate").orEmpty(),
-                    billNumber = billerResp?.stringOrEmpty("billNumber").orEmpty(),
-                    billPeriod = billerResp?.stringOrEmpty("billPeriod").orEmpty(),
+                        ?.ifBlank { billerResp.stringOrEmpty("customer_name") }
+                        ?: fetchContainer.stringOrEmpty("customer_name")
+                            .ifBlank { fetchContainer.stringOrEmpty("customerName") }
+                            .ifBlank { rootObj.stringOrEmpty("customer_name") },
+                    billAmount = amountRupees,
+                    dueDate = billerResp?.stringOrEmpty("dueDate")
+                        ?.ifBlank { billerResp.stringOrEmpty("due_date") }
+                        .orEmpty()
+                        .ifBlank { fetchContainer.stringOrEmpty("due_date").ifBlank { rootObj.stringOrEmpty("due_date") } },
+                    billDate = billerResp?.stringOrEmpty("billDate")
+                        ?.ifBlank { billerResp.stringOrEmpty("bill_date") }
+                        .orEmpty()
+                        .ifBlank { fetchContainer.stringOrEmpty("bill_date").ifBlank { rootObj.stringOrEmpty("bill_date") } },
+                    billNumber = billerResp?.stringOrEmpty("billNumber")
+                        ?.ifBlank { billerResp.stringOrEmpty("bill_number") }
+                        .orEmpty()
+                        .ifBlank { fetchContainer.stringOrEmpty("bill_number").ifBlank { rootObj.stringOrEmpty("bill_number") } },
+                    billPeriod = billerResp?.stringOrEmpty("billPeriod")
+                        ?.ifBlank { billerResp.stringOrEmpty("bill_period") }
+                        .orEmpty()
+                        .ifBlank { fetchContainer.stringOrEmpty("bill_period") },
                     rawBillerResponseJson = billerResp?.let { gson.toJson(it) },
-                    rawAdditionalInfoJson = addInfo?.takeIf { !it.isJsonNull }?.let { gson.toJson(it) }
+                    rawAdditionalInfoJson = normalizedAddInfo?.let { gson.toJson(it) },
+                    additionalInfoItems = addInfoItems
                 )
                 Merchant247Result.Success(fetchResult, res.data.message, res.httpCode)
             }
@@ -479,23 +606,32 @@ class Merchant247Repository(
                 if (k.isNotBlank() && v.isNotBlank()) addProperty(k.trim(), v.trim())
             }
         }
+        val formattedAmount = String.format(Locale.US, "%.2f", amount)
+        val parsedBillerResp = rawBillerResponseJson?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { JsonParser.parseString(raw) }.getOrNull()?.takeIf { !it.isJsonNull }
+        }
+        val parsedAddInfo = rawAdditionalInfoJson?.takeIf { it.isNotBlank() }?.let { raw ->
+            normalizeAdditionalInfoElement(runCatching { JsonParser.parseString(raw) }.getOrNull())
+        } ?: if (parsedBillerResp != null) {
+            JsonObject().apply { add("info", JsonArray()) }
+        } else {
+            null
+        }
+
         val payload = JsonObject().apply {
             addProperty("biller_adhoc", billerAdhoc)
             addProperty("biller_id", cleanBillerId)
             addProperty("mobile_number", cleanMobile)
             addProperty("request_id", cleanRequestId)
-            addProperty("amount", amount)
+            // Live Merchant247 BBPS spec expects 2-decimal rupee string (e.g. "100.00")
+            addProperty("amount", formattedAmount)
             // OpenAPI rule: ONLY include customer_pan when amount > 50,000 (or valid PAN supplied); never send placeholder.
             if (cleanPan != null && Merchant247Validators.isValidPan(cleanPan)) {
                 addProperty("customer_pan", cleanPan)
             }
             add("params", paramsObj)
-            rawBillerResponseJson?.takeIf { it.isNotBlank() }?.let { raw ->
-                runCatching { JsonParser.parseString(raw) }.getOrNull()?.let { add("biller_response", it) }
-            }
-            rawAdditionalInfoJson?.takeIf { it.isNotBlank() }?.let { raw ->
-                runCatching { JsonParser.parseString(raw) }.getOrNull()?.let { add("additional_info", it) }
-            }
+            parsedBillerResp?.let { add("biller_response", it) }
+            parsedAddInfo?.let { add("additional_info", it) }
         }
 
         return when (val res = executeAuthenticated { svc, auth -> svc.payBbpsBill(auth, payload.toJsonRequestBody()) }) {
@@ -505,6 +641,7 @@ class Merchant247Repository(
                 val txObj = obj?.get("transaction")?.asJsonObjectOrNull() ?: obj
                 val txId = txObj?.stringOrEmpty("id")
                     ?.ifBlank { txObj.stringOrEmpty("transaction_id") }
+                    ?.ifBlank { txObj.stringOrEmpty("txn_ref_id") }
                     .orEmpty()
                     .ifBlank { cleanRequestId }
                 val status = if (res.httpCode == 202) {
@@ -512,6 +649,12 @@ class Merchant247Repository(
                     if (parsed == Merchant247TxStatus.UNKNOWN) Merchant247TxStatus.PENDING else parsed
                 } else {
                     extractAuthoritativeStatus(obj)
+                }
+                val primaryParamValue = params.values.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+                val subtitleText = if (primaryParamValue.isNotBlank()) {
+                    "$primaryParamValue • Req: $cleanRequestId"
+                } else {
+                    "BBPS Req: $cleanRequestId"
                 }
                 val result = BbpsPaymentResult(
                     transactionId = txId,
@@ -527,7 +670,7 @@ class Merchant247Repository(
                         id = txId,
                         serviceType = Merchant247ServiceType.BBPS,
                         title = billerName.ifBlank { cleanBillerId },
-                        subtitle = "BBPS Req: $cleanRequestId",
+                        subtitle = subtitleText,
                         amount = amount,
                         status = status,
                         transactionId = txId,
@@ -540,17 +683,83 @@ class Merchant247Repository(
         }
     }
 
+    suspend fun getBbpsTransactions(
+        search: String? = null,
+        perPage: Int = 25,
+        cursor: String? = null
+    ): Merchant247Result<List<Merchant247TransactionRecord>> {
+        return when (
+            val res = executeAuthenticated { svc, auth ->
+                svc.getBbpsTransactions(
+                    authorization = auth,
+                    search = search?.trim()?.takeIf { it.isNotBlank() },
+                    perPage = perPage.coerceIn(1, 100),
+                    cursor = cursor?.trim()?.takeIf { it.isNotBlank() }
+                )
+            }
+        ) {
+            is Merchant247Result.Error -> res
+            is Merchant247Result.Success -> {
+                val list = res.data.dataAsArray("transactions", "items", "data")
+                val records = list.mapNotNull { el ->
+                    val obj = el.asJsonObjectOrNull() ?: return@mapNotNull null
+                    val txId = obj.stringOrEmpty("transaction_id")
+                        .ifBlank { obj.stringOrEmpty("id") }
+                        .ifBlank { obj.stringOrEmpty("txn_ref_id") }
+                    val reqId = obj.stringOrEmpty("request_id")
+                        .ifBlank { obj.stringOrEmpty("partner_reference") }
+                    val recordId = txId.ifBlank { reqId }
+                    if (recordId.isBlank()) return@mapNotNull null
+                    val billerName = obj.stringOrEmpty("biller_name")
+                        .ifBlank { obj.stringOrEmpty("billerName") }
+                        .ifBlank { obj.stringOrEmpty("biller_id") }
+                        .ifBlank { "BBPS Bill Payment" }
+                    val consumerVal = obj.stringOrEmpty("consumer_number")
+                        .ifBlank { obj.stringOrEmpty("account_number") }
+                        .ifBlank { obj.stringOrEmpty("mobile_number") }
+                    val subtitle = listOfNotNull(
+                        consumerVal.takeIf { it.isNotBlank() },
+                        reqId.takeIf { it.isNotBlank() }?.let { "Ref: $it" }
+                    ).joinToString(" • ").ifBlank { "BBPS Ref: $recordId" }
+                    val record = Merchant247TransactionRecord(
+                        id = recordId,
+                        serviceType = Merchant247ServiceType.BBPS,
+                        title = billerName,
+                        subtitle = subtitle,
+                        amount = obj.doubleOrNull("amount") ?: obj.doubleOrNull("bill_amount") ?: 0.0,
+                        status = extractAuthoritativeStatus(obj),
+                        transactionId = txId.ifBlank { recordId },
+                        partnerReference = reqId,
+                        message = obj.stringOrEmpty("message").ifBlank { obj.stringOrEmpty("remarks") }
+                    )
+                    transactionStore.upsert(record)
+                    record
+                }
+                Merchant247Result.Success(records, res.data.message, res.httpCode)
+            }
+        }
+    }
+
     suspend fun refreshBbpsTransactionStatus(searchQuery: String): Merchant247Result<Merchant247TxStatus> {
         val clean = searchQuery.trim()
         if (clean.isBlank()) return Merchant247Result.Error("Missing transaction reference.")
-        return when (val res = executeAuthenticated { svc, auth -> svc.getBbpsTransactions(auth, search = clean, perPage = 10) }) {
+        return when (val res = executeAuthenticated { svc, auth -> svc.getBbpsTransactions(auth, search = clean, perPage = 15) }) {
             is Merchant247Result.Error -> res
             is Merchant247Result.Success -> {
-                val list = res.data.dataAsArray()
-                val match = list.firstOrNull()?.asJsonObjectOrNull()
+                val list = res.data.dataAsArray("transactions", "items", "data")
+                val objects = list.mapNotNull { it.asJsonObjectOrNull() }
+                val match = objects.firstOrNull { obj ->
+                    obj.stringOrEmpty("id").equals(clean, ignoreCase = true) ||
+                        obj.stringOrEmpty("transaction_id").equals(clean, ignoreCase = true) ||
+                        obj.stringOrEmpty("request_id").equals(clean, ignoreCase = true) ||
+                        obj.stringOrEmpty("txn_ref_id").equals(clean, ignoreCase = true) ||
+                        obj.stringOrEmpty("biller_reference").equals(clean, ignoreCase = true)
+                } ?: objects.singleOrNull()
                     ?: return Merchant247Result.Error("Transaction not found yet in BBPS ledger.")
                 val status = extractAuthoritativeStatus(match)
-                val txId = match.stringOrEmpty("id").ifBlank { match.stringOrEmpty("transaction_id") }
+                val txId = match.stringOrEmpty("transaction_id")
+                    .ifBlank { match.stringOrEmpty("id") }
+                    .ifBlank { match.stringOrEmpty("txn_ref_id") }
                 transactionStore.updateStatus(clean, status, res.data.message, txId)
                 Merchant247Result.Success(status, res.data.message, res.httpCode)
             }
@@ -617,20 +826,37 @@ class Merchant247Repository(
             is Merchant247Result.Error -> res
             is Merchant247Result.Success -> {
                 val obj = res.data.dataAsObject() ?: JsonObject()
-                val fetchReqRaw = obj.get("fetch_requirement")
+                val fetchReqRaw = obj.get("fetch_requirement") ?: obj.get("fetchRequirement")
                 val fetchRequired = when {
                     fetchReqRaw == null || fetchReqRaw.isJsonNull -> true
                     fetchReqRaw.isJsonPrimitive && fetchReqRaw.asJsonPrimitive.isBoolean -> fetchReqRaw.asBoolean
                     fetchReqRaw.isJsonPrimitive && fetchReqRaw.asJsonPrimitive.isNumber -> fetchReqRaw.asInt == 1
                     else -> fetchReqRaw.asString.equals("1", true) || fetchReqRaw.asString.equals("true", true)
                 }
-                val paramsArr = obj.get("customer_params")?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
+                val paramsCandidate = obj.get("customer_params")
+                    ?: obj.get("customerParams")
+                    ?: obj.get("params")
+                    ?: obj.get("parameters")
+                    ?: obj.get("input_params")
+                val paramsArr = when {
+                    paramsCandidate == null || paramsCandidate.isJsonNull -> JsonArray()
+                    paramsCandidate.isJsonArray -> paramsCandidate.asJsonArray
+                    paramsCandidate.isJsonPrimitive && paramsCandidate.asJsonPrimitive.isString ->
+                        runCatching { JsonParser.parseString(paramsCandidate.asString) }.getOrNull()
+                            ?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
+                    else -> JsonArray()
+                }
                 val specs = paramsArr.mapNotNull { el ->
                     val p = el.asJsonObjectOrNull() ?: return@mapNotNull null
-                    val name = p.stringOrEmpty("name").ifBlank { p.stringOrEmpty("param_name") }
+                    val name = p.stringOrEmpty("name")
+                        .ifBlank { p.stringOrEmpty("param_name") }
+                        .ifBlank { p.stringOrEmpty("paramName") }
+                        .ifBlank { p.stringOrEmpty("key") }
                     if (name.isBlank()) null else OfflineBbpsParamSpec(
                         name = name,
-                        displayName = p.stringOrEmpty("display_name").ifBlank { name },
+                        displayName = p.stringOrEmpty("display_name")
+                            .ifBlank { p.stringOrEmpty("label") }
+                            .ifBlank { name },
                         required = p.booleanOrDefault("required", true),
                         regex = p.stringOrEmpty("regex").takeIf { it.isNotBlank() },
                         minLength = p.intOrNull("min_length"),
@@ -658,7 +884,7 @@ class Merchant247Repository(
         // OpenAPI rule: Offline BBPS `customer_params` MUST be an array of { "name", "value" } objects.
         val paramsArr = JsonArray().apply {
             customerParams.forEach { (k, v) ->
-                if (k.isNotBlank()) {
+                if (k.isNotBlank() && v.isNotBlank()) {
                     add(
                         JsonObject().apply {
                             addProperty("name", k.trim())
@@ -667,6 +893,9 @@ class Merchant247Repository(
                     )
                 }
             }
+        }
+        if (paramsArr.size() == 0) {
+            return Merchant247Result.Error("Enter the required customer parameter before fetching the bill.")
         }
         val payload = JsonObject().apply {
             addProperty("provider_id", providerId)
@@ -679,10 +908,14 @@ class Merchant247Repository(
                 Merchant247Result.Success(
                     OfflineBbpsBillFetchResult(
                         providerId = providerId,
-                        customerName = obj.stringOrEmpty("customer_name").ifBlank { obj.stringOrEmpty("customerName") },
+                        customerName = obj.stringOrEmpty("customer_name")
+                            .ifBlank { obj.stringOrEmpty("customerName") }
+                            .ifBlank { obj.stringOrEmpty("name") },
                         billAmount = obj.doubleOrNull("bill_amount") ?: obj.doubleOrNull("amount"),
                         dueDate = obj.stringOrEmpty("due_date").ifBlank { obj.stringOrEmpty("dueDate") },
-                        billNumber = obj.stringOrEmpty("bill_number").ifBlank { obj.stringOrEmpty("billNumber") },
+                        billNumber = obj.stringOrEmpty("bill_number")
+                            .ifBlank { obj.stringOrEmpty("billNumber") }
+                            .ifBlank { obj.stringOrEmpty("number") },
                         referenceId = obj.stringOrEmpty("reference_id").takeIf { it.isNotBlank() }
                     ),
                     message = res.data.message,
@@ -893,7 +1126,8 @@ class Merchant247Repository(
         val httpCode: Int,
         val status: Boolean,
         val message: String,
-        val dataElement: JsonElement?
+        val dataElement: JsonElement?,
+        val rootObject: JsonObject? = null
     ) {
         fun dataAsObject(): JsonObject? {
             val el = dataElement ?: return null
@@ -920,6 +1154,19 @@ class Merchant247Repository(
         }
     }
 
+    private fun parseJsonElementResilient(raw: String): JsonElement? {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return null
+        val first = runCatching { JsonParser.parseString(trimmed) }.getOrNull() ?: return null
+        if (first.isJsonPrimitive && first.asJsonPrimitive.isString) {
+            val inner = first.asString.trim()
+            if (inner.startsWith("{") || inner.startsWith("[")) {
+                return runCatching { JsonParser.parseString(inner) }.getOrNull() ?: first
+            }
+        }
+        return first
+    }
+
     private fun parseEnvelope(response: Response<ResponseBody>): Merchant247Result<ParsedEnvelope> {
         val httpCode = response.code()
         val rawBody = if (response.isSuccessful) {
@@ -928,16 +1175,25 @@ class Merchant247Repository(
             response.errorBody()?.string().orEmpty()
         }
 
-        val root = runCatching {
-            if (rawBody.isNotBlank()) JsonParser.parseString(rawBody).asJsonObject else null
-        }.getOrNull()
-
+        val parsedEl = parseJsonElementResilient(rawBody)
+        val root = parsedEl?.asJsonObjectOrNull()
         val serverMessage = root?.stringOrEmpty("message").orEmpty()
+            .ifBlank { root?.stringOrEmpty("error").orEmpty() }
+            .ifBlank {
+                if (!response.isSuccessful && rawBody.isNotBlank() && !rawBody.trimStart().startsWith("<")) {
+                    rawBody.trim().take(220)
+                } else ""
+            }
         val fieldErrors = extractValidationErrors(root)
 
         if (!response.isSuccessful) {
             val friendly = when (httpCode) {
-                401 -> serverMessage.ifBlank { "Unauthorized (401). Check your Merchant247 credentials or backend proxy authentication." }
+                401 -> when {
+                    config.isBackendProxyMode && serverMessage.contains("unauthorized proxy", ignoreCase = true) ->
+                        "Unauthorized proxy request (401). Sign in with Google, or verify MERCHANT247_PROXY_TOKEN matches your proxy server and redeploy the proxy."
+                    serverMessage.isNotBlank() -> serverMessage
+                    else -> "Unauthorized (401). Check your Merchant247 credentials or backend proxy authentication."
+                }
                 403 -> {
                     val gatewayHost = runCatching { java.net.URI(config.normalizedBaseUrl).host.orEmpty() }.getOrDefault("")
                     val viaLabel = if (gatewayHost.isNotBlank()) " via $gatewayHost" else ""
@@ -973,12 +1229,21 @@ class Merchant247Repository(
             )
         }
 
+        // Some NPCI endpoints return raw JSON object/array directly without a nested "data" envelope.
+        val dataNode = when {
+            root != null && root.has("data") -> root.get("data")
+            root != null -> root
+            parsedEl != null && parsedEl.isJsonArray -> parsedEl
+            else -> null
+        }
+
         return Merchant247Result.Success(
             data = ParsedEnvelope(
                 httpCode = httpCode,
                 status = outerStatus,
                 message = serverMessage,
-                dataElement = root?.get("data")
+                dataElement = dataNode,
+                rootObject = root
             ),
             message = serverMessage,
             httpCode = httpCode
@@ -1061,32 +1326,335 @@ class Merchant247Repository(
         return result.distinctBy { "${it.amount}_${it.validity}_${it.description.take(24)}" }
     }
 
-    private fun extractBbpsInputParams(billerObj: JsonObject): List<BbpsInputParamSpec> {
-        val raw = billerObj.get("billerInputParams")
-            ?: billerObj.get("biller_input_params")
-            ?: billerObj.get("inputParams")
-            ?: return emptyList()
-
-        val arr = when {
-            raw.isJsonArray -> raw.asJsonArray
-            raw.isJsonObject -> raw.asJsonObject.get("paramInfo")?.let {
-                if (it.isJsonArray) it.asJsonArray else JsonArray().apply { add(it) }
-            } ?: JsonArray()
-            else -> JsonArray()
+    private fun extractNextCursor(envelope: ParsedEnvelope): String? {
+        fun cursorFromUrl(url: String): String? {
+            if (url.isBlank()) return null
+            val match = Regex("[?&]cursor=([^&]+)").find(url) ?: return null
+            return runCatching {
+                java.net.URLDecoder.decode(match.groupValues[1], "UTF-8")
+            }.getOrDefault(match.groupValues[1]).trim().takeIf { it.isNotBlank() }
         }
 
-        return arr.mapNotNull { el ->
-            val obj = el.asJsonObjectOrNull() ?: return@mapNotNull null
-            val name = obj.stringOrEmpty("paramName").ifBlank { obj.stringOrEmpty("name") }
-            if (name.isBlank()) null else BbpsInputParamSpec(
-                paramName = name,
-                dataType = obj.stringOrEmpty("dataType").ifBlank { "ALPHANUMERIC" },
-                isOptional = obj.booleanOrDefault("isOptional", false),
-                minLength = obj.intOrNull("minLength"),
-                maxLength = obj.intOrNull("maxLength"),
-                regex = obj.stringOrEmpty("regEx").takeIf { it.isNotBlank() }
-            )
+        fun extractFromObject(obj: JsonObject?): String? {
+            if (obj == null) return null
+            val direct = obj.stringOrEmpty("next_cursor")
+                .ifBlank { obj.stringOrEmpty("nextCursor") }
+                .trim()
+            if (direct.isNotBlank()) return direct
+
+            for (nestedKey in listOf("meta", "pagination", "links")) {
+                val nested = obj.get(nestedKey)?.asJsonObjectOrNull() ?: continue
+                val nestedCursor = nested.stringOrEmpty("next_cursor")
+                    .ifBlank { nested.stringOrEmpty("nextCursor") }
+                    .trim()
+                if (nestedCursor.isNotBlank()) return nestedCursor
+                val nestedUrl = nested.stringOrEmpty("next_page_url")
+                    .ifBlank { nested.stringOrEmpty("next") }
+                cursorFromUrl(nestedUrl)?.let { return it }
+            }
+
+            val nextUrl = obj.stringOrEmpty("next_page_url")
+                .ifBlank { obj.stringOrEmpty("nextPageUrl") }
+            return cursorFromUrl(nextUrl)
         }
+
+        return extractFromObject(envelope.dataAsObject())
+            ?: extractFromObject(envelope.rootObject)
+    }
+
+    private fun extractJsonObjectChild(source: JsonObject, vararg keys: String): JsonObject? {
+        for (key in keys) {
+            val child = source.get(key) ?: continue
+            if (child.isJsonNull) continue
+            when {
+                child.isJsonObject -> return child.asJsonObject
+                child.isJsonPrimitive && child.asJsonPrimitive.isString -> {
+                    parseJsonElementResilient(child.asString)?.asJsonObjectOrNull()?.let { return it }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun unwrapBillFetchContainer(rootObj: JsonObject): JsonObject {
+        val candidates = listOf(
+            "billFetchResponse",
+            "bill_fetch_response",
+            "fetch_response",
+            "fetchResponse",
+            "response",
+            "bill",
+            "data"
+        )
+        var current = rootObj
+        repeat(3) {
+            val childObj = extractJsonObjectChild(current, *candidates.toTypedArray()) ?: return current
+            current = childObj
+        }
+        return current
+    }
+
+    private fun extractNpciErrorMessage(fetchContainer: JsonObject, rootObj: JsonObject): String? {
+        fun findErrorIn(obj: JsonObject): String? {
+            val responseCode = obj.stringOrEmpty("responseCode")
+                .ifBlank { obj.stringOrEmpty("response_code") }
+                .trim()
+            val responseReason = obj.stringOrEmpty("responseReason")
+                .ifBlank { obj.stringOrEmpty("response_reason") }
+                .trim()
+            val errorInfoEl = obj.get("errorInfo") ?: obj.get("error_info")
+            val extractedErrorMsg = extractErrorInfoMessage(errorInfoEl)
+                ?: obj.stringOrEmpty("errorMessage")
+                    .ifBlank { obj.stringOrEmpty("error_message") }
+                    .trim()
+                    .takeIf { it.isNotBlank() }
+
+            val isFailureCode = responseCode.isNotBlank() &&
+                responseCode !in setOf("000", "0", "00", "200")
+            val isFailureReason = responseReason.equals("FAILURE", ignoreCase = true) ||
+                responseReason.equals("FAILED", ignoreCase = true) ||
+                responseReason.equals("ERROR", ignoreCase = true)
+
+            if (isFailureCode || isFailureReason || extractedErrorMsg != null) {
+                return extractedErrorMsg
+                    ?: responseReason.takeIf { it.isNotBlank() && !it.equals("FAILURE", true) && !it.equals("FAILED", true) }
+                    ?: if (responseCode.isNotBlank()) {
+                        "Bill fetch failed (code $responseCode). Please verify your consumer details."
+                    } else {
+                        "Unable to fetch bill from biller. Please check your consumer details."
+                    }
+            }
+            return null
+        }
+
+        return findErrorIn(fetchContainer) ?: if (fetchContainer !== rootObj) findErrorIn(rootObj) else null
+    }
+
+    private fun extractErrorInfoMessage(el: JsonElement?): String? {
+        if (el == null || el.isJsonNull) return null
+        val resolved = if (el.isJsonPrimitive && el.asJsonPrimitive.isString) {
+            parseJsonElementResilient(el.asString) ?: el
+        } else {
+            el
+        }
+        return when {
+            resolved.isJsonPrimitive -> resolved.asStringOrNull()?.trim()?.takeIf { it.isNotBlank() }
+            resolved.isJsonArray -> resolved.asJsonArray.firstNotNullOfOrNull { extractErrorInfoMessage(it) }
+            resolved.isJsonObject -> {
+                val obj = resolved.asJsonObject
+                val direct = obj.stringOrEmpty("errorMessage")
+                    .ifBlank { obj.stringOrEmpty("error_message") }
+                    .ifBlank { obj.stringOrEmpty("message") }
+                    .ifBlank { obj.stringOrEmpty("description") }
+                    .trim()
+                if (direct.isNotBlank()) {
+                    direct
+                } else {
+                    extractErrorInfoMessage(obj.get("error") ?: obj.get("errors"))
+                }
+            }
+            else -> null
+        }
+    }
+
+    private fun normalizeAdditionalInfoElement(raw: JsonElement?): JsonObject? {
+        if (raw == null || raw.isJsonNull) return null
+        val resolved = if (raw.isJsonPrimitive && raw.asJsonPrimitive.isString) {
+            parseJsonElementResilient(raw.asString) ?: return null
+        } else {
+            raw
+        }
+        return when {
+            resolved.isJsonArray -> JsonObject().apply { add("info", resolved.asJsonArray) }
+            resolved.isJsonObject -> {
+                val obj = resolved.asJsonObject
+                if (obj.has("info")) {
+                    val infoEl = obj.get("info")
+                    val normalizedArr = when {
+                        infoEl == null || infoEl.isJsonNull -> JsonArray()
+                        infoEl.isJsonArray -> infoEl.asJsonArray
+                        infoEl.isJsonObject -> JsonArray().apply { add(infoEl.asJsonObject) }
+                        else -> JsonArray()
+                    }
+                    JsonObject().apply { add("info", normalizedArr) }
+                } else if (obj.size() == 0) {
+                    JsonObject().apply { add("info", JsonArray()) }
+                } else if (obj.has("infoName") || obj.has("name")) {
+                    JsonObject().apply {
+                        add("info", JsonArray().apply { add(obj) })
+                    }
+                } else {
+                    obj
+                }
+            }
+            else -> null
+        }
+    }
+
+    private fun parseAdditionalInfoItems(normalized: JsonObject?): List<BbpsAdditionalInfoItem> {
+        if (normalized == null) return emptyList()
+        val infoEl = normalized.get("info") ?: return emptyList()
+        val list = mutableListOf<BbpsAdditionalInfoItem>()
+        fun collect(el: JsonElement?) {
+            if (el == null || el.isJsonNull) return
+            when {
+                el.isJsonArray -> el.asJsonArray.forEach { collect(it) }
+                el.isJsonObject -> {
+                    val obj = el.asJsonObject
+                    val name = obj.stringOrEmpty("infoName")
+                        .ifBlank { obj.stringOrEmpty("name") }
+                        .ifBlank { obj.stringOrEmpty("key") }
+                        .trim()
+                    val value = obj.stringOrEmpty("infoValue")
+                        .ifBlank { obj.stringOrEmpty("value") }
+                        .trim()
+                    if (name.isNotBlank() && value.isNotBlank()) {
+                        list.add(BbpsAdditionalInfoItem(name = name, value = value))
+                    }
+                }
+            }
+        }
+        collect(infoEl)
+        return list
+    }
+
+    private fun unwrapBillerInfoObject(rootObj: JsonObject): JsonObject {
+        val candidates = listOf(
+            "biller",
+            "billerInfo",
+            "biller_info",
+            "billerInfoResponse",
+            "biller_details",
+            "mdm",
+            "mdm_data",
+            "response",
+            "info",
+            "raw",
+            "data"
+        )
+        var current = rootObj
+        repeat(4) {
+            var moved = false
+            for (key in candidates) {
+                val child = current.get(key)
+                val childObj = when {
+                    child == null || child.isJsonNull -> null
+                    child.isJsonObject -> child.asJsonObject
+                    child.isJsonArray && child.asJsonArray.size() > 0 -> child.asJsonArray[0].asJsonObjectOrNull()
+                    child.isJsonPrimitive && child.asJsonPrimitive.isString ->
+                        parseJsonElementResilient(child.asString)?.asJsonObjectOrNull()
+                    else -> null
+                }
+                if (childObj != null) {
+                    current = childObj
+                    moved = true
+                    break
+                }
+            }
+            if (!moved) return current
+        }
+        return current
+    }
+
+    private fun parseNpciBillAmountRupees(
+        billerResp: JsonObject?,
+        fetchContainer: JsonObject,
+        rootObj: JsonObject
+    ): Double? {
+        val npciRaw = billerResp?.stringOrEmpty("billAmount")?.trim()?.replace(",", "").orEmpty()
+        if (npciRaw.isNotBlank()) {
+            val numeric = npciRaw.toDoubleOrNull() ?: return null
+            // NPCI BBPS `billerResponse.billAmount` is an integer string in paise (e.g. "10000" -> ₹100.00, "50" -> ₹0.50).
+            return if (npciRaw.contains(".")) numeric else numeric / 100.0
+        }
+
+        val fallbackRaw = billerResp?.stringOrEmpty("amount")
+            ?.ifBlank { fetchContainer.stringOrEmpty("bill_amount") }
+            ?.ifBlank { fetchContainer.stringOrEmpty("amount") }
+            ?.ifBlank { rootObj.stringOrEmpty("bill_amount") }
+            ?.ifBlank { rootObj.stringOrEmpty("amount") }
+            .orEmpty()
+            .trim()
+            .replace(",", "")
+        if (fallbackRaw.isBlank()) return null
+        return fallbackRaw.toDoubleOrNull()
+    }
+
+    private fun extractBbpsInputParams(source: JsonObject): List<BbpsInputParamSpec> {
+        val collected = linkedMapOf<String, BbpsInputParamSpec>()
+
+        fun parseSpecObject(obj: JsonObject) {
+            val name = obj.stringOrEmpty("paramName")
+                .ifBlank { obj.stringOrEmpty("param_name") }
+                .ifBlank { obj.stringOrEmpty("name") }
+                .ifBlank { obj.stringOrEmpty("displayName") }
+                .ifBlank { obj.stringOrEmpty("display_name") }
+                .trim()
+            if (name.isNotBlank() && !collected.containsKey(name)) {
+                collected[name] = BbpsInputParamSpec(
+                    paramName = name,
+                    dataType = obj.stringOrEmpty("dataType")
+                        .ifBlank { obj.stringOrEmpty("data_type") }
+                        .ifBlank { "ALPHANUMERIC" }
+                        .uppercase(),
+                    isOptional = obj.booleanOrDefault(
+                        "isOptional",
+                        obj.booleanOrDefault("is_optional", !obj.booleanOrDefault("required", true))
+                    ),
+                    minLength = obj.intOrNull("minLength") ?: obj.intOrNull("min_length"),
+                    maxLength = obj.intOrNull("maxLength") ?: obj.intOrNull("max_length"),
+                    regex = obj.stringOrEmpty("regEx")
+                        .ifBlank { obj.stringOrEmpty("regex") }
+                        .takeIf { it.isNotBlank() }
+                )
+            }
+        }
+
+        val paramContainerKeys = listOf(
+            "billerInputParams",
+            "biller_input_params",
+            "inputParams",
+            "input_params",
+            "input_parameters",
+            "billerCustomerParams",
+            "biller_customer_params",
+            "customer_params",
+            "customParams",
+            "custom_params",
+            "paramInfo",
+            "param_info",
+            "params",
+            "fields"
+        )
+
+        fun visitParamNode(el: JsonElement?, depth: Int = 0) {
+            if (el == null || el.isJsonNull || depth > 5) return
+            when {
+                el.isJsonPrimitive && el.asJsonPrimitive.isString -> {
+                    parseJsonElementResilient(el.asString)?.let { if (it !== el) visitParamNode(it, depth + 1) }
+                }
+                el.isJsonArray -> {
+                    el.asJsonArray.forEach { visitParamNode(it, depth + 1) }
+                }
+                el.isJsonObject -> {
+                    val obj = el.asJsonObject
+                    if (obj.has("paramName") || obj.has("param_name")) {
+                        parseSpecObject(obj)
+                    } else if (obj.has("name") && (obj.has("dataType") || obj.has("data_type") || obj.has("required") || obj.has("isOptional") || obj.has("minLength") || obj.has("maxLength") || obj.has("regex") || obj.has("regEx"))) {
+                        parseSpecObject(obj)
+                    } else {
+                        for (k in paramContainerKeys) {
+                            if (obj.has(k)) visitParamNode(obj.get(k), depth + 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        for (key in paramContainerKeys) {
+            if (source.has(key)) visitParamNode(source.get(key), 0)
+        }
+        return collected.values.toList()
     }
 
     private fun parseCibilResult(envelope: ParsedEnvelope, fallbackTxId: String = ""): CibilReportResult {

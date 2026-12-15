@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
@@ -498,16 +499,14 @@ private fun SampleChip(label: String, onClick: () -> Unit) {
 private fun StatementTransactionPreviewItem(tx: ImportedStatementTransaction) {
     val isDebit = tx.type == BankTxType.DEBIT
 
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (tx.isSuccess) IndSurface else Color(0xFFFFE4E6).copy(alpha = 0.4f),
-        border = BorderStroke(0.8.dp, if (tx.isSuccess) IndBorder else Color(0xFFDC2626).copy(alpha = 0.4f)),
-        modifier = Modifier.fillMaxWidth()
+    SleekTransactionCardShell(
+        backgroundColor = if (tx.isSuccess) SleekTxTokens.CardBackground else Color(0xFFFFF1F2),
+        borderColor = if (tx.isSuccess) SleekTxTokens.CardBorder else SleekTxTokens.FailedDot.copy(alpha = 0.4f),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+        elevation = 1.dp
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -518,50 +517,56 @@ private fun StatementTransactionPreviewItem(tx: ImportedStatementTransaction) {
             ) {
                 BrandLogoView(
                     name = tx.merchantOrName,
-                    badgeSize = 36.dp,
-                    shape = RoundedCornerShape(8.dp),
+                    badgeSize = 40.dp,
+                    shape = CircleShape,
                     fallbackCategory = tx.category
                 )
 
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
                         text = tx.merchantOrName,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        color = IndNavyHeader,
+                        fontSize = 14.sp,
+                        color = SleekTxTokens.TitleInk,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "${tx.bankName}${if (tx.accountLast4.isNotBlank()) " (••${tx.accountLast4})" else ""} • ${tx.dateText}",
-                        fontSize = 10.sp,
-                        color = IndTextSecondary,
+                        fontSize = 11.sp,
+                        color = SleekTxTokens.SubtitleSlate,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            Column(horizontalAlignment = Alignment.End) {
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Text(
                     text = "${if (isDebit) "-" else "+"}₹${"%,.2f".format(tx.amount)}",
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = 13.sp,
-                    color = if (!tx.isSuccess) Color(0xFFDC2626) else if (isDebit) IndRed else IndGreenDark
+                    fontSize = 14.sp,
+                    color = when {
+                        !tx.isSuccess -> SleekTxTokens.FailedAmountRose
+                        isDebit -> SleekTxTokens.ExpenseAmountInk
+                        else -> SleekTxTokens.IncomeAmountEmerald
+                    },
+                    maxLines = 1,
+                    softWrap = false
                 )
 
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = if (tx.isSuccess) IndGreenLight else Color(0xFFFFE4E6)
-                ) {
-                    Text(
-                        text = tx.status,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (tx.isSuccess) IndGreenDark else Color(0xFFDC2626),
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                    )
-                }
+                SleekTransactionStatusPill(
+                    label = tx.status,
+                    tone = if (tx.isSuccess) SleekTxStatusTone.SUCCESS else SleekTxStatusTone.FAILED
+                )
             }
         }
     }

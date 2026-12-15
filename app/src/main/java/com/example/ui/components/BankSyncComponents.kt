@@ -706,38 +706,46 @@ fun BankTransactionCard(
         sdf.format(Date(tx.timestamp))
     }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = IndBackground,
-        border = androidx.compose.foundation.BorderStroke(1.dp, IndBorder)
+    val classLabel = if (tx.isCreditCardRecord()) {
+        "Credit Card"
+    } else if (tx.classification.equals("Credit Card", true)) {
+        "Bank"
+    } else {
+        tx.classification.ifBlank { "Bank" }
+    }
+    val (classBg, classFg) = when (classLabel) {
+        "Credit Card" -> Color(0xFFF3E8FF) to Color(0xFF7E22CE)
+        "Merchant" -> Color(0xFFFFEDD5) to Color(0xFFC2410C)
+        else -> Color(0xFFE0E7FF) to Color(0xFF3730A3)
+    }
+
+    SleekTransactionCardShell(
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp)
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                // Official Brand Logo (Swiggy, Zomato, Uber, HDFC, ICICI, etc.) with credit/debit badge
                 Box(
-                    modifier = Modifier.size(42.dp),
+                    modifier = Modifier.size(44.dp),
                     contentAlignment = Alignment.BottomEnd
                 ) {
                     BrandLogo(
                         name = tx.merchant.ifBlank { tx.bankName },
-                        badgeSize = 40.dp,
+                        badgeSize = 44.dp,
                         fallbackCategory = tx.category,
-                        shape = RoundedCornerShape(10.dp)
+                        shape = CircleShape
                     )
 
-                    // Tiny indicator on corner showing Credit (+) vs Debit (-)
                     Surface(
                         shape = CircleShape,
-                        color = if (isCredit) Color(0xFF15803D) else Color(0xFFDC2626),
+                        color = if (isCredit) SleekTxTokens.SuccessDot else SleekTxTokens.FailedDot,
                         border = androidx.compose.foundation.BorderStroke(1.5.dp, Color.White),
                         modifier = Modifier.size(16.dp)
                     ) {
@@ -752,49 +760,46 @@ fun BankTransactionCard(
                     }
                 }
 
-                Column {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = tx.merchant.ifBlank { tx.bankName },
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = SleekTxTokens.TitleInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Text(
-                            text = tx.merchant.ifBlank { tx.bankName },
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
-                            color = IndNavyHeader,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        // Auto-classified label ('Bank', 'Credit Card', 'Merchant')
-                        val classLabel = if (tx.isCreditCardRecord()) "Credit Card" else if (tx.classification.equals("Credit Card", true)) "Bank" else tx.classification.ifBlank { "Bank" }
-                        val (classBg, classFg) = when (classLabel) {
-                            "Credit Card" -> Color(0xFFF3E8FF) to Color(0xFF7E22CE)
-                            "Merchant" -> Color(0xFFFFEDD5) to Color(0xFFC2410C)
-                            else -> Color(0xFFDBEAFE) to Color(0xFF1D4ED8)
-                        }
                         Surface(
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(999.dp),
                             color = classBg
                         ) {
                             Text(
                                 text = classLabel,
-                                fontSize = 9.sp,
+                                fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = classFg,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
                             )
                         }
                         if (tx.accountNumberLast4.isNotBlank()) {
                             Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = Color(0xFFE2E8F0)
+                                shape = RoundedCornerShape(999.dp),
+                                color = SleekTxTokens.IconDiscBg
                             ) {
                                 Text(
                                     text = "••${tx.accountNumberLast4}",
-                                    fontSize = 9.sp,
+                                    fontSize = 9.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF475569),
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    color = SleekTxTokens.SubtitleSlate,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
                                 )
                             }
                         }
@@ -802,8 +807,10 @@ fun BankTransactionCard(
 
                     Text(
                         text = "${tx.bankName} • $dateStr",
-                        fontSize = 11.sp,
-                        color = IndTextSecondary
+                        fontSize = 11.5.sp,
+                        color = SleekTxTokens.SubtitleSlate,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
 
                     if (tx.availableBalance > 0.0) {
@@ -811,21 +818,32 @@ fun BankTransactionCard(
                             text = "Updated Balance: ₹${"%,.2f".format(tx.availableBalance)}",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF0369A1)
+                            color = SleekTxTokens.InfoText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
 
+            Spacer(modifier = Modifier.width(8.dp))
+
             Column(
                 horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
                     text = "${if (isCredit) "+" else "-"} ₹${"%,.2f".format(tx.amount)}",
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = 14.sp,
-                    color = if (isCredit) Color(0xFF15803D) else Color(0xFFDC2626)
+                    fontSize = 15.sp,
+                    color = if (isCredit) SleekTxTokens.IncomeAmountEmerald else SleekTxTokens.ExpenseAmountInk,
+                    maxLines = 1,
+                    softWrap = false
+                )
+
+                SleekTransactionStatusPill(
+                    label = if (isCredit) "CREDITED" else "DEBITED",
+                    tone = if (isCredit) SleekTxStatusTone.SUCCESS else SleekTxStatusTone.FAILED
                 )
 
                 Row(
@@ -844,7 +862,7 @@ fun BankTransactionCard(
                         onClick = onDelete,
                         modifier = Modifier.size(28.dp).testTag("delete_bank_tx_${tx.id}")
                     ) {
-                        Icon(Icons.Filled.Close, contentDescription = "Delete Transaction", tint = Color(0xFF94A3B8), modifier = Modifier.size(14.dp))
+                        Icon(Icons.Filled.Close, contentDescription = "Delete Transaction", tint = SleekTxTokens.MutedSlate, modifier = Modifier.size(14.dp))
                     }
                 }
             }

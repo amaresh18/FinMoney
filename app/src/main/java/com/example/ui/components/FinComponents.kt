@@ -157,16 +157,22 @@ fun CategoryIconBadge(
     badgeSize: androidx.compose.ui.unit.Dp = 40.dp,
     iconSize: androidx.compose.ui.unit.Dp = 22.dp,
     customColor: Color? = null,
-    storedIconName: String? = null
+    storedIconName: String? = null,
+    circular: Boolean = false
 ) {
     val (icon, bgColor, tintColor) = getCategoryStyling(categoryKey, customColor, storedIconName)
+    val badgeShape = if (circular) CircleShape else RoundedCornerShape(14.dp)
+    val resolvedBg = if (circular) SleekTxTokens.IconDiscBg else bgColor
 
     Box(
         modifier = modifier
             .size(badgeSize)
-            .clip(RoundedCornerShape(14.dp))
-            .background(bgColor)
-            .border(1.dp, tintColor.copy(alpha = 0.16f), RoundedCornerShape(14.dp)),
+            .clip(badgeShape)
+            .background(resolvedBg)
+            .then(
+                if (circular) Modifier
+                else Modifier.border(1.dp, tintColor.copy(alpha = 0.16f), badgeShape)
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(

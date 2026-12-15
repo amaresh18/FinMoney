@@ -44,6 +44,9 @@ data class Merchant247Config(
     val normalizedBaseUrl: String
         get() = baseUrl.trim().let { if (it.endsWith("/")) it else "$it/" }
 
+    val normalizedProxyToken: String
+        get() = sanitizeBearerToken(proxyToken)
+
     val missingConfigHints: List<String>
         get() = buildList {
             if (!isSafeHttpsBaseUrl(baseUrl) || isPlaceholderHost(baseUrl)) {
@@ -67,11 +70,32 @@ data class Merchant247Config(
             clientSecret = BuildConfig.MERCHANT247_CLIENT_SECRET
         )
 
+        fun sanitizeSecret(value: String?): String {
+            var trimmed = value?.trim().orEmpty()
+            if (trimmed.length >= 2 &&
+                ((trimmed.startsWith("\"") && trimmed.endsWith("\"")) ||
+                    (trimmed.startsWith("'") && trimmed.endsWith("'")))
+            ) {
+                trimmed = trimmed.substring(1, trimmed.length - 1).trim()
+            }
+            return trimmed
+        }
+
+        fun sanitizeBearerToken(value: String?): String {
+            val cleaned = sanitizeSecret(value)
+            return if (cleaned.startsWith("bearer ", ignoreCase = true)) {
+                cleaned.substring(7).trim()
+            } else {
+                cleaned
+            }
+        }
+
         fun isRealSecret(value: String?): Boolean {
-            val trimmed = value?.trim().orEmpty()
+            val trimmed = sanitizeSecret(value)
             if (trimmed.isBlank()) return false
             val lower = trimmed.lowercase()
             return !lower.startsWith("your_") &&
+                !lower.startsWith("replace_") &&
                 !lower.startsWith("default_") &&
                 !lower.startsWith("placeholder") &&
                 lower != "null" &&

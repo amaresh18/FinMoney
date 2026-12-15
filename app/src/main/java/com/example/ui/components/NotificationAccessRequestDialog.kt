@@ -233,16 +233,42 @@ fun NotificationAccessRequestDialog(
                             )
                         }
 
-                        SettingsGuideStep(step = "1", text = "Tap 'Open Android Settings' below.")
-                        SettingsGuideStep(step = "2", text = "Locate and tap 'FinMoney' in the Device & App Notifications list.")
-                        SettingsGuideStep(step = "3", text = "Toggle 'Allow notification access' ON.")
-                        SettingsGuideStep(step = "4", text = "Return to FinMoney — live transaction auto-detection will be instantly active!")
+                        SettingsGuideStep(step = "1", text = "Tap 'Allow in 1 Tap' below — we open FinMoney's toggle directly (no searching!).")
+                        SettingsGuideStep(step = "2", text = "Flip 'Allow notification access' ON and tap Allow.")
+                        SettingsGuideStep(step = "3", text = "If the toggle is greyed out ('Restricted setting' on Android 13+), tap 'Unlock Restricted Setting' below -> tap ⋮ (top-right) -> Allow restricted settings.")
+                        SettingsGuideStep(step = "4", text = "Return to FinMoney — live bank & UPI sync activates immediately!")
+
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                            OutlinedButton(
+                                onClick = { openSystemAppSettings(context) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp)
+                                    .testTag("unlock_restricted_settings_btn"),
+                                shape = RoundedCornerShape(10.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFD97706))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.LockOpen,
+                                    contentDescription = null,
+                                    tint = Color(0xFFB45309),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Unlock Restricted Setting (App Info)",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF92400E)
+                                )
+                            }
+                        }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(18.dp))
 
-                // Primary Action Button: Open Notification Access Settings
+                // Primary Action Button: Direct 1-Tap Deep-Link to FinMoney's Notification Toggle
                 Button(
                     onClick = {
                         onGrantClicked()
@@ -259,17 +285,25 @@ fun NotificationAccessRequestDialog(
                     colors = ButtonDefaults.buttonColors(containerColor = IndBlue)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.SettingsSuggest,
+                        imageVector = Icons.Filled.NotificationsActive,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Allow Notification Access",
+                        text = "Allow in 1 Tap",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
+
+                Text(
+                    text = "Opens FinMoney's toggle directly — just tap Allow & return",
+                    fontSize = 11.sp,
+                    color = IndTextSecondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
 
                 Spacer(modifier = Modifier.height(8.dp))
 
@@ -618,25 +652,11 @@ private fun SettingsGuideStep(
 }
 
 /**
- * Safely opens Android Notification Listener settings screen.
- * Falls back to general app settings if direct action fails.
+ * Directly opens FinMoney's Notification Listener toggle screen (Android 11+ API 30+)
+ * with automatic fallback to the highlighted settings list or App Info on older/OEM devices.
  */
-fun openNotificationAccessSettings(context: Context): Boolean {
-    return try {
-        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-        }
-        context.startActivity(intent)
-        true
-    } catch (e: Exception) {
-        try {
-            openSystemAppSettings(context)
-            false
-        } catch (e2: Exception) {
-            false
-        }
-    }
-}
+fun openNotificationAccessSettings(context: Context): Boolean =
+    com.example.util.NotificationAccessIntentBuilder.launchDirectNotificationAccess(context)
 
 /**
  * Opens this application's Android system settings screen (e.g. if permissions were permanently denied).

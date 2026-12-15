@@ -107,19 +107,23 @@ fun MainScreen(
         viewModel.checkNotificationAccess(context)
     }
 
+    val isAutoExpenseTrackingReady by viewModel.isAutoExpenseTrackingReady.collectAsStateWithLifecycle()
+    var showAutoTrackPermissionDialog by remember { mutableStateOf(false) }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.checkNotificationAccess(context)
+                if (NotificationPermissionsHelper.hasNotificationListenerAccess(context)) {
+                    showAutoTrackPermissionDialog = false
+                    com.example.service.BankSyncManager.ensureServiceBound(context)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-
-    val isAutoExpenseTrackingReady by viewModel.isAutoExpenseTrackingReady.collectAsStateWithLifecycle()
-    var showAutoTrackPermissionDialog by remember { mutableStateOf(false) }
 
     val postNotificationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -205,7 +209,8 @@ fun MainScreen(
     val pendingAlertsCount = pendingTransactions.size
     val isDashboardHeroVisible = selectedTab == 0 && !overlayObscuresMainContent && !showAnalytics
     val isAnalyticsHeroVisible = !overlayObscuresMainContent && (selectedTab == 2 || (selectedTab == 0 && showAnalytics))
-    val isFullBleedHeroVisible = isDashboardHeroVisible || isAnalyticsHeroVisible
+    val isBillsHeroVisible = selectedTab == 3 && !overlayObscuresMainContent
+    val isFullBleedHeroVisible = isDashboardHeroVisible || isAnalyticsHeroVisible || isBillsHeroVisible
 
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
@@ -476,9 +481,9 @@ fun MainScreen(
                         )
 
                         BottomNavTabSlot(
-                            label = "Services",
-                            icon = if (selectedTab == 3 && !showProfileScreen) Icons.Filled.AccountBalance else Icons.Outlined.AccountBalance,
-                            contentDescription = "Services",
+                            label = "Bills",
+                            icon = if (selectedTab == 3 && !showProfileScreen) Icons.Filled.ReceiptLong else Icons.Outlined.ReceiptLong,
+                            contentDescription = "Bills & Recharges",
                             selected = selectedTab == 3 && !overlayObscuresMainContent && !showProfileScreen,
                             modifier = Modifier
                                 .weight(1f)

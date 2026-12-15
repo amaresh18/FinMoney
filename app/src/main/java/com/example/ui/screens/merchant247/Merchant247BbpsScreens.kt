@@ -3,6 +3,7 @@ package com.example.ui.screens.merchant247
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -27,6 +29,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +37,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,25 +48,37 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.merchant247.BbpsBiller
+import com.example.merchant247.BbpsBillerTier
+import com.example.merchant247.BbpsCatalogOrganizer
 import com.example.merchant247.BbpsCategory
 import com.example.merchant247.Merchant247UiState
 import com.example.merchant247.Merchant247Validators
 import com.example.merchant247.OfflineBbpsCategory
 import com.example.merchant247.OfflineBbpsProvider
+import com.example.merchant247.RankedBbpsBiller
 import com.example.ui.theme.IndAmber
 import com.example.ui.theme.IndAmberLight
 import com.example.ui.theme.IndBlue
 import com.example.ui.theme.IndBlueLight
 import com.example.ui.theme.IndBorder
 import com.example.ui.theme.IndGreen
+import com.example.ui.theme.IndGreenDark
+import com.example.ui.theme.IndGreenLight
+import com.example.ui.theme.IndNavyHeader
+import com.example.ui.theme.IndRed
 import com.example.ui.theme.IndTextPrimary
 import com.example.ui.theme.IndTextSecondary
 import java.util.Locale
@@ -76,35 +92,124 @@ fun BbpsBillPayScreen(
     onSelectBiller: (BbpsBiller) -> Unit,
     onFetchBill: (String, Map<String, String>) -> Unit,
     onPayBill: (String, String, String?, Map<String, String>, String) -> Unit,
-    onDismissAlert: () -> Unit
+    onDismissAlert: () -> Unit,
+    onLoadMoreBillers: (String?) -> Unit = {},
+    onChangeBiller: () -> Unit = {},
+    savedBillerIds: Set<String> = emptySet()
 ) {
+    val defaultMobile = uiState.prefillMobileNumber.ifBlank { uiState.userDefaultMobile }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var mobileNumber by rememberSaveable { mutableStateOf("") }
-    var amountText by rememberSaveable { mutableStateOf("") }
+    var mobileNumber by rememberSaveable(defaultMobile) { mutableStateOf(defaultMobile) }
+    var amountText by rememberSaveable(uiState.prefillAmountText) { mutableStateOf(uiState.prefillAmountText) }
     var customerPan by rememberSaveable { mutableStateOf("") }
-    var manualRequestId by rememberSaveable { mutableStateOf("") }
     val paramValues = remember { mutableStateMapOf<String, String>() }
 
-    LaunchedEffect(uiState.bbpsFetchResult) {
-        uiState.bbpsFetchResult?.billAmount?.let { fetched ->
-            if (fetched > 0.0) amountText = String.format(Locale.US, "%.2f", fetched)
+    LaunchedEffect(defaultMobile) {
+        if (mobileNumber.isBlank() && defaultMobile.isNotBlank()) {
+            mobileNumber = defaultMobile
         }
     }
 
+    LaunchedEffect(uiState.selectedBbpsBiller?.billerId) {
+        paramValues.clear()
+        if (uiState.bbpsFetchResult == null) {
+            amountText = uiState.prefillAmountText
+        }
+    }
+
+    LaunchedEffect(uiState.bbpsBillerInfo?.billerId, uiState.prefillConsumerNumber, defaultMobile) {
+        val specs = uiState.bbpsBillerInfo?.inputParams.orEmpty()
+        val prefill = uiState.prefillConsumerNumber.trim()
+        if (prefill.isNotBlank()) {
+            val firstParam = specs.firstOrNull()?.paramName ?: "Consumer Number"
+            if (paramValues[firstParam].isNullOrBlank()) {
+                paramValues[firstParam] = prefill
+            }
+        }
+        if (defaultMobile.isNotBlank()) {
+            specs.forEach { spec ->
+                if (spec.paramName.contains("mobile", ignoreCase = true) && paramValues[spec.paramName].isNullOrBlank()) {
+                    paramValues[spec.paramName] = defaultMobile
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(uiState.bbpsFetchResult) {
+        uiState.bbpsFetchResult?.billAmount?.let { fetched ->
+            if (fetched > 0.0) {
+                amountText = String.format(Locale.US, "%.2f", fetched)
+            } else if (fetched == 0.0) {
+                amountText = "0.00"
+            }
+        }
+    }
+
+    fun collectActiveParams(): Map<String, String> {
+        val specs = uiState.bbpsBillerInfo?.inputParams.orEmpty()
+        return if (specs.isEmpty()) {
+            paramValues.filterValues { it.isNotBlank() }
+        } else {
+            specs.mapNotNull { spec ->
+                val v = paramValues[spec.paramName]?.trim().orEmpty()
+                if (v.isNotBlank()) spec.paramName to v else null
+            }.toMap()
+        }
+    }
+
+    val sortedCategories = remember(uiState.bbpsCategories) {
+        BbpsCatalogOrganizer.sortCategoriesByPopularity(uiState.bbpsCategories)
+    }
+    val selectedCategoryHint = uiState.selectedBbpsCategory?.name.orEmpty()
+
+    val filteredBillers = remember(uiState.bbpsBillers, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isBlank()) {
+            uiState.bbpsBillers
+        } else {
+            uiState.bbpsBillers.filter { biller ->
+                biller.billerName.contains(q, ignoreCase = true) ||
+                    biller.billerId.contains(q, ignoreCase = true) ||
+                    biller.coverage.contains(q, ignoreCase = true)
+            }
+        }
+    }
+
+    // Rank all billers: saved & popular first, standard regional middle, rare/specialized at bottom (100% preserved)
+    val rankedBillers = remember(filteredBillers, savedBillerIds) {
+        BbpsCatalogOrganizer.sortBillersByPopularity(filteredBillers, savedBillerIds)
+    }
+    val popularRanked = remember(rankedBillers) {
+        rankedBillers.filter { it.tier == BbpsBillerTier.SAVED || it.tier == BbpsBillerTier.POPULAR }
+    }
+    val standardRanked = remember(rankedBillers) {
+        rankedBillers.filter { it.tier == BbpsBillerTier.STANDARD }
+    }
+    val rareRanked = remember(rankedBillers) {
+        rankedBillers.filter { it.tier == BbpsBillerTier.RARE }
+    }
+
+    val billerInfo = uiState.bbpsBillerInfo
     val parsedAmount = amountText.trim().toDoubleOrNull() ?: 0.0
     val panMandatory = parsedAmount > Merchant247Validators.BBPS_PAN_THRESHOLD_AMOUNT
+    val isFetchSupported = billerInfo?.isFetchSupported != false
+    val isFetchMandatory = billerInfo?.isFetchMandatory == true
+    val isExactAmountLocked = billerInfo?.isExactAmountOnly == true &&
+        (uiState.bbpsFetchResult?.billAmount ?: 0.0) > 0.0
+    val showPaySection = uiState.bbpsFetchResult != null || !isFetchMandatory || parsedAmount > 0.0
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .statusBarsPadding()
             .testTag("m247_bbps_screen"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
             ServiceTopHeader(
-                title = "BBPS Bill Pay",
-                subtitle = "NPCI Online Bharat Bill Payment (Commission)",
+                title = "Pay Bills",
+                subtitle = "Bharat Connect • Zero convenience fee",
                 onBack = onBack
             )
         }
@@ -117,95 +222,270 @@ fun BbpsBillPayScreen(
             )
         }
 
-        if (uiState.bbpsCategories.isNotEmpty()) {
+        if (sortedCategories.isNotEmpty()) {
             item {
                 Text(
-                    text = "1. Select Category",
+                    text = "Select Category",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = IndTextPrimary
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(uiState.bbpsCategories, key = { it.id }) { cat ->
+                    items(sortedCategories, key = { it.id }) { cat ->
                         FilterChip(
                             selected = uiState.selectedBbpsCategory?.id == cat.id,
-                            onClick = { onSelectCategory(cat) },
-                            label = { Text(cat.name) }
+                            onClick = {
+                                searchQuery = ""
+                                onSelectCategory(cat)
+                            },
+                            leadingIcon = {
+                                BbpsCategoryMiniIcon(
+                                    categoryName = cat.name,
+                                    slug = cat.slug,
+                                    size = 18.dp
+                                )
+                            },
+                            label = { Text(cat.name) },
+                            modifier = Modifier.testTag("m247_bbps_category_${cat.id}")
                         )
                     }
                 }
             }
         }
 
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    label = { Text("Search biller") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("m247_bbps_search_input")
-                )
-                Button(
-                    onClick = { onSearchBillers(searchQuery) },
-                    enabled = !uiState.isLoading,
-                    colors = ButtonDefaults.buttonColors(containerColor = IndBlue),
-                    modifier = Modifier
-                        .height(54.dp)
-                        .testTag("m247_bbps_search_btn")
+        if (uiState.selectedBbpsBiller == null) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Search, contentDescription = "Search billers")
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = { Text("Search your provider") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("m247_bbps_search_input")
+                    )
+                    Button(
+                        onClick = { onSearchBillers(searchQuery) },
+                        enabled = !uiState.isLoading,
+                        colors = ButtonDefaults.buttonColors(containerColor = IndBlue),
+                        modifier = Modifier
+                            .height(54.dp)
+                            .testTag("m247_bbps_search_btn")
+                    ) {
+                        Icon(Icons.Default.Search, contentDescription = "Search billers")
+                    }
                 }
             }
-        }
 
-        if (uiState.bbpsBillers.isNotEmpty()) {
-            item {
-                Text(
-                    text = "2. Choose Biller (${uiState.bbpsBillers.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = IndTextPrimary
-                )
-            }
-            items(uiState.bbpsBillers.take(12), key = { it.billerId }) { biller ->
-                val selected = uiState.selectedBbpsBiller?.billerId == biller.billerId
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onSelectBiller(biller) }
-                        .testTag("m247_biller_${biller.billerId}"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (selected) IndBlueLight else MaterialTheme.colorScheme.surface
-                    ),
-                    border = BorderStroke(1.dp, if (selected) IndBlue else IndBorder)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
+            if (uiState.isLoading && uiState.bbpsBillers.isEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = biller.billerName,
+                            text = "Loading billers...",
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = IndTextPrimary
-                        )
-                        Text(
-                            text = "ID: ${biller.billerId}",
-                            style = MaterialTheme.typography.labelSmall,
                             color = IndTextSecondary
                         )
                     }
                 }
-            }
-        }
+            } else if (rankedBillers.isNotEmpty()) {
+                // 1) Most Popular & Saved Billers at the top (Amazon Pay 4-column icon grid when browsing)
+                if (popularRanked.isNotEmpty()) {
+                    item(key = "section_popular_header") {
+                        BbpsBillerSectionHeader(
+                            title = "Popular Billers",
+                            count = popularRanked.size,
+                            subtitle = "Most used providers",
+                            testTag = "m247_bbps_popular_section"
+                        )
+                    }
 
-        if (uiState.selectedBbpsBiller != null) {
+                    if (searchQuery.isBlank() && popularRanked.size >= 2) {
+                        val gridRows = popularRanked.chunked(4)
+                        items(
+                            items = gridRows,
+                            key = { row -> "popular_grid_${row.first().biller.billerId}" }
+                        ) { rowItems ->
+                            PopularBillerGridRow(
+                                items = rowItems,
+                                categoryHint = selectedCategoryHint,
+                                onSelectBiller = onSelectBiller
+                            )
+                        }
+                    } else {
+                        items(popularRanked, key = { it.biller.billerId }) { ranked ->
+                            BbpsBillerListCard(
+                                ranked = ranked,
+                                categoryHint = selectedCategoryHint,
+                                badgeLabel = if (ranked.tier == BbpsBillerTier.SAVED) "Saved" else "Popular",
+                                onSelectBiller = onSelectBiller
+                            )
+                        }
+                    }
+                }
+
+                // 2) Standard Pan-India & State Billers in the middle
+                if (standardRanked.isNotEmpty()) {
+                    item(key = "section_all_header") {
+                        BbpsBillerSectionHeader(
+                            title = "All Billers",
+                            count = standardRanked.size,
+                            subtitle = "State & national providers",
+                            testTag = "m247_bbps_all_section"
+                        )
+                    }
+                    items(standardRanked, key = { it.biller.billerId }) { ranked ->
+                        BbpsBillerListCard(
+                            ranked = ranked,
+                            categoryHint = selectedCategoryHint,
+                            badgeLabel = null,
+                            onSelectBiller = onSelectBiller
+                        )
+                    }
+                }
+
+                // 3) Rare, Local & Specialized Billers at the bottom — all shown with icons
+                if (rareRanked.isNotEmpty()) {
+                    item(key = "section_rare_header") {
+                        BbpsBillerSectionHeader(
+                            title = "More & Regional Billers",
+                            count = rareRanked.size,
+                            subtitle = "Local, cooperative & specialized providers",
+                            testTag = "m247_bbps_rare_section"
+                        )
+                    }
+                    items(rareRanked, key = { it.biller.billerId }) { ranked ->
+                        BbpsBillerListCard(
+                            ranked = ranked,
+                            categoryHint = selectedCategoryHint,
+                            badgeLabel = null,
+                            onSelectBiller = onSelectBiller
+                        )
+                    }
+                }
+
+                if (uiState.bbpsBillersNextCursor != null) {
+                    item(key = "bbps_load_more") {
+                        OutlinedButton(
+                            onClick = { onLoadMoreBillers(searchQuery.trim().takeIf { it.isNotBlank() }) },
+                            enabled = !uiState.isLoadingMoreBbpsBillers && !uiState.isLoading,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("m247_bbps_load_more_btn")
+                        ) {
+                            if (uiState.isLoadingMoreBbpsBillers) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Loading more billers...")
+                            } else {
+                                Text("Load More Billers")
+                            }
+                        }
+                    }
+                }
+            } else if (!uiState.isLoading && uiState.bbpsCategories.isNotEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, IndBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = if (searchQuery.isNotBlank()) {
+                                    "No loaded biller matched \"$searchQuery\"."
+                                } else {
+                                    "No billers loaded for this category."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = IndTextPrimary
+                            )
+                            Text(
+                                text = "Tap the Search button to query all Bharat Connect billers directly.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = IndTextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            val selectedBiller = uiState.selectedBbpsBiller
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = IndBlueLight),
+                    border = BorderStroke(1.dp, IndBlue)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        BbpsBillerBrandIcon(
+                            biller = selectedBiller,
+                            categoryHint = selectedCategoryHint,
+                            size = 44.dp
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Selected Biller",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = IndBlue,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = selectedBiller.billerName,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = IndTextPrimary
+                            )
+                            val subtitle = listOfNotNull(
+                                selectedBiller.categoryName.takeIf { it.isNotBlank() }
+                                    ?: uiState.selectedBbpsCategory?.name,
+                                selectedBiller.coverage.takeIf { it.isNotBlank() }
+                            ).joinToString(" • ")
+                            if (subtitle.isNotBlank()) {
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = IndTextSecondary
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = onChangeBiller,
+                            modifier = Modifier.testTag("m247_bbps_change_biller_btn")
+                        ) {
+                            Text("Change", fontWeight = FontWeight.Bold, color = IndBlue)
+                        }
+                    }
+                }
+            }
+
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -217,26 +497,20 @@ fun BbpsBillPayScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "3. Bill Details — ${uiState.selectedBbpsBiller.billerName}",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = IndTextPrimary
-                        )
-
-                        OutlinedTextField(
-                            value = mobileNumber,
-                            onValueChange = { mobileNumber = it.filter(Char::isDigit).take(10) },
-                            label = { Text("Customer Mobile Number (10 digits)") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("m247_bbps_mobile_input")
-                        )
-
-                        val paramSpecs = uiState.bbpsBillerInfo?.inputParams.orEmpty()
-                        if (paramSpecs.isEmpty()) {
+                        val paramSpecs = billerInfo?.inputParams.orEmpty()
+                        if (billerInfo == null && uiState.isLoading) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Text(
+                                    text = "Loading biller input fields...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = IndTextSecondary
+                                )
+                            }
+                        } else if (paramSpecs.isEmpty()) {
                             OutlinedTextField(
                                 value = paramValues["Consumer Number"].orEmpty(),
                                 onValueChange = { paramValues["Consumer Number"] = it },
@@ -247,133 +521,299 @@ fun BbpsBillPayScreen(
                                     .testTag("m247_bbps_consumer_input")
                             )
                         } else {
-                            paramSpecs.forEach { spec ->
+                            paramSpecs.forEachIndexed { index, spec ->
+                                val isNumeric = spec.dataType.equals("NUMERIC", ignoreCase = true)
+                                val helper = buildList {
+                                    if (spec.isOptional) add("Optional")
+                                    if (spec.minLength != null && spec.maxLength != null) {
+                                        if (spec.minLength == spec.maxLength) {
+                                            add("${spec.minLength} characters")
+                                        } else {
+                                            add("${spec.minLength}–${spec.maxLength} characters")
+                                        }
+                                    } else if (spec.minLength != null) {
+                                        add("Min ${spec.minLength} characters")
+                                    } else if (spec.maxLength != null) {
+                                        add("Max ${spec.maxLength} characters")
+                                    }
+                                }.joinToString(" • ")
+
                                 OutlinedTextField(
                                     value = paramValues[spec.paramName].orEmpty(),
-                                    onValueChange = { paramValues[spec.paramName] = it },
-                                    label = {
-                                        Text(spec.paramName + if (spec.isOptional) " (Optional)" else " *")
+                                    onValueChange = { raw ->
+                                        val filtered = if (isNumeric) raw.filter(Char::isDigit) else raw
+                                        val capped = spec.maxLength?.let { max -> filtered.take(max) } ?: filtered
+                                        paramValues[spec.paramName] = capped
                                     },
+                                    label = {
+                                        Text(spec.paramName + if (spec.isOptional) " (Optional)" else "")
+                                    },
+                                    supportingText = if (helper.isNotBlank()) {
+                                        { Text(helper, style = MaterialTheme.typography.labelSmall) }
+                                    } else null,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = if (isNumeric) KeyboardType.Number else KeyboardType.Text
+                                    ),
                                     singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("m247_bbps_param_$index")
                                 )
                             }
                         }
 
-                        OutlinedButton(
-                            onClick = { onFetchBill(mobileNumber, paramValues.toMap()) },
-                            enabled = !uiState.isLoading,
-                            shape = RoundedCornerShape(12.dp),
+                        OutlinedTextField(
+                            value = mobileNumber,
+                            onValueChange = { mobileNumber = it.filter(Char::isDigit).take(10) },
+                            label = { Text("Your Mobile Number (for receipt)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("m247_bbps_fetch_btn")
-                        ) {
-                            Text("Fetch Live Bill")
-                        }
+                                .testTag("m247_bbps_mobile_input")
+                        )
 
-                        uiState.bbpsFetchResult?.let { fetched ->
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = IndBlueLight,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                        if (isFetchSupported) {
+                            val emphasizeFetch = isFetchMandatory && uiState.bbpsFetchResult == null
+                            if (emphasizeFetch) {
+                                Button(
+                                    onClick = { onFetchBill(mobileNumber, collectActiveParams()) },
+                                    enabled = !uiState.isLoading,
+                                    colors = ButtonDefaults.buttonColors(containerColor = IndBlue),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                        .testTag("m247_bbps_fetch_btn")
                                 ) {
-                                    Text(
-                                        text = "Fetched Bill Summary",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = IndBlue
-                                    )
-                                    if (fetched.customerName.isNotBlank()) {
-                                        Text("Customer: ${fetched.customerName}", style = MaterialTheme.typography.bodySmall)
+                                    if (uiState.isLoading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Text("Fetch Bill Amount", fontWeight = FontWeight.Bold)
                                     }
-                                    if (fetched.billNumber.isNotBlank()) {
-                                        Text("Bill No: ${fetched.billNumber}", style = MaterialTheme.typography.bodySmall)
-                                    }
-                                    if (fetched.dueDate.isNotBlank()) {
-                                        Text("Due Date: ${fetched.dueDate}", style = MaterialTheme.typography.bodySmall)
-                                    }
-                                    Text("Request ID: ${fetched.requestId}", style = MaterialTheme.typography.labelSmall, color = IndTextSecondary)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onFetchBill(mobileNumber, collectActiveParams()) },
+                                    enabled = !uiState.isLoading && billerInfo != null,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("m247_bbps_fetch_btn")
+                                ) {
+                                    Text(if (uiState.bbpsFetchResult != null) "Refresh Bill" else "Fetch Bill Amount")
                                 }
                             }
                         }
 
-                        if (uiState.bbpsFetchResult == null) {
-                            OutlinedTextField(
-                                value = manualRequestId,
-                                onValueChange = { manualRequestId = it },
-                                label = { Text("Request ID (auto-filled after bill fetch)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
+                        if (!showPaySection && isFetchMandatory) {
+                            Text(
+                                text = "Fetch your bill first to view your due amount and proceed to payment.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = IndTextSecondary
                             )
                         }
+                    }
+                }
+            }
 
-                        OutlinedTextField(
-                            value = amountText,
-                            onValueChange = { amountText = it },
-                            label = { Text("Amount (₹)") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("m247_bbps_amount_input")
-                        )
-
-                        if (panMandatory || customerPan.isNotBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = IndAmberLight,
-                                modifier = Modifier.fillMaxWidth()
+            uiState.bbpsFetchResult?.let { fetched ->
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = IndGreenLight,
+                        border = BorderStroke(1.dp, IndGreen.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("m247_bbps_fetch_summary")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "PAN is mandatory for BBPS bill payments above ₹50,000 (omitted automatically for lower amounts).",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = IndAmber,
-                                    modifier = Modifier.padding(10.dp)
+                                    text = if ((fetched.billAmount ?: 0.0) > 0.0) {
+                                        "Bill Ready to Pay"
+                                    } else {
+                                        "No Pending Due"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = IndGreenDark
+                                )
+                                fetched.billAmount?.let { amt ->
+                                    Text(
+                                        text = "₹${String.format(Locale.US, "%.2f", amt)}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = IndNavyHeader
+                                    )
+                                }
+                            }
+                            if (fetched.customerName.isNotBlank()) {
+                                Text(
+                                    text = fetched.customerName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = IndNavyHeader
                                 )
                             }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                if (fetched.billNumber.isNotBlank()) {
+                                    Text(
+                                        text = "Bill #${fetched.billNumber}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = IndTextSecondary
+                                    )
+                                }
+                                if (fetched.dueDate.isNotBlank()) {
+                                    Text(
+                                        text = "Due ${fetched.dueDate}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = IndRed
+                                    )
+                                }
+                            }
+                            val datePeriodRow = listOfNotNull(
+                                fetched.billDate.takeIf { it.isNotBlank() }?.let { "Bill Date: $it" },
+                                fetched.billPeriod.takeIf { it.isNotBlank() }?.let { "Period: $it" }
+                            ).joinToString(" • ")
+                            if (datePeriodRow.isNotBlank()) {
+                                Text(
+                                    text = datePeriodRow,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = IndTextSecondary
+                                )
+                            }
+                            if (fetched.additionalInfoItems.isNotEmpty()) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    color = IndGreen.copy(alpha = 0.2f)
+                                )
+                                fetched.additionalInfoItems.forEach { item ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = item.name,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = IndTextSecondary
+                                        )
+                                        Text(
+                                            text = item.value,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = IndTextPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showPaySection) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, IndBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             OutlinedTextField(
-                                value = customerPan,
-                                onValueChange = { customerPan = it.uppercase().take(10) },
-                                label = { Text("Customer PAN (e.g. ABCDE1234F)") },
-                                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                                value = amountText,
+                                onValueChange = { if (!isExactAmountLocked) amountText = it },
+                                readOnly = isExactAmountLocked,
+                                label = { Text("Bill Amount (₹)") },
+                                supportingText = if (isExactAmountLocked) {
+                                    { Text("Exact bill amount required by biller", style = MaterialTheme.typography.labelSmall) }
+                                } else null,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("m247_bbps_pan_input")
+                                    .testTag("m247_bbps_amount_input")
                             )
-                        }
 
-                        Button(
-                            onClick = {
-                                onPayBill(
-                                    mobileNumber,
-                                    amountText,
-                                    customerPan.takeIf { it.isNotBlank() },
-                                    paramValues.toMap(),
-                                    manualRequestId
+                            if (panMandatory || customerPan.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = IndAmberLight,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "PAN is required by RBI/NPCI for bill payments above ₹50,000.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = IndAmber,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = customerPan,
+                                    onValueChange = { customerPan = it.uppercase().take(10) },
+                                    label = { Text("Your PAN Number (e.g. ABCDE1234F)") },
+                                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("m247_bbps_pan_input")
                                 )
-                            },
-                            enabled = !uiState.isLoading,
-                            colors = ButtonDefaults.buttonColors(containerColor = IndBlue),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("m247_bbps_pay_btn")
-                        ) {
-                            if (uiState.isLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Text("Pay BBPS Bill", fontWeight = FontWeight.Bold)
+                            }
+
+                            Button(
+                                onClick = {
+                                    onPayBill(
+                                        mobileNumber,
+                                        amountText,
+                                        customerPan.takeIf { it.isNotBlank() },
+                                        collectActiveParams(),
+                                        ""
+                                    )
+                                },
+                                enabled = !uiState.isLoading && parsedAmount > 0.0,
+                                colors = ButtonDefaults.buttonColors(containerColor = IndGreen),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("m247_bbps_pay_btn")
+                            ) {
+                                if (uiState.isLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Text(
+                                        text = if (parsedAmount > 0.0) {
+                                            "Pay ₹${String.format(Locale.US, "%.2f", parsedAmount)} Now"
+                                        } else {
+                                            "Pay Bill Now"
+                                        },
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
@@ -385,18 +825,20 @@ fun BbpsBillPayScreen(
             item {
                 val (bg, fg) = statusColors(result.status)
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("m247_bbps_payment_receipt"),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = bg)
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "BBPS Payment ${result.status.label}",
+                            text = "Payment ${result.status.label}",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = fg
                         )
-                        Text("Transaction ID: ${result.transactionId}", style = MaterialTheme.typography.bodySmall, color = fg)
+                        Text("Ref: ${result.transactionId}", style = MaterialTheme.typography.bodySmall, color = fg)
                         Text("Amount: ₹${String.format(Locale.US, "%.2f", result.amount)}", style = MaterialTheme.typography.bodySmall, color = fg)
                     }
                 }
@@ -420,9 +862,12 @@ fun HighCommissionBbpsScreen(
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var amountText by rememberSaveable { mutableStateOf("") }
-    var latitude by rememberSaveable { mutableStateOf("17.3850") }
-    var longitude by rememberSaveable { mutableStateOf("78.4867") }
     val paramValues = remember { mutableStateMapOf<String, String>() }
+
+    LaunchedEffect(uiState.selectedOfflineProvider?.id) {
+        paramValues.clear()
+        amountText = ""
+    }
 
     LaunchedEffect(uiState.offlineFetchResult) {
         uiState.offlineFetchResult?.billAmount?.let { fetched ->
@@ -439,17 +884,20 @@ fun HighCommissionBbpsScreen(
         }
     }
 
+    val parsedAmount = amountText.trim().toDoubleOrNull() ?: 0.0
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .statusBarsPadding()
             .testTag("m247_offline_bbps_screen"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
             ServiceTopHeader(
-                title = "High Commission BBPS",
-                subtitle = "Offline BBPS Bill Payments (High Commission)",
+                title = "Express Bill Pay",
+                subtitle = "Fast local utility & municipal bill payments",
                 onBack = onBack
             )
         }
@@ -465,7 +913,7 @@ fun HighCommissionBbpsScreen(
         if (uiState.offlineCategories.isNotEmpty()) {
             item {
                 Text(
-                    text = "1. Select Category",
+                    text = "Select Category",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = IndTextPrimary
@@ -476,6 +924,13 @@ fun HighCommissionBbpsScreen(
                         FilterChip(
                             selected = uiState.selectedOfflineCategory?.id == cat.id,
                             onClick = { onSelectCategory(cat) },
+                            leadingIcon = {
+                                BbpsCategoryMiniIcon(
+                                    categoryName = cat.name,
+                                    slug = cat.slug,
+                                    size = 18.dp
+                                )
+                            },
                             label = { Text(cat.name) }
                         )
                     }
@@ -492,7 +947,7 @@ fun HighCommissionBbpsScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    label = { Text("Search provider") },
+                    label = { Text("Search your utility provider") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
@@ -510,13 +965,13 @@ fun HighCommissionBbpsScreen(
         if (uiState.offlineProviders.isNotEmpty()) {
             item {
                 Text(
-                    text = "2. Choose Provider (${uiState.offlineProviders.size})",
+                    text = "Choose Provider",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = IndTextPrimary
                 )
             }
-            items(uiState.offlineProviders.take(12), key = { it.id }) { provider ->
+            items(uiState.offlineProviders, key = { it.id }) { provider ->
                 val selected = uiState.selectedOfflineProvider?.id == provider.id
                 Card(
                     modifier = Modifier
@@ -536,11 +991,6 @@ fun HighCommissionBbpsScreen(
                             fontWeight = FontWeight.SemiBold,
                             color = IndTextPrimary
                         )
-                        Text(
-                            text = "Provider ID: ${provider.id}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = IndTextSecondary
-                        )
                     }
                 }
             }
@@ -559,7 +1009,7 @@ fun HighCommissionBbpsScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "3. Payment Details — ${uiState.selectedOfflineProvider.name}",
+                            text = uiState.selectedOfflineProvider.name,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = IndTextPrimary
@@ -579,7 +1029,7 @@ fun HighCommissionBbpsScreen(
                                 OutlinedTextField(
                                     value = paramValues[spec.name].orEmpty(),
                                     onValueChange = { paramValues[spec.name] = it },
-                                    label = { Text(spec.displayName + if (spec.required) " *" else "") },
+                                    label = { Text(spec.displayName) },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -603,16 +1053,16 @@ fun HighCommissionBbpsScreen(
                         uiState.offlineFetchResult?.let { fetched ->
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = IndBlueLight,
+                                color = IndGreenLight,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text("Fetched Bill", fontWeight = FontWeight.Bold, color = IndBlue)
+                                    Text("Bill Ready", fontWeight = FontWeight.Bold, color = IndGreenDark)
                                     if (fetched.customerName.isNotBlank()) {
-                                        Text("Customer: ${fetched.customerName}", style = MaterialTheme.typography.bodySmall)
+                                        Text(fetched.customerName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                                     }
                                     if (fetched.dueDate.isNotBlank()) {
-                                        Text("Due Date: ${fetched.dueDate}", style = MaterialTheme.typography.bodySmall)
+                                        Text("Due: ${fetched.dueDate}", style = MaterialTheme.typography.bodySmall, color = IndRed)
                                     }
                                 }
                             }
@@ -629,34 +1079,14 @@ fun HighCommissionBbpsScreen(
                                 .testTag("m247_offline_amount_input")
                         )
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = latitude,
-                                onValueChange = { latitude = it },
-                                label = { Text("Latitude") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedTextField(
-                                value = longitude,
-                                onValueChange = { longitude = it },
-                                label = { Text("Longitude") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-
                         Button(
-                            onClick = { onPayBill(collectOrderedParams(), amountText, latitude, longitude) },
+                            onClick = { onPayBill(collectOrderedParams(), amountText, "17.3850", "78.4867") },
                             enabled = !uiState.isLoading,
                             colors = ButtonDefaults.buttonColors(containerColor = IndGreen),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(50.dp)
+                                .height(52.dp)
                                 .testTag("m247_offline_pay_btn")
                         ) {
                             if (uiState.isLoading) {
@@ -666,7 +1096,14 @@ fun HighCommissionBbpsScreen(
                                     strokeWidth = 2.dp
                                 )
                             } else {
-                                Text("Pay High-Commission Bill", fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = if (parsedAmount > 0.0) {
+                                        "Pay ₹${String.format(Locale.US, "%.2f", parsedAmount)} Now"
+                                    } else {
+                                        "Pay Bill Now"
+                                    },
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
@@ -684,14 +1121,13 @@ fun HighCommissionBbpsScreen(
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "Offline BBPS ${res.status.label}",
+                            text = "Payment ${res.status.label}",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = fg
                         )
-                        Text("Client ID: ${res.clientId}", style = MaterialTheme.typography.bodySmall, color = fg)
                         if (res.transactionId.isNotBlank()) {
-                            Text("Transaction ID: ${res.transactionId}", style = MaterialTheme.typography.bodySmall, color = fg)
+                            Text("Ref: ${res.transactionId}", style = MaterialTheme.typography.bodySmall, color = fg)
                         }
                     }
                 }
@@ -737,6 +1173,195 @@ internal fun ServiceTopHeader(
                 style = MaterialTheme.typography.bodySmall,
                 color = IndTextSecondary
             )
+        }
+    }
+}
+
+@Composable
+private fun BbpsBillerSectionHeader(
+    title: String,
+    count: Int,
+    subtitle: String,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = IndTextPrimary
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = IndTextSecondary
+            )
+        }
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = IndBlueLight
+        ) {
+            Text(
+                text = "$count",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = IndBlue,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PopularBillerGridRow(
+    items: List<RankedBbpsBiller>,
+    categoryHint: String,
+    onSelectBiller: (BbpsBiller) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, IndBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            items.forEach { ranked ->
+                val biller = ranked.biller
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelectBiller(biller) }
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                        .testTag("m247_biller_${biller.billerId}"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.height(54.dp),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        BbpsBillerBrandIcon(
+                            biller = biller,
+                            categoryHint = categoryHint,
+                            size = 50.dp
+                        )
+                        if (ranked.tier == BbpsBillerTier.SAVED) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = IndNavyHeader,
+                                modifier = Modifier.align(Alignment.TopCenter)
+                            ) {
+                                Text(
+                                    text = "SAVED",
+                                    color = Color.White,
+                                    fontSize = 7.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    lineHeight = 8.5.sp,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = biller.billerName,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 11.sp,
+                        lineHeight = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = IndTextPrimary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            repeat((4 - items.size).coerceAtLeast(0)) {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun BbpsBillerListCard(
+    ranked: RankedBbpsBiller,
+    categoryHint: String,
+    badgeLabel: String?,
+    onSelectBiller: (BbpsBiller) -> Unit
+) {
+    val biller = ranked.biller
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onSelectBiller(biller) }
+            .testTag("m247_biller_${biller.billerId}"),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, IndBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            BbpsBillerBrandIcon(
+                biller = biller,
+                categoryHint = categoryHint,
+                size = 44.dp
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = biller.billerName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = IndTextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val metaLine = listOfNotNull(
+                    biller.categoryName.takeIf { it.isNotBlank() } ?: categoryHint.takeIf { it.isNotBlank() },
+                    biller.coverage.takeIf { it.isNotBlank() }
+                ).joinToString(" • ")
+                if (metaLine.isNotBlank()) {
+                    Text(
+                        text = metaLine,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = IndTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (!badgeLabel.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (ranked.tier == BbpsBillerTier.SAVED) IndGreenLight else IndBlueLight
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (ranked.tier == BbpsBillerTier.SAVED) IndGreenDark else IndBlue,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
         }
     }
 }
