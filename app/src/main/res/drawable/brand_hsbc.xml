@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic HSBC crimson hexagon bowtie (4 crisp red triangles) on white -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <!-- Left triangle -->
+    <path
+        android:fillColor="#FFDB0011"
+        android:pathData="M6,24 L15,15 V33 Z" />
+    <!-- Right triangle -->
+    <path
+        android:fillColor="#FFDB0011"
+        android:pathData="M42,24 L33,15 V33 Z" />
+    <!-- Top triangle -->
+    <path
+        android:fillColor="#FFDB0011"
+        android:pathData="M15,15 H33 L24,24 Z" />
+    <!-- Bottom triangle -->
+    <path
+        android:fillColor="#FFDB0011"
+        android:pathData="M15,33 H33 L24,24 Z" />
+</vector>

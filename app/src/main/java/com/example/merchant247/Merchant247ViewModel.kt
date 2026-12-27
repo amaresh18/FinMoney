@@ -1,19 +1,24 @@
 package com.example.merchant247
 
 import android.app.Application
+import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.DebitItem
 import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
 import java.util.Locale
 
@@ -43,6 +48,7 @@ data class Merchant247UiState(
     val operators: List<MobileOperator> = emptyList(),
     val selectedOperator: MobileOperator? = null,
     val mobilePlansResult: MobilePlansResult? = null,
+    val isFetchingPlans: Boolean = false,
     val lastRechargeResult: MobileRechargePaymentResult? = null,
 
     // Online BBPS
@@ -76,7 +82,10 @@ data class Merchant247UiState(
     val prefillOperatorHint: String = "",
     val prefillConsumerNumber: String = "",
     val prefillAmountText: String = "",
-    val autoFetchOnBillerReady: Boolean = false
+    val autoFetchOnBillerReady: Boolean = false,
+
+    // Local UPI Payment & Auto-Wallet Funding Bridge
+    val upiCheckoutSession: UpiWalletCheckoutSession? = null
 )
 
 class Merchant247ViewModel(
@@ -99,11 +108,28 @@ class Merchant247ViewModel(
 
     private var lastPrefetchEpochMs: Long = 0L
     private var lastHistoryFingerprint: Int = 0
+    private var fetchPlansJob: Job? = null
 
     init {
         if (repository.config.isConfigured) {
+            fetchWalletBalanceSilently()
             prefetchSavedBillsIfEligible(force = false)
             preloadBbpsCategoriesIfNeeded()
+        }
+    }
+
+    private fun fetchWalletBalanceSilently() {
+        if (!repository.config.isConfigured) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isWalletLoading = true) }
+            when (val res = repository.getWalletBalance()) {
+                is Merchant247Result.Success -> _uiState.update {
+                    it.copy(walletBalance = res.data, isWalletLoading = false)
+                }
+                is Merchant247Result.Error -> _uiState.update {
+                    it.copy(isWalletLoading = false)
+                }
+            }
         }
     }
 
@@ -194,69 +220,91 @@ class Merchant247ViewModel(
                         biller.customerMobile.ifBlank { defaultMobile }
                     ).isNotBlank()
             }
-            .take(MAX_CONCURRENT_PREFETCH)
+            .take(MAX_PREFETCH_BILLERS)
 
         if (candidates.isEmpty()) return
 
         lastPrefetchEpochMs = now
         viewModelScope.launch {
             _uiState.update { it.copy(isPrefetchingBills = true) }
+            val semaphore = Semaphore(MAX_CONCURRENT_PREFETCH)
             val results = candidates.map { biller ->
                 async {
-                    val mobile = HistoricalBillerExtractor.normalizeIndianMobile(
-                        biller.customerMobile.ifBlank { defaultMobile }
-                    )
-                    var resolvedParamName = biller.paramName.trim()
-                    var resolvedAdhoc = false
-                    if (resolvedParamName.isBlank()) {
-                        when (val infoRes = repository.getBbpsBillerInfo(biller.billerId)) {
-                            is Merchant247Result.Success -> {
-                                if (!infoRes.data.isFetchSupported) return@async null
-                                resolvedAdhoc = infoRes.data.billerAdhoc
-                                resolvedParamName = infoRes.data.inputParams.firstOrNull()?.paramName.orEmpty()
+                    semaphore.withPermit {
+                        val mobile = HistoricalBillerExtractor.normalizeIndianMobile(
+                            biller.customerMobile.ifBlank { defaultMobile }
+                        )
+                        var resolvedParamName = biller.paramName.trim()
+                        var resolvedAdhoc = false
+                        var resolvedBillerName = biller.billerName
+                        var resolvedLogoUrl = biller.logoUrl
+                        if (resolvedParamName.isBlank() || resolvedBillerName.isBlank() || resolvedBillerName.equals(biller.billerId, ignoreCase = true)) {
+                            when (val infoRes = repository.getBbpsBillerInfo(biller.billerId)) {
+                                is Merchant247Result.Success -> {
+                                    if (!infoRes.data.isFetchSupported) return@withPermit null
+                                    resolvedAdhoc = infoRes.data.billerAdhoc
+                                    if (resolvedParamName.isBlank()) {
+                                        resolvedParamName = infoRes.data.inputParams.firstOrNull()?.paramName.orEmpty()
+                                    }
+                                    if (infoRes.data.billerName.isNotBlank() &&
+                                        (resolvedBillerName.isBlank() || resolvedBillerName.equals(biller.billerId, ignoreCase = true))
+                                    ) {
+                                        resolvedBillerName = infoRes.data.billerName
+                                    }
+                                    if (resolvedLogoUrl.isBlank()) {
+                                        resolvedLogoUrl = infoRes.data.logoUrl
+                                    }
+                                }
+                                is Merchant247Result.Error -> Unit
                             }
-                            is Merchant247Result.Error -> Unit
                         }
-                    }
-                    val paramKey = resolvedParamName.ifBlank { "Consumer Number" }
-                    when (val res = repository.fetchBbpsBill(biller.billerId, mobile, mapOf(paramKey to biller.accountNumber))) {
-                        is Merchant247Result.Success -> {
-                            val fetched = res.data
-                            val amount = fetched.billAmount ?: 0.0
-                            if (amount > 0.0 && fetched.requestId.isNotBlank()) {
-                                savedBillerStore.upsert(
-                                    biller.copy(
-                                        customerName = fetched.customerName.ifBlank { biller.customerName },
-                                        paramName = paramKey,
-                                        lastAmount = amount,
-                                        lastDueDate = fetched.dueDate.ifBlank { biller.lastDueDate },
-                                        customerMobile = mobile,
-                                        isNew = false,
-                                        fromHistory = false,
-                                        verifiedFromApi = true
+                        val paramKey = resolvedParamName.ifBlank { "Consumer Number" }
+                        when (val res = repository.fetchBbpsBill(biller.billerId, mobile, mapOf(paramKey to biller.accountNumber))) {
+                            is Merchant247Result.Success -> {
+                                val fetched = res.data
+                                val amount = fetched.billAmount ?: 0.0
+                                val safeDueDate = Merchant247Validators.sanitizeBillDate(fetched.dueDate)
+                                if (amount > 0.0 && fetched.requestId.isNotBlank()) {
+                                    val effectiveBillerName = resolvedBillerName.ifBlank { biller.nickname }
+                                    savedBillerStore.upsert(
+                                        biller.copy(
+                                            billerName = effectiveBillerName,
+                                            customerName = fetched.customerName.ifBlank { biller.customerName },
+                                            paramName = paramKey,
+                                            lastAmount = amount,
+                                            lastDueDate = safeDueDate.ifBlank {
+                                                Merchant247Validators.sanitizeBillDate(biller.lastDueDate)
+                                            },
+                                            customerMobile = mobile,
+                                            logoUrl = resolvedLogoUrl,
+                                            isNew = false,
+                                            fromHistory = false,
+                                            verifiedFromApi = true
+                                        )
                                     )
-                                )
-                                PrefetchedBillItem(
-                                    billerRecordId = biller.id,
-                                    billerId = biller.billerId,
-                                    billerName = biller.billerName.ifBlank { biller.nickname },
-                                    categoryLabel = biller.categoryLabel,
-                                    accountNumber = biller.accountNumber,
-                                    paramName = paramKey,
-                                    mobileNumber = mobile,
-                                    customerName = fetched.customerName,
-                                    billAmount = amount,
-                                    dueDate = fetched.dueDate,
-                                    billNumber = fetched.billNumber,
-                                    requestId = fetched.requestId,
-                                    brand = biller.brand,
-                                    isAdhoc = resolvedAdhoc,
-                                    rawBillerResponseJson = fetched.rawBillerResponseJson,
-                                    rawAdditionalInfoJson = fetched.rawAdditionalInfoJson
-                                )
-                            } else null
+                                    PrefetchedBillItem(
+                                        billerRecordId = biller.id,
+                                        billerId = biller.billerId,
+                                        billerName = effectiveBillerName,
+                                        categoryLabel = biller.categoryLabel,
+                                        accountNumber = biller.accountNumber,
+                                        paramName = paramKey,
+                                        mobileNumber = mobile,
+                                        customerName = fetched.customerName,
+                                        billAmount = amount,
+                                        dueDate = safeDueDate,
+                                        billNumber = fetched.billNumber,
+                                        requestId = fetched.requestId,
+                                        brand = biller.brand,
+                                        logoUrl = resolvedLogoUrl,
+                                        isAdhoc = resolvedAdhoc,
+                                        rawBillerResponseJson = fetched.rawBillerResponseJson,
+                                        rawAdditionalInfoJson = fetched.rawAdditionalInfoJson
+                                    )
+                                } else null
+                            }
+                            is Merchant247Result.Error -> null // Graceful silent skip on background prefetch
                         }
-                        is Merchant247Result.Error -> null // Graceful silent skip on background prefetch
                     }
                 }
             }.awaitAll().filterNotNull()
@@ -264,7 +312,7 @@ class Merchant247ViewModel(
             _uiState.update {
                 it.copy(
                     isPrefetchingBills = false,
-                    prefetchedBills = results
+                    prefetchedBills = Merchant247Validators.sortPrefetchedBillsByDueDate(results)
                 )
             }
         }
@@ -283,7 +331,12 @@ class Merchant247ViewModel(
             _uiState.update {
                 it.copy(
                     activeService = Merchant247ServiceType.BBPS,
-                    selectedBbpsBiller = BbpsBiller(billerId = bill.billerId, billerName = bill.billerName),
+                    selectedBbpsBiller = BbpsBiller(
+                        billerId = bill.billerId,
+                        billerName = bill.billerName,
+                        categoryName = bill.categoryLabel,
+                        logoUrl = bill.logoUrl
+                    ),
                     bbpsFetchResult = BbpsBillFetchResult(
                         requestId = bill.requestId,
                         billerId = bill.billerId,
@@ -305,6 +358,7 @@ class Merchant247ViewModel(
             return
         }
 
+        val pending = PendingProviderPayment.PrefetchedBill(bill)
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -314,39 +368,7 @@ class Merchant247ViewModel(
                     bannerMessage = null
                 )
             }
-            when (
-                val res = repository.payBbpsBill(
-                    billerAdhoc = bill.isAdhoc,
-                    billerId = bill.billerId,
-                    billerName = bill.billerName,
-                    mobileNumber = bill.mobileNumber,
-                    requestId = bill.requestId,
-                    amount = bill.billAmount,
-                    customerPan = null,
-                    params = mapOf(bill.paramName to bill.accountNumber),
-                    rawBillerResponseJson = bill.rawBillerResponseJson,
-                    rawAdditionalInfoJson = bill.rawAdditionalInfoJson
-                )
-            ) {
-                is Merchant247Result.Success -> {
-                    _uiState.update { state ->
-                        state.copy(
-                            isLoading = false,
-                            payingBillId = null,
-                            lastBbpsPaymentResult = res.data,
-                            prefetchedBills = state.prefetchedBills.filterNot { it.billerRecordId == bill.billerRecordId },
-                            bannerMessage = if (res.data.status == Merchant247TxStatus.SUCCESS) {
-                                "Paid ₹${String.format(Locale.US, "%.2f", bill.billAmount)} for ${bill.billerName}!"
-                            } else {
-                                "Payment submitted (${res.data.status.label}) for ${bill.billerName}."
-                            }
-                        )
-                    }
-                }
-                is Merchant247Result.Error -> _uiState.update {
-                    it.copy(isLoading = false, payingBillId = null, errorMessage = res.message)
-                }
-            }
+            executePaymentWithWalletCheck(pending)
         }
     }
 
@@ -411,43 +433,14 @@ class Merchant247ViewModel(
                 return@launch
             }
 
-            when (
-                val res = repository.payMobileRecharge(
-                    operatorId = resolvedOpId,
-                    operatorName = resolvedOpName,
-                    number = number,
-                    amount = amount,
-                    regionCode = biller.regionCode.takeIf { it.isNotBlank() }
-                )
-            ) {
-                is Merchant247Result.Success -> {
-                    savedBillerStore.upsert(
-                        biller.copy(
-                            operatorId = resolvedOpId,
-                            operatorName = resolvedOpName,
-                            lastAmount = amount,
-                            isNew = false,
-                            fromHistory = false,
-                            verifiedFromApi = true
-                        )
-                    )
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            payingBillId = null,
-                            lastRechargeResult = res.data,
-                            bannerMessage = if (res.data.status == Merchant247TxStatus.SUCCESS) {
-                                "Recharged $number with ₹${String.format(Locale.US, "%.0f", amount)}!"
-                            } else {
-                                "Recharge submitted (${res.data.status.label}) for $number."
-                            }
-                        )
-                    }
-                }
-                is Merchant247Result.Error -> _uiState.update {
-                    it.copy(isLoading = false, payingBillId = null, errorMessage = res.message)
-                }
-            }
+            val pending = PendingProviderPayment.QuickRepeatRecharge(
+                biller = biller,
+                operatorId = resolvedOpId,
+                operatorName = resolvedOpName,
+                number = number,
+                amount = amount
+            )
+            executePaymentWithWalletCheck(pending)
         }
     }
 
@@ -644,6 +637,7 @@ class Merchant247ViewModel(
 
     fun refreshWalletBalance() {
         if (!repository.config.isConfigured) return
+        fetchWalletBalanceSilently()
         prefetchSavedBillsIfEligible(force = true)
         syncBbpsTransactions()
     }
@@ -677,7 +671,13 @@ class Merchant247ViewModel(
 
     fun loadMobileOperators() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null, bannerMessage = null) }
+            _uiState.update { state ->
+                state.copy(
+                    isLoading = true,
+                    errorMessage = if (state.isFetchingPlans) state.errorMessage else null,
+                    bannerMessage = if (state.isFetchingPlans) state.bannerMessage else null
+                )
+            }
             when (val res = repository.getMobileOperators()) {
                 is Merchant247Result.Success -> _uiState.update { state ->
                     val hint = state.prefillOperatorHint.ifBlank { state.mobilePlansResult?.operatorName.orEmpty() }
@@ -685,14 +685,17 @@ class Merchant247ViewModel(
                         res.data.firstOrNull { it.operatorName.contains(hint, ignoreCase = true) }
                     } else null
                     state.copy(
-                        isLoading = false,
+                        isLoading = state.isFetchingPlans,
                         operators = res.data,
                         selectedOperator = matched ?: state.selectedOperator ?: res.data.firstOrNull(),
-                        bannerMessage = if (res.data.isEmpty() && res.message.isNotBlank()) res.message else null
+                        bannerMessage = if (!state.isFetchingPlans && res.data.isEmpty() && res.message.isNotBlank()) res.message else state.bannerMessage
                     )
                 }
-                is Merchant247Result.Error -> _uiState.update {
-                    it.copy(isLoading = false, errorMessage = res.message)
+                is Merchant247Result.Error -> _uiState.update { state ->
+                    state.copy(
+                        isLoading = state.isFetchingPlans,
+                        errorMessage = if (state.isFetchingPlans) state.errorMessage else res.message
+                    )
                 }
             }
         }
@@ -705,29 +708,44 @@ class Merchant247ViewModel(
     fun fetchMobilePlans(mobileNumber: String) {
         val cleanNumber = HistoricalBillerExtractor.normalizeIndianMobile(mobileNumber)
         if (cleanNumber.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Enter a valid 10-digit mobile number.") }
+            _uiState.update {
+                it.copy(
+                    isFetchingPlans = false,
+                    errorMessage = "Enter a valid 10-digit Indian mobile number (starts with 6–9)."
+                )
+            }
             return
         }
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null, bannerMessage = null) }
-            when (val res = repository.getMobilePlans(cleanNumber)) {
+        fetchPlansJob?.cancel()
+        fetchPlansJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    isLoading = true,
+                    isFetchingPlans = true,
+                    mobilePlansResult = state.mobilePlansResult?.takeIf { it.number == cleanNumber },
+                    errorMessage = null,
+                    bannerMessage = null
+                )
+            }
+            when (val res = repository.getMobilePlans(cleanNumber, _uiState.value.selectedOperator?.operatorId)) {
                 is Merchant247Result.Success -> _uiState.update { state ->
                     val detectedOp = res.data.operatorName?.takeIf { it.isNotBlank() }?.let { opName ->
                         state.operators.firstOrNull { it.operatorName.contains(opName, ignoreCase = true) }
                     }
                     state.copy(
                         isLoading = false,
+                        isFetchingPlans = false,
                         mobilePlansResult = res.data,
                         selectedOperator = detectedOp ?: state.selectedOperator,
                         bannerMessage = if (res.data.plans.isNotEmpty()) {
-                            "Loaded ${res.data.plans.size} plans — tap any plan to recharge in 1 click."
+                            "Loaded ${res.data.plans.size} plans for $cleanNumber"
                         } else {
                             null
                         }
                     )
                 }
                 is Merchant247Result.Error -> _uiState.update {
-                    it.copy(isLoading = false, errorMessage = res.message)
+                    it.copy(isLoading = false, isFetchingPlans = false, errorMessage = res.message)
                 }
             }
         }
@@ -749,53 +767,17 @@ class Merchant247ViewModel(
             return
         }
         val resolvedRegion = regionCode ?: _uiState.value.mobilePlansResult?.regionCode
+        val pending = PendingProviderPayment.MobileRecharge(
+            operatorId = operator.operatorId,
+            operatorName = operator.operatorName,
+            operatorLogoUrl = operator.logoUrl,
+            number = number.trim(),
+            amount = amount,
+            regionCode = resolvedRegion
+        )
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, bannerMessage = null) }
-            when (
-                val res = repository.payMobileRecharge(
-                    operatorId = operator.operatorId,
-                    operatorName = operator.operatorName,
-                    number = number,
-                    amount = amount,
-                    regionCode = resolvedRegion
-                )
-            ) {
-                is Merchant247Result.Success -> {
-                    val inferredBrand = HistoricalBillerExtractor.inferBrandFromText(operator.operatorName)
-                        ?.takeIf { it.isMobileRecharge } ?: SavedBillerBrand.MOBILE_PREPAID
-                    savedBillerStore.upsert(
-                        SavedBillerRecord(
-                            nickname = operator.operatorName,
-                            categoryLabel = "Prepaid",
-                            accountNumber = number.trim(),
-                            brand = inferredBrand,
-                            bbpsCategoryHint = "Mobile",
-                            customerMobile = number.trim(),
-                            lastAmount = amount,
-                            operatorId = operator.operatorId,
-                            operatorName = operator.operatorName,
-                            regionCode = resolvedRegion.orEmpty(),
-                            isNew = false,
-                            fromHistory = false,
-                            verifiedFromApi = true
-                        )
-                    )
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            lastRechargeResult = res.data,
-                            bannerMessage = if (res.data.status == Merchant247TxStatus.SUCCESS) {
-                                "Recharge of ₹${String.format(Locale.US, "%.0f", amount)} successful!"
-                            } else {
-                                "Recharge ${res.data.status.label}. ${res.message}".trim()
-                            }
-                        )
-                    }
-                }
-                is Merchant247Result.Error -> _uiState.update {
-                    it.copy(isLoading = false, errorMessage = res.message)
-                }
-            }
+            executePaymentWithWalletCheck(pending)
         }
     }
 
@@ -890,11 +872,16 @@ class Merchant247ViewModel(
                     val matchedBiller = if (!pendingId.isNullOrBlank()) {
                         mergedBillers.firstOrNull { it.billerId.equals(pendingId, ignoreCase = true) }
                     } else null
+                    val savedMatch = if (matchedBiller == null && !pendingId.isNullOrBlank()) {
+                        savedBillers.value.firstOrNull { it.billerId.equals(pendingId, ignoreCase = true) }
+                    } else null
                     val fallbackDirectBiller = if (matchedBiller == null && !pendingId.isNullOrBlank() && !isAppending) {
                         BbpsBiller(
                             billerId = pendingId,
-                            billerName = pendingId,
-                            categoryName = _uiState.value.selectedBbpsCategory?.name.orEmpty()
+                            billerName = savedMatch?.billerName?.ifBlank { pendingId } ?: pendingId,
+                            categoryName = savedMatch?.categoryLabel?.ifBlank { _uiState.value.selectedBbpsCategory?.name.orEmpty() }
+                                ?: _uiState.value.selectedBbpsCategory?.name.orEmpty(),
+                            logoUrl = savedMatch?.logoUrl.orEmpty()
                         )
                     } else null
                     val targetBiller = matchedBiller ?: fallbackDirectBiller
@@ -950,13 +937,21 @@ class Merchant247ViewModel(
                 is Merchant247Result.Success -> {
                     val info = res.data
                     val state = _uiState.value
+                    val enrichedLogoUrl = biller.logoUrl.ifBlank { info.logoUrl }
                     val resolvedBiller = if (
                         info.billerName.isNotBlank() &&
                         (biller.billerName.isBlank() || biller.billerName.equals(biller.billerId, ignoreCase = true))
                     ) {
-                        biller.copy(billerName = info.billerName, isAdhoc = info.billerAdhoc)
+                        biller.copy(
+                            billerName = info.billerName,
+                            isAdhoc = info.billerAdhoc,
+                            logoUrl = enrichedLogoUrl
+                        )
                     } else {
-                        biller.copy(isAdhoc = info.billerAdhoc)
+                        biller.copy(
+                            isAdhoc = info.billerAdhoc,
+                            logoUrl = enrichedLogoUrl
+                        )
                     }
                     _uiState.update {
                         it.copy(
@@ -1035,17 +1030,18 @@ class Merchant247ViewModel(
                                 PrefetchedBillItem(
                                     billerRecordId = savedRecord.id,
                                     billerId = biller.billerId,
-                                    billerName = biller.billerName,
+                                    billerName = biller.billerName.ifBlank { savedRecord.billerName },
                                     categoryLabel = savedRecord.categoryLabel,
                                     accountNumber = primaryAccount,
                                     paramName = primaryParamName,
                                     mobileNumber = normalizedMobile,
                                     customerName = fetched.customerName,
                                     billAmount = dueAmount,
-                                    dueDate = fetched.dueDate,
+                                    dueDate = Merchant247Validators.sanitizeBillDate(fetched.dueDate),
                                     billNumber = fetched.billNumber,
                                     requestId = fetched.requestId,
                                     brand = savedRecord.brand,
+                                    logoUrl = biller.logoUrl.ifBlank { savedRecord.logoUrl },
                                     isAdhoc = billerInfo?.billerAdhoc == true,
                                     rawBillerResponseJson = fetched.rawBillerResponseJson,
                                     rawAdditionalInfoJson = fetched.rawAdditionalInfoJson
@@ -1057,7 +1053,7 @@ class Merchant247ViewModel(
                         state.copy(
                             isLoading = false,
                             bbpsFetchResult = fetched,
-                            prefetchedBills = updatedPrefetched,
+                            prefetchedBills = Merchant247Validators.sortPrefetchedBillsByDueDate(updatedPrefetched),
                             bannerMessage = banner
                         )
                     }
@@ -1114,53 +1110,26 @@ class Merchant247ViewModel(
             baseRequestId
         }
         val isAdhoc = billerInfo?.billerAdhoc ?: biller.isAdhoc
+        val pending = PendingProviderPayment.BbpsBill(
+            billerAdhoc = isAdhoc,
+            billerId = biller.billerId,
+            billerName = biller.billerName,
+            categoryHintName = _uiState.value.selectedBbpsCategory?.name ?: biller.categoryName,
+            billerLogoUrl = biller.logoUrl,
+            mobileNumber = mobileNumber.trim(),
+            requestId = requestId,
+            amount = amount,
+            customerPan = customerPan,
+            params = params,
+            customerName = fetch?.customerName.orEmpty(),
+            dueDate = fetch?.dueDate.orEmpty(),
+            rawBillerResponseJson = fetch?.rawBillerResponseJson,
+            rawAdditionalInfoJson = fetch?.rawAdditionalInfoJson
+        )
 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, bannerMessage = null) }
-            when (
-                val res = repository.payBbpsBill(
-                    billerAdhoc = isAdhoc,
-                    billerId = biller.billerId,
-                    billerName = biller.billerName,
-                    mobileNumber = mobileNumber,
-                    requestId = requestId,
-                    amount = amount,
-                    customerPan = customerPan,
-                    params = params,
-                    rawBillerResponseJson = fetch?.rawBillerResponseJson,
-                    rawAdditionalInfoJson = fetch?.rawAdditionalInfoJson
-                )
-            ) {
-                is Merchant247Result.Success -> {
-                    rememberBbpsBillerFromParams(
-                        biller = biller,
-                        mobileNumber = mobileNumber,
-                        params = params,
-                        customerName = fetch?.customerName.orEmpty(),
-                        amount = amount,
-                        dueDate = fetch?.dueDate.orEmpty()
-                    )
-                    val paidAccount = params.entries.firstOrNull { it.value.isNotBlank() }?.value?.trim().orEmpty()
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            lastBbpsPaymentResult = res.data,
-                            prefetchedBills = it.prefetchedBills.filterNot { bill ->
-                                bill.billerId.equals(biller.billerId, ignoreCase = true) &&
-                                    bill.accountNumber.equals(paidAccount, ignoreCase = true)
-                            },
-                            bannerMessage = if (res.data.isAsyncAccepted) {
-                                "Payment received and processing. You can check status anytime."
-                            } else {
-                                "Bill payment ${res.data.status.label.lowercase()}!"
-                            }
-                        )
-                    }
-                }
-                is Merchant247Result.Error -> _uiState.update {
-                    it.copy(isLoading = false, errorMessage = res.message)
-                }
-            }
+            executePaymentWithWalletCheck(pending)
         }
     }
 
@@ -1189,6 +1158,7 @@ class Merchant247ViewModel(
             customerName = customerName,
             lastAmount = amount?.takeIf { it > 0.0 },
             lastDueDate = dueDate,
+            logoUrl = biller.logoUrl,
             isNew = false,
             fromHistory = false,
             verifiedFromApi = true
@@ -1313,30 +1283,20 @@ class Merchant247ViewModel(
             return
         }
         val referenceId = _uiState.value.offlineFetchResult?.referenceId
+        val pending = PendingProviderPayment.OfflineBbpsBill(
+            providerId = provider.id,
+            providerName = provider.name,
+            providerLogoUrl = provider.logoUrl,
+            categoryHintName = _uiState.value.selectedOfflineCategory?.name ?: provider.categoryName,
+            customerParams = customerParams,
+            amount = amount,
+            referenceId = referenceId,
+            latitude = latitude.ifBlank { DEFAULT_LATITUDE },
+            longitude = longitude.ifBlank { DEFAULT_LONGITUDE }
+        )
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, bannerMessage = null) }
-            when (
-                val res = repository.payOfflineBbpsBill(
-                    providerId = provider.id,
-                    providerName = provider.name,
-                    customerParams = customerParams,
-                    amount = amount,
-                    referenceId = referenceId,
-                    latitude = latitude.ifBlank { DEFAULT_LATITUDE },
-                    longitude = longitude.ifBlank { DEFAULT_LONGITUDE }
-                )
-            ) {
-                is Merchant247Result.Success -> _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        lastOfflinePaymentResult = res.data,
-                        bannerMessage = "Bill payment ${res.data.status.label.lowercase()}!"
-                    )
-                }
-                is Merchant247Result.Error -> _uiState.update {
-                    it.copy(isLoading = false, errorMessage = res.message)
-                }
-            }
+            executePaymentWithWalletCheck(pending)
         }
     }
 
@@ -1361,20 +1321,857 @@ class Merchant247ViewModel(
             _uiState.update { it.copy(errorMessage = validationError) }
             return
         }
+        val quoteAmount = _uiState.value.cibilQuote?.totalDebitAmountRupees ?: 0.0
+        val pending = PendingProviderPayment.CibilReport(
+            request = request,
+            amount = quoteAmount
+        )
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, bannerMessage = null) }
-            when (val res = repository.fetchCibilReport(request)) {
-                is Merchant247Result.Success -> _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        lastCibilResult = res.data,
-                        bannerMessage = res.data.reportSummary
+            executePaymentWithWalletCheck(pending)
+        }
+    }
+
+    // --- Local UPI App Checkout, Wallet Funding & Automatic Provider Execution ---
+
+    fun openWalletAddMoneySheet(suggestedAmount: Double = 500.0) {
+        val currentBalance = _uiState.value.walletBalance?.availableAmount ?: 0.0
+        val cleanAmount = suggestedAmount.coerceAtLeast(1.0)
+        _uiState.update {
+            it.copy(
+                errorMessage = null,
+                upiCheckoutSession = UpiWalletCheckoutSession(
+                    pendingPayment = PendingProviderPayment.WalletTopUpOnly(cleanAmount),
+                    currentWalletBalance = currentBalance,
+                    shortfallAmount = cleanAmount,
+                    selectedTopUpAmount = cleanAmount,
+                    stage = UpiCheckoutStage.SELECTING_APP
+                )
+            )
+        }
+        fetchWalletBalanceSilently()
+    }
+
+    fun selectUpiTopUpAmount(amount: Double) {
+        val session = _uiState.value.upiCheckoutSession ?: return
+        val cleanAmount = amount.coerceAtLeast(session.shortfallAmount.coerceAtLeast(1.0))
+        _uiState.update {
+            it.copy(
+                upiCheckoutSession = session.copy(
+                    selectedTopUpAmount = cleanAmount,
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
+    fun dismissUpiCheckoutSession() {
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                payingBillId = null,
+                upiCheckoutSession = null
+            )
+        }
+    }
+
+    fun launchUpiWalletPayment() {
+        val session = _uiState.value.upiCheckoutSession ?: return
+        val topUpAmount = session.selectedTopUpAmount.coerceAtLeast(1.0)
+        val serviceType = when (session.pendingPayment) {
+            is PendingProviderPayment.MobileRecharge,
+            is PendingProviderPayment.QuickRepeatRecharge -> "mobile_recharge"
+            is PendingProviderPayment.BbpsBill,
+            is PendingProviderPayment.PrefetchedBill -> "bbps"
+            is PendingProviderPayment.OfflineBbpsBill -> "offline_bbps"
+            is PendingProviderPayment.CibilReport -> "cibil"
+            is PendingProviderPayment.WalletTopUpOnly -> "wallet_topup"
+        }
+        val note = when (session.pendingPayment) {
+            is PendingProviderPayment.WalletTopUpOnly -> "FinMoney Pay Wallet Top-Up"
+            else -> "Wallet Load • ${session.pendingPayment.displayTitle}".take(72)
+        }
+
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    upiCheckoutSession = state.upiCheckoutSession?.copy(
+                        stage = UpiCheckoutStage.LAUNCHING_UPI_APP,
+                        errorMessage = null,
+                        statusMessage = "Connecting securely to Razorpay..."
                     )
+                )
+            }
+            val currentUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+            val customerPhone = _uiState.value.userDefaultMobile
+            val customerName = _uiState.value.userDefaultName.ifBlank { currentUser?.displayName.orEmpty() }
+            val customerEmail = currentUser?.email.orEmpty()
+
+            when (
+                val orderRes = repository.initiateWalletUpiTopUp(
+                    amount = topUpAmount,
+                    serviceType = serviceType,
+                    note = note,
+                    customerPhone = customerPhone,
+                    customerName = customerName,
+                    customerEmail = customerEmail
+                )
+            ) {
+                is Merchant247Result.Success -> {
+                    val order = orderRes.data
+                    _uiState.update { state ->
+                        state.copy(
+                            upiCheckoutSession = state.upiCheckoutSession?.copy(
+                                stage = UpiCheckoutStage.LAUNCHING_UPI_APP,
+                                activeOrder = order,
+                                isUpiConfigMissing = false,
+                                statusMessage = "Opening Razorpay secure checkout..."
+                            )
+                        )
+                    }
+                    val openResult = RazorpayCheckoutBridge.openCheckout(
+                        order = order,
+                        customerName = customerName,
+                        customerEmail = customerEmail,
+                        customerPhone = customerPhone,
+                        callback = object : RazorpayCheckoutBridge.ResultCallback {
+                            override fun onSuccess(
+                                razorpayPaymentId: String,
+                                razorpayOrderId: String,
+                                razorpaySignature: String
+                            ) {
+                                handleRazorpayCheckoutSuccess(
+                                    order = order,
+                                    razorpayPaymentId = razorpayPaymentId,
+                                    razorpayOrderId = razorpayOrderId,
+                                    razorpaySignature = razorpaySignature
+                                )
+                            }
+
+                            override fun onError(code: Int, description: String) {
+                                handleRazorpayCheckoutError(order = order, code = code, description = description)
+                            }
+                        }
+                    )
+                    if (openResult.isFailure) {
+                        handleUpiAppLaunchError(
+                            openResult.exceptionOrNull()?.localizedMessage ?: "Unable to open Razorpay checkout."
+                        )
+                    }
                 }
-                is Merchant247Result.Error -> _uiState.update {
-                    it.copy(isLoading = false, errorMessage = res.message)
+                is Merchant247Result.Error -> {
+                    _uiState.update { state ->
+                        state.copy(
+                            upiCheckoutSession = state.upiCheckoutSession?.copy(
+                                stage = UpiCheckoutStage.SELECTING_APP,
+                                isUpiConfigMissing = orderRes.isConfigMissing,
+                                statusMessage = null,
+                                errorMessage = orderRes.message
+                            )
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    fun handleRazorpayCheckoutSuccess(
+        order: UpiPaymentOrder,
+        razorpayPaymentId: String,
+        razorpayOrderId: String,
+        razorpaySignature: String
+    ) {
+        val latestSession = _uiState.value.upiCheckoutSession ?: return
+        verifyUpiAndCompletePendingPayment(
+            session = latestSession,
+            order = order,
+            callback = UpiCallbackResult.RazorpaySuccess(
+                txnRef = order.txnRef,
+                razorpayOrderId = razorpayOrderId.ifBlank { order.razorpayOrderId },
+                razorpayPaymentId = razorpayPaymentId,
+                razorpaySignature = razorpaySignature
+            )
+        )
+    }
+
+    fun handleRazorpayCheckoutError(
+        order: UpiPaymentOrder,
+        code: Int,
+        description: String
+    ) {
+        val latestSession = _uiState.value.upiCheckoutSession ?: return
+        if (code == com.razorpay.Checkout.PAYMENT_CANCELED) {
+            recoverGatewayOrderAfterReturn(
+                session = latestSession,
+                order = order,
+                callback = UpiCallbackResult.Cancelled(description)
+            )
+        } else {
+            _uiState.update { state ->
+                state.copy(
+                    upiCheckoutSession = state.upiCheckoutSession?.copy(
+                        stage = UpiCheckoutStage.FAILED,
+                        lastCallback = UpiCallbackResult.Failed(description, code.toString()),
+                        statusMessage = null,
+                        errorMessage = description
+                    )
+                )
+            }
+        }
+    }
+
+    fun handleUpiAppLaunchError(message: String) {
+        _uiState.update { state ->
+            state.copy(
+                upiCheckoutSession = state.upiCheckoutSession?.copy(
+                    stage = UpiCheckoutStage.FAILED,
+                    statusMessage = null,
+                    errorMessage = message
+                )
+            )
+        }
+    }
+
+    private fun recoverGatewayOrderAfterReturn(
+        session: UpiWalletCheckoutSession,
+        order: UpiPaymentOrder,
+        callback: UpiCallbackResult.Cancelled
+    ) {
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    upiCheckoutSession = state.upiCheckoutSession?.copy(
+                        stage = UpiCheckoutStage.VERIFYING_WALLET,
+                        lastCallback = callback,
+                        statusMessage = "Checking payment status with Razorpay...",
+                        errorMessage = null
+                    )
+                )
+            }
+            val requiredAmount = when (val p = session.pendingPayment) {
+                is PendingProviderPayment.WalletTopUpOnly -> order.amount
+                else -> p.amount
+            }
+            when (val statusRes = repository.checkWalletUpiOrderStatus(order, requiredAmount)) {
+                is Merchant247Result.Success -> {
+                    val data = statusRes.data
+                    data.wallet?.let { w -> _uiState.update { it.copy(walletBalance = w) } }
+                    if (data.paymentVerified) {
+                        verifyUpiAndCompletePendingPayment(
+                            session = session,
+                            order = order,
+                            callback = UpiCallbackResult.Success(
+                                txnRef = data.txnRef,
+                                upiTxnId = data.upiTxnId,
+                                approvalRef = data.approvalRef,
+                                responseCode = "00",
+                                rawResponse = ""
+                            )
+                        )
+                    } else {
+                        _uiState.update { state ->
+                            state.copy(
+                                upiCheckoutSession = state.upiCheckoutSession?.copy(
+                                    stage = UpiCheckoutStage.SELECTING_APP,
+                                    lastCallback = callback,
+                                    statusMessage = null,
+                                    errorMessage = "Payment was not completed (${data.orderStatus.ifBlank { "CANCELLED" }}). Retry below or tap Check Status if money was debited."
+                                )
+                            )
+                        }
+                    }
+                }
+                is Merchant247Result.Error -> {
+                    _uiState.update { state ->
+                        state.copy(
+                            upiCheckoutSession = state.upiCheckoutSession?.copy(
+                                stage = UpiCheckoutStage.SELECTING_APP,
+                                lastCallback = callback,
+                                statusMessage = null,
+                                errorMessage = callback.message
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun verifyUpiAndCompletePendingPayment(
+        session: UpiWalletCheckoutSession,
+        order: UpiPaymentOrder,
+        callback: UpiCallbackResult
+    ) {
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    upiCheckoutSession = state.upiCheckoutSession?.copy(
+                        stage = UpiCheckoutStage.VERIFYING_WALLET,
+                        lastCallback = callback,
+                        statusMessage = "Verifying payment with Razorpay & updating wallet...",
+                        errorMessage = null
+                    )
+                )
+            }
+
+            val requiredAmount = when (val p = session.pendingPayment) {
+                is PendingProviderPayment.WalletTopUpOnly -> order.amount
+                else -> p.amount
+            }
+
+            var lastConfirm: UpiWalletConfirmResult? = null
+            var confirmError: String? = null
+            val maxVerifyAttempts = 3
+            for (attempt in 1..maxVerifyAttempts) {
+                when (
+                    val res = repository.confirmWalletUpiTopUpAndVerify(
+                        order = order,
+                        callback = callback,
+                        requiredAmountForExecution = requiredAmount
+                    )
+                ) {
+                    is Merchant247Result.Success -> {
+                        lastConfirm = res.data
+                        res.data.wallet?.let { w ->
+                            _uiState.update { it.copy(walletBalance = w) }
+                        }
+                        if (res.data.walletFunded) break
+                    }
+                    is Merchant247Result.Error -> {
+                        confirmError = res.message
+                        break
+                    }
+                }
+                if (attempt < maxVerifyAttempts) {
+                    delay(900L)
+                }
+            }
+
+            if (confirmError != null) {
+                val isFailed = lastConfirm?.orderStatus in setOf("EXPIRED", "TERMINATED", "FAILED")
+                _uiState.update { state ->
+                    state.copy(
+                        upiCheckoutSession = state.upiCheckoutSession?.copy(
+                            stage = if (isFailed) UpiCheckoutStage.FAILED else UpiCheckoutStage.AWAITING_WALLET_SETTLEMENT,
+                            errorMessage = confirmError
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            val confirm = lastConfirm
+            if (confirm != null && !confirm.paymentVerified) {
+                _uiState.update { state ->
+                    state.copy(
+                        isLoading = false,
+                        payingBillId = null,
+                        upiCheckoutSession = state.upiCheckoutSession?.copy(
+                            stage = UpiCheckoutStage.AWAITING_WALLET_SETTLEMENT,
+                            lastCallback = callback,
+                            statusMessage = "Payment status: ${confirm.orderStatus.ifBlank { "PENDING" }}. Complete checkout in Razorpay or tap Check Payment Status once debited.",
+                            errorMessage = null
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            val latestBalance = confirm?.availableBalance ?: _uiState.value.walletBalance?.availableAmount ?: 0.0
+            val pending = session.pendingPayment
+            val refLabel = confirm?.utr?.takeIf { it.isNotBlank() }
+                ?: confirm?.upiTxnId?.takeIf { it.isNotBlank() }
+                ?: (callback as? UpiCallbackResult.RazorpaySuccess)?.razorpayPaymentId?.takeIf { it.isNotBlank() }
+                ?: (callback as? UpiCallbackResult.Success)?.upiTxnId?.takeIf { it.isNotBlank() }
+                ?: order.txnRef
+
+            if (pending is PendingProviderPayment.WalletTopUpOnly) {
+                if (confirm?.walletFunded == true) {
+                    _uiState.update { state ->
+                        state.copy(
+                            upiCheckoutSession = null,
+                            bannerMessage = "₹${String.format(Locale.US, "%.2f", order.amount)} added to wallet via Razorpay!"
+                        )
+                    }
+                } else {
+                    _uiState.update { state ->
+                        state.copy(
+                            upiCheckoutSession = state.upiCheckoutSession?.copy(
+                                stage = UpiCheckoutStage.AWAITING_WALLET_SETTLEMENT,
+                                currentWalletBalance = latestBalance,
+                                statusMessage = "Payment confirmed (Ref $refLabel). Tap Refresh Balance once your Merchant247 wallet reflects ₹${String.format(Locale.US, "%.2f", order.amount)}.",
+                                errorMessage = null
+                            )
+                        )
+                    }
+                }
+                return@launch
+            }
+
+            if (confirm?.walletFunded == true) {
+                _uiState.update { state ->
+                    state.copy(
+                        isLoading = true,
+                        upiCheckoutSession = state.upiCheckoutSession?.copy(
+                            stage = UpiCheckoutStage.COMPLETING_PROVIDER_PAYMENT,
+                            currentWalletBalance = latestBalance,
+                            statusMessage = "Wallet funded! Completing ${pending.displayTitle} with provider..."
+                        )
+                    )
+                }
+                executeProviderPayment(pending, fromUpiRetry = true)
+            } else {
+                _uiState.update { state ->
+                    state.copy(
+                        isLoading = false,
+                        payingBillId = null,
+                        upiCheckoutSession = state.upiCheckoutSession?.copy(
+                            stage = UpiCheckoutStage.AWAITING_WALLET_SETTLEMENT,
+                            currentWalletBalance = latestBalance,
+                            lastCallback = if (confirm != null && confirm.paymentVerified) {
+                                UpiCallbackResult.Success(
+                                    txnRef = confirm.txnRef,
+                                    upiTxnId = refLabel,
+                                    approvalRef = confirm.approvalRef,
+                                    responseCode = "00",
+                                    rawResponse = ""
+                                )
+                            } else callback,
+                            statusMessage = "Payment confirmed (Ref $refLabel). Waiting for wallet settlement to reflect ₹${String.format(Locale.US, "%.2f", requiredAmount)} before completing payment.",
+                            errorMessage = null
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryPendingProviderPayment() {
+        val session = _uiState.value.upiCheckoutSession ?: return
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    upiCheckoutSession = state.upiCheckoutSession?.copy(
+                        stage = UpiCheckoutStage.VERIFYING_WALLET,
+                        statusMessage = "Verifying Razorpay & wallet status...",
+                        errorMessage = null
+                    )
+                )
+            }
+
+            val pending = session.pendingPayment
+            val requiredAmount = when (pending) {
+                is PendingProviderPayment.WalletTopUpOnly -> session.activeOrder?.amount ?: session.selectedTopUpAmount
+                else -> pending.amount
+            }
+
+            val activeOrder = session.activeOrder
+            if (activeOrder != null) {
+                when (val pgStatus = repository.checkWalletUpiOrderStatus(activeOrder, requiredAmount)) {
+                    is Merchant247Result.Success -> {
+                        val res = pgStatus.data
+                        res.wallet?.let { w -> _uiState.update { it.copy(walletBalance = w) } }
+                        if (!res.paymentVerified) {
+                            _uiState.update { state ->
+                                state.copy(
+                                    upiCheckoutSession = state.upiCheckoutSession?.copy(
+                                        stage = UpiCheckoutStage.AWAITING_WALLET_SETTLEMENT,
+                                        statusMessage = "Razorpay order is still ${res.orderStatus.ifBlank { "PENDING" }}. Complete authorization or retry once debited.",
+                                        errorMessage = null
+                                    )
+                                )
+                            }
+                            return@launch
+                        }
+                    }
+                    is Merchant247Result.Error -> {
+                        _uiState.update { state ->
+                            state.copy(
+                                upiCheckoutSession = state.upiCheckoutSession?.copy(
+                                    stage = UpiCheckoutStage.AWAITING_WALLET_SETTLEMENT,
+                                    errorMessage = pgStatus.message
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+                }
+            }
+
+            val walletRes = repository.getWalletBalance()
+            if (walletRes is Merchant247Result.Success) {
+                _uiState.update { it.copy(walletBalance = walletRes.data) }
+            }
+            val avail = (walletRes as? Merchant247Result.Success)?.data?.availableAmount
+                ?: _uiState.value.walletBalance?.availableAmount
+                ?: 0.0
+            if (pending is PendingProviderPayment.WalletTopUpOnly) {
+                _uiState.update { state ->
+                    state.copy(
+                        upiCheckoutSession = if (avail > session.currentWalletBalance) null else state.upiCheckoutSession?.copy(
+                            stage = UpiCheckoutStage.AWAITING_WALLET_SETTLEMENT,
+                            currentWalletBalance = avail,
+                            statusMessage = "Current Merchant247 wallet balance: ₹${String.format(Locale.US, "%.2f", avail)}."
+                        ),
+                        bannerMessage = if (avail > session.currentWalletBalance) {
+                            "Wallet balance updated to ₹${String.format(Locale.US, "%.2f", avail)}!"
+                        } else null
+                    )
+                }
+                return@launch
+            }
+
+            if (walletRes is Merchant247Result.Success && avail + 0.001 < pending.amount) {
+                val newShortfall = (pending.amount - avail).coerceAtLeast(1.0)
+                _uiState.update { state ->
+                    state.copy(
+                        upiCheckoutSession = state.upiCheckoutSession?.copy(
+                            stage = UpiCheckoutStage.AWAITING_WALLET_SETTLEMENT,
+                            currentWalletBalance = avail,
+                            shortfallAmount = newShortfall,
+                            selectedTopUpAmount = newShortfall,
+                            errorMessage = "Wallet balance is ₹${String.format(Locale.US, "%.2f", avail)} (needs ₹${String.format(Locale.US, "%.2f", pending.amount)})."
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            _uiState.update { state ->
+                state.copy(
+                    isLoading = true,
+                    upiCheckoutSession = state.upiCheckoutSession?.copy(
+                        stage = UpiCheckoutStage.COMPLETING_PROVIDER_PAYMENT,
+                        currentWalletBalance = avail,
+                        statusMessage = "Completing ${pending.displayTitle} with provider..."
+                    )
+                )
+            }
+            executeProviderPayment(pending, fromUpiRetry = true)
+        }
+    }
+
+    private suspend fun executePaymentWithWalletCheck(pending: PendingProviderPayment) {
+        if (pending.amount > 0.0) {
+            when (val walletRes = repository.getWalletBalance()) {
+                is Merchant247Result.Success -> {
+                    val wallet = walletRes.data
+                    _uiState.update { it.copy(walletBalance = wallet) }
+                    if (wallet.availableAmount + 0.001 < pending.amount) {
+                        openUpiCheckoutSession(pending, wallet.availableAmount)
+                        return
+                    }
+                }
+                is Merchant247Result.Error -> Unit
+            }
+        }
+        executeProviderPayment(pending, fromUpiRetry = false)
+    }
+
+    private fun openUpiCheckoutSession(pending: PendingProviderPayment, availableBalance: Double) {
+        val neededTotal = if (pending.amount > 0.0) pending.amount else 50.0
+        val shortfall = (neededTotal - availableBalance).coerceAtLeast(1.0)
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                payingBillId = null,
+                errorMessage = null,
+                upiCheckoutSession = UpiWalletCheckoutSession(
+                    pendingPayment = pending,
+                    currentWalletBalance = availableBalance,
+                    shortfallAmount = shortfall,
+                    selectedTopUpAmount = shortfall,
+                    stage = UpiCheckoutStage.SELECTING_APP
+                )
+            )
+        }
+    }
+
+    private suspend fun executeProviderPayment(
+        pending: PendingProviderPayment,
+        fromUpiRetry: Boolean
+    ) {
+        when (pending) {
+            is PendingProviderPayment.MobileRecharge -> {
+                when (
+                    val res = repository.payMobileRecharge(
+                        operatorId = pending.operatorId,
+                        operatorName = pending.operatorName,
+                        number = pending.number,
+                        amount = pending.amount,
+                        regionCode = pending.regionCode
+                    )
+                ) {
+                    is Merchant247Result.Success -> {
+                        val inferredBrand = HistoricalBillerExtractor.inferBrandFromText(pending.operatorName)
+                            ?.takeIf { it.isMobileRecharge } ?: SavedBillerBrand.MOBILE_PREPAID
+                        savedBillerStore.upsert(
+                            SavedBillerRecord(
+                                nickname = pending.operatorName,
+                                categoryLabel = "Prepaid",
+                                accountNumber = pending.number,
+                                brand = inferredBrand,
+                                bbpsCategoryHint = "Mobile",
+                                customerMobile = pending.number,
+                                lastAmount = pending.amount,
+                                operatorId = pending.operatorId,
+                                operatorName = pending.operatorName,
+                                regionCode = pending.regionCode.orEmpty(),
+                                logoUrl = pending.operatorLogoUrl,
+                                isNew = false,
+                                fromHistory = false,
+                                verifiedFromApi = true
+                            )
+                        )
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                payingBillId = null,
+                                upiCheckoutSession = null,
+                                lastRechargeResult = res.data,
+                                bannerMessage = if (res.data.status == Merchant247TxStatus.SUCCESS) {
+                                    "Recharge of ₹${String.format(Locale.US, "%.0f", pending.amount)} successful!"
+                                } else {
+                                    "Recharge ${res.data.status.label}. ${res.message}".trim()
+                                }
+                            )
+                        }
+                        fetchWalletBalanceSilently()
+                    }
+                    is Merchant247Result.Error -> handleProviderExecutionError(pending, res, fromUpiRetry)
+                }
+            }
+
+            is PendingProviderPayment.QuickRepeatRecharge -> {
+                when (
+                    val res = repository.payMobileRecharge(
+                        operatorId = pending.operatorId,
+                        operatorName = pending.operatorName,
+                        number = pending.number,
+                        amount = pending.amount,
+                        regionCode = pending.biller.regionCode.takeIf { it.isNotBlank() }
+                    )
+                ) {
+                    is Merchant247Result.Success -> {
+                        savedBillerStore.upsert(
+                            pending.biller.copy(
+                                operatorId = pending.operatorId,
+                                operatorName = pending.operatorName,
+                                lastAmount = pending.amount,
+                                isNew = false,
+                                fromHistory = false,
+                                verifiedFromApi = true
+                            )
+                        )
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                payingBillId = null,
+                                upiCheckoutSession = null,
+                                lastRechargeResult = res.data,
+                                bannerMessage = if (res.data.status == Merchant247TxStatus.SUCCESS) {
+                                    "Recharged ${pending.number} with ₹${String.format(Locale.US, "%.0f", pending.amount)}!"
+                                } else {
+                                    "Recharge submitted (${res.data.status.label}) for ${pending.number}."
+                                }
+                            )
+                        }
+                        fetchWalletBalanceSilently()
+                    }
+                    is Merchant247Result.Error -> handleProviderExecutionError(pending, res, fromUpiRetry)
+                }
+            }
+
+            is PendingProviderPayment.BbpsBill -> {
+                when (
+                    val res = repository.payBbpsBill(
+                        billerAdhoc = pending.billerAdhoc,
+                        billerId = pending.billerId,
+                        billerName = pending.billerName,
+                        mobileNumber = pending.mobileNumber,
+                        requestId = pending.requestId,
+                        amount = pending.amount,
+                        customerPan = pending.customerPan,
+                        params = pending.params,
+                        rawBillerResponseJson = pending.rawBillerResponseJson,
+                        rawAdditionalInfoJson = pending.rawAdditionalInfoJson
+                    )
+                ) {
+                    is Merchant247Result.Success -> {
+                        rememberBbpsBillerFromParams(
+                            biller = BbpsBiller(
+                                billerId = pending.billerId,
+                                billerName = pending.billerName,
+                                categoryName = pending.categoryHintName,
+                                isAdhoc = pending.billerAdhoc,
+                                logoUrl = pending.billerLogoUrl
+                            ),
+                            mobileNumber = pending.mobileNumber,
+                            params = pending.params,
+                            customerName = pending.customerName,
+                            amount = pending.amount,
+                            dueDate = pending.dueDate
+                        )
+                        val paidAccount = pending.params.entries.firstOrNull { it.value.isNotBlank() }?.value?.trim().orEmpty()
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                payingBillId = null,
+                                upiCheckoutSession = null,
+                                lastBbpsPaymentResult = res.data,
+                                prefetchedBills = it.prefetchedBills.filterNot { bill ->
+                                    bill.billerId.equals(pending.billerId, ignoreCase = true) &&
+                                        bill.accountNumber.equals(paidAccount, ignoreCase = true)
+                                },
+                                bannerMessage = if (res.data.isAsyncAccepted) {
+                                    "Payment received and processing. You can check status anytime."
+                                } else {
+                                    "Bill payment ${res.data.status.label.lowercase()}!"
+                                }
+                            )
+                        }
+                        fetchWalletBalanceSilently()
+                    }
+                    is Merchant247Result.Error -> handleProviderExecutionError(pending, res, fromUpiRetry)
+                }
+            }
+
+            is PendingProviderPayment.PrefetchedBill -> {
+                val bill = pending.bill
+                when (
+                    val res = repository.payBbpsBill(
+                        billerAdhoc = bill.isAdhoc,
+                        billerId = bill.billerId,
+                        billerName = bill.billerName,
+                        mobileNumber = bill.mobileNumber,
+                        requestId = bill.requestId,
+                        amount = bill.billAmount,
+                        customerPan = null,
+                        params = mapOf(bill.paramName to bill.accountNumber),
+                        rawBillerResponseJson = bill.rawBillerResponseJson,
+                        rawAdditionalInfoJson = bill.rawAdditionalInfoJson
+                    )
+                ) {
+                    is Merchant247Result.Success -> {
+                        _uiState.update { state ->
+                            state.copy(
+                                isLoading = false,
+                                payingBillId = null,
+                                upiCheckoutSession = null,
+                                lastBbpsPaymentResult = res.data,
+                                prefetchedBills = state.prefetchedBills.filterNot { it.billerRecordId == bill.billerRecordId },
+                                bannerMessage = if (res.data.status == Merchant247TxStatus.SUCCESS) {
+                                    "Paid ₹${String.format(Locale.US, "%.2f", bill.billAmount)} for ${bill.billerName}!"
+                                } else {
+                                    "Payment submitted (${res.data.status.label}) for ${bill.billerName}."
+                                }
+                            )
+                        }
+                        fetchWalletBalanceSilently()
+                    }
+                    is Merchant247Result.Error -> handleProviderExecutionError(pending, res, fromUpiRetry)
+                }
+            }
+
+            is PendingProviderPayment.OfflineBbpsBill -> {
+                when (
+                    val res = repository.payOfflineBbpsBill(
+                        providerId = pending.providerId,
+                        providerName = pending.providerName,
+                        customerParams = pending.customerParams,
+                        amount = pending.amount,
+                        referenceId = pending.referenceId,
+                        latitude = pending.latitude,
+                        longitude = pending.longitude
+                    )
+                ) {
+                    is Merchant247Result.Success -> {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                payingBillId = null,
+                                upiCheckoutSession = null,
+                                lastOfflinePaymentResult = res.data,
+                                bannerMessage = "Bill payment ${res.data.status.label.lowercase()}!"
+                            )
+                        }
+                        fetchWalletBalanceSilently()
+                    }
+                    is Merchant247Result.Error -> handleProviderExecutionError(pending, res, fromUpiRetry)
+                }
+            }
+
+            is PendingProviderPayment.CibilReport -> {
+                when (val res = repository.fetchCibilReport(pending.request)) {
+                    is Merchant247Result.Success -> {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                payingBillId = null,
+                                upiCheckoutSession = null,
+                                lastCibilResult = res.data,
+                                bannerMessage = res.data.reportSummary
+                            )
+                        }
+                        fetchWalletBalanceSilently()
+                    }
+                    is Merchant247Result.Error -> handleProviderExecutionError(pending, res, fromUpiRetry)
+                }
+            }
+
+            is PendingProviderPayment.WalletTopUpOnly -> {
+                _uiState.update { it.copy(isLoading = false, payingBillId = null, upiCheckoutSession = null) }
+            }
+        }
+    }
+
+    private suspend fun handleProviderExecutionError(
+        pending: PendingProviderPayment,
+        error: Merchant247Result.Error,
+        fromUpiRetry: Boolean
+    ) {
+        if (repository.isInsufficientWalletBalanceError(error.message, error.httpCode)) {
+            val walletRes = repository.getWalletBalance()
+            val avail = (walletRes as? Merchant247Result.Success)?.data?.availableAmount
+                ?: _uiState.value.walletBalance?.availableAmount
+                ?: 0.0
+            if (walletRes is Merchant247Result.Success) {
+                _uiState.update { it.copy(walletBalance = walletRes.data) }
+            }
+            if (!fromUpiRetry) {
+                openUpiCheckoutSession(pending, avail)
+                return
+            } else {
+                val shortfall = (pending.amount - avail).coerceAtLeast(1.0)
+                _uiState.update { state ->
+                    state.copy(
+                        isLoading = false,
+                        payingBillId = null,
+                        upiCheckoutSession = state.upiCheckoutSession?.copy(
+                            stage = UpiCheckoutStage.AWAITING_WALLET_SETTLEMENT,
+                            currentWalletBalance = avail,
+                            shortfallAmount = shortfall,
+                            selectedTopUpAmount = shortfall,
+                            errorMessage = error.message
+                        )
+                    )
+                }
+                return
+            }
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                isLoading = false,
+                payingBillId = null,
+                upiCheckoutSession = if (fromUpiRetry) {
+                    state.upiCheckoutSession?.copy(
+                        stage = UpiCheckoutStage.FAILED,
+                        errorMessage = error.message
+                    )
+                } else null,
+                errorMessage = if (fromUpiRetry) null else error.message
+            )
         }
     }
 
@@ -1444,8 +2241,9 @@ class Merchant247ViewModel(
     }
 
     companion object {
-        private const val PREFETCH_TTL_MS = 15L * 60L * 1000L
+        private const val PREFETCH_TTL_MS = 10L * 60L * 1000L
         private const val MAX_CONCURRENT_PREFETCH = 4
+        private const val MAX_PREFETCH_BILLERS = 20
         private const val DEFAULT_LATITUDE = "17.3850"
         private const val DEFAULT_LONGITUDE = "78.4867"
     }

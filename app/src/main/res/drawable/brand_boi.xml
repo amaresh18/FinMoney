@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic Bank of India (BOI) navy disc + saffron/orange 5-pointed star -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <path
+        android:fillColor="#FF004B8D"
+        android:pathData="M24,6 A18,18 0 1,0 24,42 A18,18 0 1,0 24,6 Z" />
+    <path
+        android:fillColor="#FFF37021"
+        android:pathData="M24,11 L27.6,20.2 L37.4,20.8 L29.8,26.8 L32.2,36.2 L24,30.8 L15.8,36.2 L18.2,26.8 L10.6,20.8 L20.4,20.2 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M24,19.5 L25.8,23.2 L29.8,23.7 L26.9,26.4 L27.6,30.2 L24,28.3 L20.4,30.2 L21.1,26.4 L18.2,23.7 L22.2,23.2 Z" />
+</vector>

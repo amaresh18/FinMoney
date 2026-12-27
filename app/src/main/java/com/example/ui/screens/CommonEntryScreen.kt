@@ -42,8 +42,11 @@ import com.example.data.model.CustomCategory
 import com.example.data.model.CustomExpenseTag
 import com.example.data.model.DebitCategory
 import com.example.data.model.DebitItem
+import com.example.data.model.IncomeSource
+import com.example.data.model.getDisplayTitle
 import com.example.ui.components.AddCustomExpenseTagDialog
 import com.example.ui.components.CategoryMeta
+import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.entry.*
 import com.example.ui.theme.*
 
@@ -62,9 +65,15 @@ fun CommonEntryScreen(
     onSaveCustomExpenseTag: (name: String, iconName: String, colorHex: String) -> Unit = { _, _, _ -> },
     onSaveExpense: (DebitItem) -> Unit,
     onSaveIncome: (CommonIncomePayload) -> Unit,
+    editingDebit: DebitItem? = null,
+    editingIncome: IncomeSource? = null,
+    onUpdateIncome: ((id: String, payload: CommonIncomePayload) -> Unit)? = null,
+    onDeleteExpense: ((DebitItem) -> Unit)? = null,
+    onDeleteIncome: ((IncomeSource) -> Unit)? = null,
     onClose: () -> Unit
 ) {
     BackHandler { onClose() }
+    val isEditMode = editingDebit != null || editingIncome != null
 
     val allExpenseCategories = remember(customCategories) {
         CommonEntryValidator.standardExpenseCategories(customCategories)
@@ -107,18 +116,23 @@ fun CommonEntryScreen(
             .take(10)
     }
 
-    var formState by remember(initialEntryType, month, year) {
+    var formState by remember(initialEntryType, month, year, editingDebit?.id, editingIncome?.id) {
         mutableStateOf(
-            CommonEntryFormState(
-                entryType = initialEntryType,
-                selectedDateMillis = CommonEntryValidator.defaultDateMillisForMonthYear(month, year)
-            )
+            when {
+                editingDebit != null -> CommonEntryValidator.fromDebitItem(editingDebit)
+                editingIncome != null -> CommonEntryValidator.fromIncomeSource(editingIncome, month, year)
+                else -> CommonEntryFormState(
+                    entryType = initialEntryType,
+                    selectedDateMillis = CommonEntryValidator.defaultDateMillisForMonthYear(month, year)
+                )
+            }
         )
     }
     var validationErrors by remember { mutableStateOf(CommonEntryValidationErrors()) }
     var showAllCategories by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showAddCustomTagDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var savedCountInSession by remember { mutableIntStateOf(0) }
     var lastSavedBanner by remember { mutableStateOf<String?>(null) }
 
@@ -148,7 +162,7 @@ fun CommonEntryScreen(
     }
 
     fun submitEntry(addAnother: Boolean) {
-        when (val result = CommonEntryValidator.validateAndBuild(formState)) {
+        when (val result = CommonEntryValidator.validateAndBuild(formState, editingDebit = editingDebit)) {
             is CommonEntryBuildResult.Invalid -> {
                 validationErrors = result.errors
                 lastSavedBanner = null
@@ -156,7 +170,7 @@ fun CommonEntryScreen(
             is CommonEntryBuildResult.ValidExpense -> {
                 validationErrors = CommonEntryValidationErrors()
                 onSaveExpense(result.item)
-                if (addAnother) {
+                if (addAnother && !isEditMode) {
                     savedCountInSession += 1
                     lastSavedBanner = "Saved expense \"${result.item.title}\" ($currencySymbol${formatCompactAmount(result.item.amount)})"
                     formState = CommonEntryValidator.resetAfterSaveKeepContext(formState)
@@ -166,8 +180,12 @@ fun CommonEntryScreen(
             }
             is CommonEntryBuildResult.ValidIncome -> {
                 validationErrors = CommonEntryValidationErrors()
-                onSaveIncome(result.payload)
-                if (addAnother) {
+                if (editingIncome != null && onUpdateIncome != null) {
+                    onUpdateIncome(editingIncome.id, result.payload)
+                } else {
+                    onSaveIncome(result.payload)
+                }
+                if (addAnother && !isEditMode) {
                     savedCountInSession += 1
                     lastSavedBanner = "Saved income \"${result.payload.title}\" ($currencySymbol${formatCompactAmount(result.payload.amount)})"
                     formState = CommonEntryValidator.resetAfterSaveKeepContext(formState)
@@ -235,7 +253,11 @@ fun CommonEntryScreen(
                                 }
                                 Column {
                                     Text(
-                                        text = stringResource(R.string.common_entry_title),
+                                        text = when {
+                                            editingDebit != null -> stringResource(R.string.common_entry_edit_expense_title)
+                                            editingIncome != null -> stringResource(R.string.common_entry_edit_income_title)
+                                            else -> stringResource(R.string.common_entry_title)
+                                        },
                                         style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = Color.White,
@@ -243,7 +265,11 @@ fun CommonEntryScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = stringResource(R.string.common_entry_subtitle),
+                                        text = when {
+                                            editingDebit != null -> stringResource(R.string.common_entry_edit_expense_subtitle)
+                                            editingIncome != null -> stringResource(R.string.common_entry_edit_income_subtitle)
+                                            else -> stringResource(R.string.common_entry_subtitle)
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White.copy(alpha = 0.78f),
                                         maxLines = 1,
@@ -251,7 +277,24 @@ fun CommonEntryScreen(
                                     )
                                 }
                             }
-                            if (savedCountInSession > 0) {
+                            val canDelete = (editingDebit != null && onDeleteExpense != null) ||
+                                (editingIncome != null && onDeleteIncome != null)
+                            if (canDelete) {
+                                IconButton(
+                                    onClick = { showDeleteConfirmDialog = true },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.14f))
+                                        .testTag("common_entry_delete_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = if (isIncome) "Delete income" else "Delete expense",
+                                        tint = Color.White
+                                    )
+                                }
+                            } else if (savedCountInSession > 0) {
                                 Surface(
                                     shape = RoundedCornerShape(20.dp),
                                     color = Color.White.copy(alpha = 0.18f)
@@ -267,15 +310,17 @@ fun CommonEntryScreen(
                             }
                         }
 
-                        // Expense / Income Segmented Switcher
-                        EntryTypeSegmentedControl(
-                            selectedType = formState.entryType,
-                            onSelectType = { newType ->
-                                formState = CommonEntryValidator.switchEntryType(formState, newType)
-                                validationErrors = CommonEntryValidationErrors()
-                                lastSavedBanner = null
-                            }
-                        )
+                        // Expense / Income Segmented Switcher (add mode only)
+                        if (!isEditMode) {
+                            EntryTypeSegmentedControl(
+                                selectedType = formState.entryType,
+                                onSelectType = { newType ->
+                                    formState = CommonEntryValidator.switchEntryType(formState, newType)
+                                    validationErrors = CommonEntryValidationErrors()
+                                    lastSavedBanner = null
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -867,24 +912,46 @@ fun CommonEntryScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                OutlinedButton(
-                                    onClick = { submitEntry(addAnother = true) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 50.dp)
-                                        .testTag("common_entry_save_another_button"),
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.2.dp, ctaColor.copy(alpha = 0.5f)),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ctaColor),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.common_entry_save_and_another),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                if (isEditMode) {
+                                    OutlinedButton(
+                                        onClick = onClose,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 50.dp)
+                                            .testTag("common_entry_cancel_button"),
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.2.dp, ctaColor.copy(alpha = 0.5f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ctaColor),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.common_entry_cancel),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { submitEntry(addAnother = true) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 50.dp)
+                                            .testTag("common_entry_save_another_button"),
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.2.dp, ctaColor.copy(alpha = 0.5f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ctaColor),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.common_entry_save_and_another),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
 
                                 Button(
@@ -907,8 +974,12 @@ fun CommonEntryScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (isIncome) stringResource(R.string.common_entry_save_income)
-                                        else stringResource(R.string.common_entry_save_expense),
+                                        text = when {
+                                            editingIncome != null -> stringResource(R.string.common_entry_update_income)
+                                            editingDebit != null -> stringResource(R.string.common_entry_update_expense)
+                                            isIncome -> stringResource(R.string.common_entry_save_income)
+                                            else -> stringResource(R.string.common_entry_save_expense)
+                                        },
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1,
@@ -964,6 +1035,32 @@ fun CommonEntryScreen(
                 showAddCustomTagDialog = false
             }
         )
+    }
+
+    if (showDeleteConfirmDialog) {
+        if (editingDebit != null && onDeleteExpense != null) {
+            ConfirmDeleteDialog(
+                title = "Delete expense?",
+                message = "Remove \"${editingDebit.getDisplayTitle()}\"? This cannot be undone.",
+                onDismiss = { showDeleteConfirmDialog = false },
+                onConfirm = {
+                    showDeleteConfirmDialog = false
+                    onDeleteExpense(editingDebit)
+                    onClose()
+                }
+            )
+        } else if (editingIncome != null && onDeleteIncome != null) {
+            ConfirmDeleteDialog(
+                title = "Delete income?",
+                message = "Remove \"${editingIncome.title.ifBlank { editingIncome.name }}\" from this month? This cannot be undone.",
+                onDismiss = { showDeleteConfirmDialog = false },
+                onConfirm = {
+                    showDeleteConfirmDialog = false
+                    onDeleteIncome(editingIncome)
+                    onClose()
+                }
+            )
+        }
     }
 }
 

@@ -4,6 +4,8 @@ import com.example.data.model.CustomCategory
 import com.example.data.model.DebitCategory
 import com.example.data.model.DebitItem
 import com.example.data.model.IncomeCategory
+import com.example.data.model.IncomeSource
+import com.example.data.model.getTagList
 import com.example.ui.components.CategoryMeta
 import com.example.ui.components.isDueDateExpenseCategory
 import com.example.ui.components.isLoanOrEmi
@@ -212,6 +214,93 @@ object CommonEntryValidator {
         return targetCal.timeInMillis
     }
 
+    fun formatAmountInput(value: Double): String {
+        if (value <= 0.0 || value.isNaN() || value.isInfinite()) return ""
+        return if (value % 1.0 == 0.0) {
+            value.toLong().toString()
+        } else {
+            "%.2f".format(Locale.US, value).trimEnd('0').trimEnd('.')
+        }
+    }
+
+    fun fromDebitItem(item: DebitItem): CommonEntryFormState {
+        val isCustom = item.category.equals(DebitCategory.CUSTOM.name, ignoreCase = true)
+        val categoryKey = when {
+            isCustom -> DebitCategory.CUSTOM.name
+            item.category.isNotBlank() -> item.category
+            else -> DebitCategory.GENERAL.name
+        }
+        val customName = if (isCustom) item.customCategoryName else ""
+        val fallbackLabel = if (isCustom) customName.ifBlank { "Custom" } else categoryKey
+        val itemMillis = item.dueDate?.takeIf { it > 0L }
+            ?: item.paidDateTimestamp?.takeIf { it > 0L }
+            ?: item.createdAt.takeIf { it > 0L }
+            ?: Calendar.getInstance().apply {
+                set(Calendar.YEAR, item.year)
+                set(Calendar.MONTH, (item.month - 1).coerceIn(0, 11))
+                val maxDay = getActualMaximum(Calendar.DAY_OF_MONTH)
+                set(Calendar.DAY_OF_MONTH, item.dueDateDay.coerceIn(1, maxDay))
+                set(Calendar.HOUR_OF_DAY, 12)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+
+        val paymentMethod = when {
+            item.isPaidViaCreditCard -> ExpensePaymentMethod.CREDIT_CARD
+            item.isPaidViaDebitCard -> ExpensePaymentMethod.DEBIT_CARD
+            else -> ExpensePaymentMethod.BANK_OR_UPI
+        }
+        val interestVal = if (item.interestRate > 0.0) item.interestRate else item.interestRatePercent
+
+        val resolvedTitle = item.title.trim().takeUnless {
+            it.isBlank() || it.equals(fallbackLabel, ignoreCase = true) && customName.isBlank() && item.category.equals(DebitCategory.GENERAL.name, ignoreCase = true)
+        } ?: item.title
+
+        return CommonEntryFormState(
+            entryType = CommonEntryType.EXPENSE,
+            amountText = formatAmountInput(item.amount),
+            titleText = resolvedTitle,
+            selectedDateMillis = itemMillis,
+            isRecurring = item.isRecurring,
+            expenseCategoryKey = categoryKey,
+            customCategoryName = customName,
+            expenseTags = item.getTagList(),
+            expenseIsPaid = item.isPaid,
+            paymentMethod = paymentMethod,
+            expenseNotes = item.notes,
+            principalAmountText = formatAmountInput(item.principalAmount),
+            interestRateText = formatAmountInput(interestVal),
+            totalTenureMonthsText = if (item.totalTenureMonths > 0) item.totalTenureMonths.toString() else "",
+            currentMonthTenureText = if (item.currentMonthTenure > 0) item.currentMonthTenure.toString() else "1"
+        )
+    }
+
+    fun fromIncomeSource(
+        source: IncomeSource,
+        fallbackMonth: Int,
+        fallbackYear: Int,
+        nowMillis: Long = System.currentTimeMillis()
+    ): CommonEntryFormState {
+        val targetMonth = source.sourceMonth.takeIf { it in 1..12 } ?: fallbackMonth
+        val targetYear = source.sourceYear.takeIf { it > 0 } ?: fallbackYear
+        val itemMillis = source.receivedDateTimestamp?.takeIf { it > 0L }
+            ?: defaultDateMillisForMonthYear(targetMonth, targetYear, nowMillis)
+        val matchedCategory = IncomeCategory.entries.find {
+            it.name.equals(source.category.trim(), ignoreCase = true)
+        } ?: IncomeCategory.OTHER
+
+        return CommonEntryFormState(
+            entryType = CommonEntryType.INCOME,
+            amountText = formatAmountInput(source.amount),
+            titleText = source.title.ifBlank { source.name },
+            selectedDateMillis = itemMillis,
+            isRecurring = source.isRecurring,
+            incomeCategory = matchedCategory,
+            incomeIsReceived = source.isReceived
+        )
+    }
+
     fun switchEntryType(state: CommonEntryFormState, newType: CommonEntryType): CommonEntryFormState {
         if (state.entryType == newType) return state
         return state.copy(entryType = newType)
@@ -299,7 +388,8 @@ object CommonEntryValidator {
 
     fun validateAndBuild(
         state: CommonEntryFormState,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        editingDebit: DebitItem? = null
     ): CommonEntryBuildResult {
         val errors = validate(state)
         if (errors.hasErrors) {
@@ -352,9 +442,9 @@ object CommonEntryValidator {
         val rateValue = if (isLoan) (state.interestRateText.trim().toDoubleOrNull() ?: 0.0) else 0.0
 
         val item = DebitItem(
-            id = 0L,
-            userId = "",
-            cloudId = "",
+            id = editingDebit?.id ?: 0L,
+            userId = editingDebit?.userId ?: "",
+            cloudId = editingDebit?.cloudId ?: "",
             month = month,
             year = year,
             monthYear = "$year-${if (month < 10) "0$month" else "$month"}",
@@ -377,7 +467,7 @@ object CommonEntryValidator {
             totalTenureMonths = if (isLoan) (state.totalTenureMonthsText.trim().toIntOrNull() ?: 0) else 0,
             currentMonthTenure = if (isLoan) (state.currentMonthTenureText.trim().toIntOrNull() ?: 1) else 0,
             isRecurring = state.isRecurring || isChit || isLoan,
-            createdAt = nowMillis
+            createdAt = editingDebit?.createdAt ?: nowMillis
         )
         return CommonEntryBuildResult.ValidExpense(item)
     }

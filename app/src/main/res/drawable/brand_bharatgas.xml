@@ -1,0 +1,25 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic Domestic Bharatgas yellow disc with royal blue ring & dual flame/wave emblem -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <!-- Bright Bharatgas yellow badge -->
+    <path
+        android:fillColor="#FFFFDF00"
+        android:pathData="M24,6 A18,18 0 1,0 24,42 A18,18 0 1,0 24,6 Z" />
+    <!-- Royal blue top arc & flame swirl -->
+    <path
+        android:fillColor="#FF0055A5"
+        android:pathData="M24,9.5 A14.5,14.5 0 1,0 24,38.5 A14.5,14.5 0 1,0 24,9.5 Z M24,12.5 A11.5,11.5 0 1,1 24,35.5 A11.5,11.5 0 1,1 24,12.5 Z" />
+    <!-- Center stylized 'BG' flame drop in royal blue -->
+    <path
+        android:fillColor="#FF0055A5"
+        android:pathData="M24,15.5 C27.5,19.5 29.5,22.8 29.5,26.2 C29.5,29.8 27.0,32.2 24,32.2 C21.0,32.2 18.5,29.8 18.5,26.2 C18.5,22.8 20.5,19.5 24,15.5 Z" />
+    <path
+        android:fillColor="#FFFFDF00"
+        android:pathData="M24,22.5 C25.5,24.2 26.2,25.6 26.2,27.0 C26.2,28.4 25.2,29.4 24,29.4 C22.8,29.4 21.8,28.4 21.8,27.0 C21.8,25.6 22.5,24.2 24,22.5 Z" />
+</vector>

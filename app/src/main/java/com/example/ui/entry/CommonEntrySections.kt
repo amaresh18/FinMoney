@@ -369,9 +369,10 @@ internal fun ExpenseTagsSection(
     onOpenAddCustomTag: () -> Unit
 ) {
     val suggestedTags = (
-        customExpenseTags.map { it.name.trim() } +
+        selectedTags.map { it.removePrefix("#").trim() } +
+            customExpenseTags.map { it.name.trim() } +
             getAlignedTagsForCategory(categoryKey)
-        ).filter { it.isNotBlank() }.distinct()
+        ).filter { it.isNotBlank() }.distinctBy { it.lowercase() }
 
     EntrySectionCard(
         title = "Subcategory Tags",

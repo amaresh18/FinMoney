@@ -2129,13 +2129,19 @@ class Merchant247IntegrationTest {
         composeTestRule.onNodeWithTag("m247_recharge_fastag").assertIsDisplayed()
         composeTestRule.onNodeWithTag("m247_service_${Merchant247ServiceType.CIBIL_REPORT.id}").assertIsDisplayed()
 
-        // Positive 3: All 4 Pay Bills first-row bento services render side-by-side
+        // Positive 3: Airtel-inspired 3-column Pay Bills animated showcase rows render & scroll cleanly
         composeTestRule.onNodeWithTag("m247_hub_list")
             .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bill_electricity"))
         composeTestRule.onNodeWithTag("m247_bill_electricity").assertIsDisplayed()
         composeTestRule.onNodeWithTag("m247_bill_lpg").assertIsDisplayed()
         composeTestRule.onNodeWithTag("m247_bill_credit_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bill_postpaid"))
         composeTestRule.onNodeWithTag("m247_bill_postpaid").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_bill_broadband").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bill_subscriptions"))
+        composeTestRule.onNodeWithTag("m247_bill_subscriptions").assertIsDisplayed()
 
         // Negative: Unmatched query displays graceful empty state with Browse All Billers CTA
         composeTestRule.onNodeWithTag("m247_hub_list")
@@ -2157,5 +2163,481 @@ class Merchant247IntegrationTest {
         composeTestRule.waitForIdle()
         assertEquals(Merchant247ServiceType.BBPS, vm.uiState.value.activeService)
         assertEquals("FASTag", vm.uiState.value.pendingBbpsCategoryHint)
+    }
+
+    @Test
+    fun originalBrandLogos_resolveAllProvidersAndParseApiLogoUrlsAndRenderUi() {
+        // 1. Positive resolution across FASTag, Electricity Boards, Banks/Cards, Telecom, DTH, Gas, Insurance, OTT & Civic
+        assertEquals(R.drawable.brand_fastag_nhai, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("FASTag"))
+        assertEquals(R.drawable.brand_hdfc, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("HDFC Bank FASTag", "FASTag"))
+        assertEquals(R.drawable.brand_icici, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("ICICI FASTag", "FASTag"))
+        assertEquals(R.drawable.brand_idbi, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("IDBI Bank FASTag", "FASTag"))
+        assertEquals(R.drawable.brand_indian_bank, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Indian Bank FASTag", "FASTag"))
+        assertEquals(R.drawable.brand_bom, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Bank of Maharashtra FASTag", "FASTag"))
+        assertEquals(R.drawable.brand_bandhan, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Bandhan Bank FASTag", "FASTag"))
+        assertEquals(R.drawable.brand_cub, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("CUB FASTag", "FASTag"))
+        assertEquals(R.drawable.brand_equitas, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Equitas Small Finance Bank FASTag", "FASTag"))
+        assertEquals(R.drawable.brand_eroute, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("EROUTE (Omnicard)", "FASTag"))
+        assertEquals(R.drawable.brand_blackbuck, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("BlackBuck FASTag", "FASTag"))
+
+        assertEquals(R.drawable.brand_bescom, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("BESCOM Bangalore", "Electricity"))
+        assertEquals(R.drawable.brand_msedcl, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("MSEDCL Mahavitaran", "Electricity"))
+        assertEquals(R.drawable.brand_tgspdcl, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("TGSPDCL Telangana", "Electricity"))
+        assertEquals(R.drawable.brand_tgnpdcl, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("TGNPDCL Northern Power", "Electricity"))
+        assertEquals(R.drawable.brand_tata_power, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Tata Power Mumbai", "Electricity"))
+        assertEquals(R.drawable.brand_adani_electricity, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Adani Electricity", "Electricity"))
+        assertEquals(R.drawable.brand_bses, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("BSES Rajdhani", "Electricity"))
+        assertEquals(R.drawable.brand_torrent_power, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Torrent Power", "Electricity"))
+        assertEquals(R.drawable.brand_cesc, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("CESC Limited", "Electricity"))
+        assertEquals(R.drawable.brand_tangedco, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("TANGEDCO", "Electricity"))
+        assertEquals(R.drawable.brand_kseb, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("KSEB Kerala", "Electricity"))
+        assertEquals(R.drawable.brand_uppcl, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("UPPCL", "Electricity"))
+
+        assertEquals(R.drawable.brand_hdfc, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("HDFC Credit Card"))
+        assertEquals(R.drawable.brand_sbi, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("SBI Card"))
+        assertEquals(R.drawable.brand_axis, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Axis Bank"))
+        assertEquals(R.drawable.brand_kotak, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Kotak Mahindra Bank"))
+        assertEquals(R.drawable.brand_idfc, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("IDFC First Bank"))
+        assertEquals(R.drawable.brand_indusind, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("IndusInd Bank"))
+        assertEquals(R.drawable.brand_yes_bank, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Yes Bank"))
+        assertEquals(R.drawable.brand_au_bank, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("AU Small Finance Bank"))
+        assertEquals(R.drawable.brand_rbl, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("RBL Bank"))
+        assertEquals(R.drawable.brand_hsbc, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("HSBC Credit Card"))
+        assertEquals(R.drawable.brand_amex, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("American Express"))
+        assertEquals(R.drawable.brand_onecard, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("OneCard"))
+        assertEquals(R.drawable.brand_muthoot, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Muthoot Finance"))
+        assertEquals(R.drawable.brand_tata_capital, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Tata Capital"))
+
+        assertEquals(R.drawable.brand_jio, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Jio"))
+        assertEquals(R.drawable.brand_airtel, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Airtel"))
+        assertEquals(R.drawable.brand_vi, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Vi"))
+        assertEquals(R.drawable.brand_bsnl, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("BSNL"))
+        assertEquals(R.drawable.brand_tata_play, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Tata Play DTH"))
+        assertEquals(R.drawable.brand_dish_tv, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Dish TV"))
+        assertEquals(R.drawable.brand_sun_direct, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Sun Direct"))
+        assertEquals(R.drawable.brand_d2h, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("d2h"))
+        assertEquals(R.drawable.brand_act_fibernet, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("ACT Fibernet", "Broadband"))
+        assertEquals(R.drawable.brand_hathway, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Hathway Broadband"))
+
+        assertEquals(R.drawable.brand_iocl, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Indane Gas"))
+        assertEquals(R.drawable.brand_hpcl_crisp, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("HP Gas"))
+        assertEquals(R.drawable.brand_bharatgas, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Bharat Gas (BPCL)"))
+        assertEquals(R.drawable.brand_bpcl_crisp, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Bharat Gas (BPCL) - Commercial"))
+        assertEquals(R.drawable.brand_igl, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Indraprastha Gas"))
+        assertEquals(R.drawable.brand_mgl, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("MGL Mahanagar Gas"))
+        assertEquals(R.drawable.brand_gujarat_gas, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Gujarat Gas"))
+        assertEquals(R.drawable.brand_lic, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("LIC of India"))
+        assertEquals(R.drawable.brand_star_health, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Star Health Insurance"))
+        assertEquals(R.drawable.brand_max_life, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Max Life Insurance"))
+        assertEquals(R.drawable.brand_netflix, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Netflix"))
+        assertEquals(R.drawable.brand_prime_video, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Amazon Prime Video"))
+        assertEquals(R.drawable.brand_hotstar, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("JioHotstar"))
+        assertEquals(R.drawable.brand_hotstar, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Novi Digital Entertainment"))
+        assertEquals(R.drawable.brand_microsoft_365, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Microsoft 365"))
+        assertEquals(R.drawable.brand_quickheal, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Quickheal"))
+        assertEquals(R.drawable.brand_zee5, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Zee5"))
+        assertEquals(R.drawable.brand_metro, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Delhi Metro"))
+        assertEquals(R.drawable.brand_parivahan, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Parivahan eChallan"))
+        assertEquals(R.drawable.brand_water_board, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Water Board"))
+
+        // 2. Negative resolution checks: generic or unrelated regional entities must NOT hijack another brand's logo
+        assertNull(com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Unknown Village Coop", "Electricity"))
+        assertNull(com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Activline", "Broadband"))
+        assertNull(com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("DTH", "DTH"))
+        assertNull(com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Saraswat Cooperative FASTag", "FASTag"))
+
+        // 2a. Collision-safety checks for subsidiaries and similarly named brands
+        assertNull(com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("JioSaavn", "Subscription"))
+        assertEquals("jiosaavn.com", com.example.ui.screens.merchant247.resolveOfficialBrandDomain("JioSaavn", "Subscription"))
+        assertNull(com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("CESC Mysore", "Electricity"))
+        assertEquals("cescmysore.karnataka.gov.in", com.example.ui.screens.merchant247.resolveOfficialBrandDomain("CESC Mysore", "Electricity"))
+        assertNull(com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Canara HSBC Life Insurance", "Insurance"))
+        assertEquals("canarahsbclife.com", com.example.ui.screens.merchant247.resolveOfficialBrandDomain("Canara HSBC Life Insurance", "Insurance"))
+        assertNull(com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Ageas Federal Life Insurance", "Insurance"))
+        assertEquals("ageasfederal.com", com.example.ui.screens.merchant247.resolveOfficialBrandDomain("Ageas Federal Life Insurance", "Insurance"))
+        assertNull(com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("Manipal Cigna Health Insurance", "Insurance"))
+        assertEquals("manipalcigna.com", com.example.ui.screens.merchant247.resolveOfficialBrandDomain("Manipal Cigna Health Insurance", "Insurance"))
+        assertNull(com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("TVS Credit Services", "Loan"))
+        assertEquals("tvscredit.com", com.example.ui.screens.merchant247.resolveOfficialBrandDomain("TVS Credit Services", "Loan"))
+
+        // 2b. Major Indian BBPS brands without bundled drawables resolve to verified official logo URLs
+        mapOf(
+            "APEPDCL Eastern Power" to "apepdcl.com",
+            "APSPDCL Andhra Southern Power" to "apspdcl.in",
+            "WBSEDCL West Bengal" to "wbsedcl.in",
+            "NBPDCL North Bihar" to "nbpdcl.co.in",
+            "PGVCL Gujarat" to "pgvcl.com",
+            "TPDDL Tata Power Delhi" to "tatapower-ddl.com",
+            "PSPCL Punjab" to "pspcl.in",
+            "JVVNL Jaipur Vidyut" to "energy.rajasthan.gov.in",
+            "NPCL Noida Power" to "noidapower.com",
+            "BEST Undertaking Mumbai" to "bestundertaking.com",
+            "TPCODL Odisha" to "tpcentralodisha.com",
+            "APDCL Assam" to "apdcl.org",
+            "Excitel Broadband" to "excitel.com",
+            "GTPL Hathway Cable" to "gtpl.net",
+            "Asianet Broadband" to "asianetbroadband.in",
+            "RailWire" to "railwire.co.in",
+            "DEN Networks" to "dennetworks.com",
+            "Siti Cable" to "sitinetworks.com",
+            "GAIL Gas Limited" to "gailgas.com",
+            "MNGL Pune" to "mngl.in",
+            "CUGL Kanpur" to "cugl.co.in",
+            "Think Gas" to "think-gas.com",
+            "Delhi Jal Board" to "delhijalboard.nic.in",
+            "BWSSB Bangalore" to "bwssb.gov.in",
+            "HMWSSB Hyderabad" to "hyderabadwater.gov.in",
+            "Shriram Finance" to "shriramfinance.in",
+            "L&T Finance" to "ltfs.com",
+            "Mahindra Finance" to "mahindrafinance.com",
+            "IIFL Finance" to "iifl.com",
+            "Aditya Birla Capital" to "adityabirlacapital.com",
+            "Cholamandalam Finance" to "cholamandalam.com",
+            "Hero FinCorp" to "herofincorp.com",
+            "HDB Financial Services" to "hdbfs.com",
+            "SMFG India Credit" to "smfgindiacredit.com",
+            "New India Assurance" to "newindia.co.in",
+            "Care Health Insurance" to "careinsurance.com",
+            "Niva Bupa Health Insurance" to "nivabupa.com",
+            "Acko General Insurance" to "acko.com",
+            "Go Digit Insurance" to "godigit.com",
+            "PNB MetLife" to "pnbmetlife.com",
+            "Park+ FASTag" to "parkplus.io",
+            "Indian Overseas Bank" to "iob.in",
+            "Aha Video" to "aha.video",
+            "Hoichoi" to "hoichoi.tv",
+            "Discovery+" to "discoveryplus.in",
+            "CIBIL Score" to "cibil.com"
+        ).forEach { (billerName, expectedDomain) ->
+            assertEquals(
+                "Expected $expectedDomain for $billerName",
+                expectedDomain,
+                com.example.ui.screens.merchant247.resolveOfficialBrandDomain(billerName)
+            )
+            assertEquals(
+                "https://www.google.com/s2/favicons?domain=$expectedDomain&sz=128",
+                com.example.ui.screens.merchant247.resolveOfficialBrandLogoUrl(billerName)
+            )
+        }
+        assertNull(com.example.ui.screens.merchant247.resolveOfficialBrandLogoUrl("Unknown Village Coop", "Electricity"))
+        assertNull(com.example.ui.screens.merchant247.resolveOfficialBrandLogoUrl("Activline", "Broadband"))
+        assertNull(com.example.ui.screens.merchant247.resolveOfficialBrandLogoUrl("DTH", "DTH"))
+
+        // 2c. SavedBillerStore preserves logoUrl and billerName on merge/upsert
+        val savedStore = InMemoryMerchant247SavedBillerStore()
+        savedStore.upsert(
+            SavedBillerRecord(
+                id = "b_1",
+                nickname = "My Power",
+                categoryLabel = "Electricity",
+                accountNumber = "USN990011",
+                brand = SavedBillerBrand.ELECTRICITY,
+                billerId = "TGNP00000TELPR",
+                billerName = "Northern Power Distribution Company",
+                logoUrl = "https://cdn.example.com/tgnpdcl.png",
+                verifiedFromApi = true
+            )
+        )
+        savedStore.upsert(
+            SavedBillerRecord(
+                id = "b_1",
+                nickname = "My Power",
+                categoryLabel = "Electricity",
+                accountNumber = "USN990011",
+                brand = SavedBillerBrand.ELECTRICITY,
+                billerId = "TGNP00000TELPR",
+                billerName = "",
+                logoUrl = "",
+                verifiedFromApi = true
+            )
+        )
+        val mergedRecord = savedStore.billers.value.first()
+        assertEquals("Northern Power Distribution Company", mergedRecord.billerName)
+        assertEquals("https://cdn.example.com/tgnpdcl.png", mergedRecord.logoUrl)
+
+        // 3. Every category showcase returns curated original brands
+        listOf(
+            com.example.ui.screens.merchant247.BillTileIconType.MOBILE_RECHARGE,
+            com.example.ui.screens.merchant247.BillTileIconType.FASTAG,
+            com.example.ui.screens.merchant247.BillTileIconType.ELECTRICITY,
+            com.example.ui.screens.merchant247.BillTileIconType.LPG_GAS,
+            com.example.ui.screens.merchant247.BillTileIconType.PIPED_GAS,
+            com.example.ui.screens.merchant247.BillTileIconType.CREDIT_CARD,
+            com.example.ui.screens.merchant247.BillTileIconType.DTH,
+            com.example.ui.screens.merchant247.BillTileIconType.BROADBAND,
+            com.example.ui.screens.merchant247.BillTileIconType.INSURANCE,
+            com.example.ui.screens.merchant247.BillTileIconType.SUBSCRIPTIONS,
+            com.example.ui.screens.merchant247.BillTileIconType.NCMC_METRO,
+            com.example.ui.screens.merchant247.BillTileIconType.E_CHALLAN
+        ).forEach { catType ->
+            assertTrue(
+                "Expected non-empty original brands for $catType",
+                com.example.ui.screens.merchant247.categoryOriginalBrandDrawables(catType).isNotEmpty()
+            )
+        }
+
+        // 4. Repository parses optional logo_url across mobile operators, online BBPS billers, biller info & offline BBPS providers
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val cfg = Merchant247Config(baseUrl = "https://proxy.finmoney.in/api/v1/external/", proxyToken = "brand_tok")
+        val client = buildMockClient { req, _ ->
+            when {
+                req.url.encodedPath.endsWith("/mobile-recharge/operators") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":[
+                      {"operator_id":1,"operator_name":"Jio","logo_url":"https://cdn.example.com/jio.png"},
+                      {"operator_id":2,"operator_name":"Airtel","logo":"null"},
+                      {"operator_id":3,"operator_name":"Vi","brand_logo":"//cdn.example.com/vi.png"},
+                      {"operator_id":4,"operator_name":"BSNL","media":{"logo":{"url":"https://cdn.example.com/bsnl.png"}}}
+                    ]}
+                """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/billers/info") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":{"biller":{
+                      "billerId":"APEP00000ANDPR","billerName":"APEPDCL","billerFetchRequirement":"MANDATORY","billerLogoUrl":"https://cdn.example.com/apepdcl.png","inputParams":[]
+                    }}}
+                """.trimIndent()
+                req.url.encodedPath.endsWith("/bbps/billers") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":{"billers":[
+                      {"biller_id":"POP_BESCOM","biller_name":"BESCOM Bangalore","category_name":"Electricity","biller_logo":"https://cdn.example.com/bescom.png"},
+                      {"biller_id":"APEP00000ANDPR","biller_name":"APEPDCL","category_name":"Electricity","billerLogo":"https://cdn.example.com/apepdcl-list.png"}
+                    ]}}
+                """.trimIndent()
+                req.url.encodedPath.endsWith("/offline-bbps/providers") -> 200 to """
+                    {"status_code":200,"status":true,"message":"OK","data":{"providers":[
+                      {"id":10,"name":"Tata Power Mumbai","category_name":"Electricity","icon_url":"https://cdn.example.com/tatapower.png"}
+                    ]}}
+                """.trimIndent()
+                else -> 200 to """{"status_code":200,"status":true,"message":"OK","data":[]}"""
+            }
+        }
+        val repo = Merchant247Repository(cfg, InMemoryMerchant247TransactionStore(), apiProvider = { Merchant247ApiService.create(it, client) })
+
+        runBlocking {
+            val ops = (repo.getMobileOperators() as Merchant247Result.Success).data
+            assertEquals("https://cdn.example.com/jio.png", ops.first().logoUrl)
+            assertEquals("", ops[1].logoUrl)
+            assertEquals("https://cdn.example.com/vi.png", ops[2].logoUrl)
+            assertEquals("https://cdn.example.com/bsnl.png", ops[3].logoUrl)
+
+            val billers = (repo.getBbpsBillers(9) as Merchant247Result.Success).data
+            assertEquals("https://cdn.example.com/bescom.png", billers.first().logoUrl)
+            assertEquals("https://cdn.example.com/apepdcl-list.png", billers[1].logoUrl)
+
+            val info = (repo.getBbpsBillerInfo("APEP00000ANDPR") as Merchant247Result.Success).data
+            assertEquals("https://cdn.example.com/apepdcl.png", info.logoUrl)
+
+            val offlineProviders = (repo.getOfflineBbpsProviders(1) as Merchant247Result.Success).data
+            assertEquals("https://cdn.example.com/tatapower.png", offlineProviders.first().logoUrl)
+        }
+
+        // 5. Render MobileRechargeScreen with operators bearing original brand chips
+        val vm = Merchant247ViewModel(app, repo, InMemoryMerchant247SavedBillerStore())
+        vm.openService(Merchant247ServiceType.MOBILE_RECHARGE)
+        composeTestRule.setContent {
+            FinMoneyTheme {
+                Merchant247HubScreen(viewModel = vm)
+            }
+        }
+        val opDeadline = System.currentTimeMillis() + 3000L
+        while (vm.uiState.value.operators.size < 4 && System.currentTimeMillis() < opDeadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("m247_operator_1").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_operator_2").assertIsDisplayed()
+    }
+
+    @Test
+    fun billsHub_legacyPrefsAndAllBrandDrawables_doNotCrash() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+
+        // 1. Seed legacy JSON without newly added `logoUrl` field (exact scenario on existing user devices)
+        val savedPrefs = app.getSharedPreferences("finmoney_merchant247_saved_billers", android.content.Context.MODE_PRIVATE)
+        savedPrefs.edit().putString(
+            "saved_billers_v1",
+            """[
+              {"id":"leg_elec_1","nickname":"Northern Power","categoryLabel":"Electricity","accountNumber":"100234567","brand":"ELECTRICITY","bbpsCategoryHint":"Electricity","billerId":"TGNP00000TELPR","billerName":"Northern Power Distribution Company","verifiedFromApi":true},
+              {"id":"leg_fast_1","nickname":"IDFC FASTag","categoryLabel":"FASTag","accountNumber":"MH12AB1234","brand":"FASTAG","billerId":"IDFCFASTAG01","billerName":"IDFC FIRST Bank FASTag","verifiedFromApi":true},
+              {"id":"leg_tx_1","nickname":"Airtel Mobile","categoryLabel":"Prepaid","accountNumber":"9876543210","brand":"AIRTEL","operatorName":"Airtel","verifiedFromApi":true}
+            ]""".trimIndent()
+        ).commit()
+
+        val txPrefs = app.getSharedPreferences("finmoney_merchant247_tx", android.content.Context.MODE_PRIVATE)
+        txPrefs.edit().putString(
+            "transactions_v1",
+            """[
+              {"id":"tx1","serviceType":"BBPS","title":"TGNPDCL Electricity","subtitle":"100234567","amount":1250.0,"status":"SUCCESS","createdAtEpochMs":1700000000000,"lastUpdatedEpochMs":1700000000000}
+            ]""".trimIndent()
+        ).commit()
+
+        val gmailPrefs = app.getSharedPreferences("finmoney_gmail_statement_sync_v1", android.content.Context.MODE_PRIVATE)
+        gmailPrefs.edit()
+            .putBoolean("connected", true)
+            .putString("email", "user@example.com")
+            .putString(
+                "bills_json",
+                """[
+                  {"id":"g1","billType":"CREDIT_CARD","issuerName":"HDFC Bank","maskedAccount":"XX1234","categoryLabel":"Credit Card","bbpsCategoryHint":"Credit Card","brand":"CREDIT_CARD","totalAmountDue":4500.0}
+                ]""".trimIndent()
+            )
+            .commit()
+
+        val billerStore = com.example.merchant247.SharedPrefsMerchant247SavedBillerStore(app)
+        val txStore = com.example.merchant247.SharedPrefsMerchant247TransactionStore(app)
+        val cfg = Merchant247Config(baseUrl = "", proxyToken = "")
+        val repo = Merchant247Repository(cfg, txStore)
+        val vm = Merchant247ViewModel(app, repo, billerStore)
+
+        // Ensure every bundled brand drawable inflates cleanly without XML/Vector exceptions
+        val allBrandDrawables = listOf(
+            R.drawable.brand_act_fibernet, R.drawable.brand_adani_electricity, R.drawable.brand_airtel,
+            R.drawable.brand_amazon, R.drawable.brand_amex, R.drawable.brand_apollo, R.drawable.brand_apple,
+            R.drawable.brand_au_bank, R.drawable.brand_axis, R.drawable.brand_bajaj, R.drawable.brand_bandhan,
+            R.drawable.brand_bescom, R.drawable.brand_bharat_connect, R.drawable.brand_bharatgas,
+            R.drawable.brand_blackbuck, R.drawable.brand_bob, R.drawable.brand_boi, R.drawable.brand_bom,
+            R.drawable.brand_bpcl_crisp, R.drawable.brand_bses, R.drawable.brand_bsnl, R.drawable.brand_byjus,
+            R.drawable.brand_canara, R.drawable.brand_cbi, R.drawable.brand_cesc, R.drawable.brand_cred,
+            R.drawable.brand_cub, R.drawable.brand_d2h, R.drawable.brand_dish_tv, R.drawable.brand_equitas,
+            R.drawable.brand_eroute, R.drawable.brand_fastag_nhai, R.drawable.brand_federal, R.drawable.brand_fortis,
+            R.drawable.brand_google_play, R.drawable.brand_googlepay, R.drawable.brand_gujarat_gas,
+            R.drawable.brand_hathway, R.drawable.brand_hdfc, R.drawable.brand_hotstar, R.drawable.brand_hpcl_crisp,
+            R.drawable.brand_hsbc, R.drawable.brand_icici, R.drawable.brand_idbi, R.drawable.brand_idfc,
+            R.drawable.brand_igl, R.drawable.brand_indian_bank, R.drawable.brand_indusind, R.drawable.brand_iocl,
+            R.drawable.brand_jio, R.drawable.brand_jk_bank, R.drawable.brand_karnataka_bank,
+            R.drawable.brand_kotak, R.drawable.brand_kseb, R.drawable.brand_kvb, R.drawable.brand_lic,
+            R.drawable.brand_livquik, R.drawable.brand_manipal, R.drawable.brand_max, R.drawable.brand_max_life,
+            R.drawable.brand_metro, R.drawable.brand_mgl, R.drawable.brand_microsoft_365, R.drawable.brand_msedcl,
+            R.drawable.brand_muthoot, R.drawable.brand_netflix, R.drawable.brand_onecard, R.drawable.brand_parivahan,
+            R.drawable.brand_paytm, R.drawable.brand_phonepe, R.drawable.brand_pnb, R.drawable.brand_prime_video,
+            R.drawable.brand_quickheal, R.drawable.brand_rbl, R.drawable.brand_sbi, R.drawable.brand_scb,
+            R.drawable.brand_sib, R.drawable.brand_sonyliv, R.drawable.brand_spotify, R.drawable.brand_star_health,
+            R.drawable.brand_sun_direct, R.drawable.brand_tangedco, R.drawable.brand_tata_capital,
+            R.drawable.brand_tata_play, R.drawable.brand_tata_power, R.drawable.brand_tgnpdcl,
+            R.drawable.brand_tgspdcl, R.drawable.brand_torrent_power, R.drawable.brand_uco_bank,
+            R.drawable.brand_unacademy, R.drawable.brand_union_bank, R.drawable.brand_uppcl,
+            R.drawable.brand_vi, R.drawable.brand_water_board, R.drawable.brand_yes_bank,
+            R.drawable.brand_youtube, R.drawable.brand_zee5
+        )
+        allBrandDrawables.forEach { resId ->
+            assertNotNull("Drawable $resId failed to inflate", androidx.core.content.ContextCompat.getDrawable(app, resId))
+        }
+
+        // 2. Render Merchant247HubScreen with legacy records loaded from SharedPrefs & scroll all categories
+        composeTestRule.setContent {
+            FinMoneyTheme {
+                Merchant247HubScreen(
+                    userMobile = "9876543210",
+                    userName = "Test User",
+                    viewModel = vm
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("m247_hub_list").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_pay_bills_see_more_btn"))
+        composeTestRule.onNodeWithTag("m247_pay_bills_see_more_btn").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bill_donations"))
+        composeTestRule.onNodeWithTag("m247_bill_donations").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasText("TGNPDCL Electricity"))
+        composeTestRule.onNodeWithText("TGNPDCL Electricity").assertIsDisplayed()
+
+        savedPrefs.edit().clear().commit()
+        txPrefs.edit().clear().commit()
+        gmailPrefs.edit().clear().commit()
+    }
+
+    @Test
+    fun sentinelDateFiltering_autoFetchAllAndSortByDueDate_andHiddenBanners() {
+        // 1. Sentinel/placeholder dates like 1900-01-01 must be stripped; valid dates stay intact
+        listOf(
+            "1900-01-01",
+            "01-01-1900",
+            "01/01/1900",
+            "1900-01-01T00:00:00Z",
+            "1970-01-01",
+            "0001-01-01",
+            "0000-00-00",
+            "N/A",
+            "null",
+            "--",
+            ""
+        ).forEach { bad ->
+            assertEquals("Expected '$bad' to be sanitized empty", "", Merchant247Validators.sanitizeBillDate(bad))
+            assertNull("Expected '$bad' epoch to be null", Merchant247Validators.parseBillDueDateEpochMs(bad))
+        }
+        assertEquals("2026-12-28", Merchant247Validators.sanitizeBillDate("2026-12-28"))
+        assertEquals("28 Dec 2026", Merchant247Validators.sanitizeBillDate("28 Dec 2026"))
+        assertEquals("28/12/2026", Merchant247Validators.sanitizeBillDate("28/12/2026"))
+
+        // 2. Auto-fetch processes ALL 5 eligible billers (> old cap of 4), strips 1900-01-01, and sorts by due date ascending
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val cfg = Merchant247Config(baseUrl = "https://proxy.finmoney.in/api/v1/external/", proxyToken = "sort_tok")
+        val mockClient = buildMockClient { req, body ->
+            when {
+                req.url.encodedPath.endsWith("/bbps/bill/fetch") -> {
+                    when {
+                        body.contains("FASTAG_1") -> 200 to """{"status_code":200,"status":true,"message":"OK","data":{"request_id":"REQ_F1","billerId":"IDFC_FT","billerResponse":{"customerName":"Gajawad Srinivas","billAmount":"100","dueDate":"1900-01-01"}}}"""
+                        body.contains("ELEC_2") -> 200 to """{"status_code":200,"status":true,"message":"OK","data":{"request_id":"REQ_E2","billerId":"TGNPDCL","billerResponse":{"customerName":"User","billAmount":"1200","dueDate":"2026-12-30"}}}"""
+                        body.contains("CARD_3") -> 200 to """{"status_code":200,"status":true,"message":"OK","data":{"request_id":"REQ_C3","billerId":"HDFC_CC","billerResponse":{"customerName":"User","billAmount":"4500","dueDate":"2026-12-26"}}}"""
+                        body.contains("GAS_4") -> 200 to """{"status_code":200,"status":true,"message":"OK","data":{"request_id":"REQ_G4","billerId":"IGL_GAS","billerResponse":{"customerName":"User","billAmount":"850","dueDate":"2026-12-28"}}}"""
+                        body.contains("BROAD_5") -> 200 to """{"status_code":200,"status":true,"message":"OK","data":{"request_id":"REQ_B5","billerId":"ACT_BB","billerResponse":{"customerName":"User","billAmount":"999","dueDate":"2026-12-24"}}}"""
+                        else -> 200 to """{"status_code":200,"status":true,"message":"OK","data":{"request_id":"REQ_X","billerResponse":{"billAmount":"0"}}}"""
+                    }
+                }
+                req.url.encodedPath.endsWith("/wallet/balance") ->
+                    200 to """{"status_code":200,"status":true,"message":"OK","data":{"available_balance":5000}}"""
+                else -> 200 to """{"status_code":200,"status":true,"message":"OK","data":[]}"""
+            }
+        }
+        val savedStore = InMemoryMerchant247SavedBillerStore().apply {
+            listOf(
+                SavedBillerRecord("s1", "IDFC FASTag", "FASTag", "FASTAG_1", SavedBillerBrand.FASTAG, billerId = "IDFC_FT", billerName = "IDFC FIRST Bank FASTag", paramName = "Vehicle Number", customerMobile = "9876543210", verifiedFromApi = true),
+                SavedBillerRecord("s2", "TGNPDCL", "Electricity", "ELEC_2", SavedBillerBrand.ELECTRICITY, billerId = "TGNPDCL", billerName = "TGNPDCL", paramName = "USN", customerMobile = "9876543210", verifiedFromApi = true),
+                SavedBillerRecord("s3", "HDFC Card", "Credit Card", "CARD_3", SavedBillerBrand.CREDIT_CARD, billerId = "HDFC_CC", billerName = "HDFC Bank Credit Card", paramName = "Card", customerMobile = "9876543210", verifiedFromApi = true),
+                SavedBillerRecord("s4", "IGL Gas", "Gas", "GAS_4", SavedBillerBrand.GAS, billerId = "IGL_GAS", billerName = "IGL Gas", paramName = "BP", customerMobile = "9876543210", verifiedFromApi = true),
+                SavedBillerRecord("s5", "ACT Fiber", "Broadband", "BROAD_5", SavedBillerBrand.BROADBAND, billerId = "ACT_BB", billerName = "ACT Fibernet", paramName = "Account", customerMobile = "9876543210", verifiedFromApi = true)
+            ).forEach(::upsert)
+        }
+        val repo = Merchant247Repository(cfg, InMemoryMerchant247TransactionStore(), apiProvider = { Merchant247ApiService.create(it, mockClient) })
+        val vm = Merchant247ViewModel(app, repo, savedStore)
+        vm.prefetchSavedBillsIfEligible(force = true)
+
+        val deadline = System.currentTimeMillis() + 5000L
+        while (vm.uiState.value.prefetchedBills.size < 5 && System.currentTimeMillis() < deadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(20)
+        }
+
+        val ordered = vm.uiState.value.prefetchedBills
+        assertEquals(5, ordered.size)
+        // Earliest due dates first; sentinel 1900-01-01 bill placed last with empty dueDate
+        assertEquals(listOf("s5", "s3", "s4", "s2", "s1"), ordered.map { it.billerRecordId })
+        assertEquals("", ordered.last().dueDate)
+
+        // 3. Hub UI hides Gmail 1-Tap card, hides 1-Click Bills card, and omits due-date badge for invalid 1900-01-01 dates
+        composeTestRule.setContent {
+            FinMoneyTheme {
+                Merchant247HubScreen(
+                    userMobile = "9876543210",
+                    userName = "Gajawad Srinivas",
+                    viewModel = vm
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(0, composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("Connect Gmail in 1 Tap")).fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("1-Click Bills & Recharges")).fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("Due 1900-01-01")).fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("Bill Due Now")).fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_prefetched_s5"))
+        composeTestRule.onNodeWithText("Due 2026-12-24").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_prefetched_s1"))
+        assertEquals(0, composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("Due 1900-01-01")).fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("Bill Due Now")).fetchSemanticsNodes().size)
     }
 }

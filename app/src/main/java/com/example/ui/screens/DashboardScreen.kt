@@ -49,6 +49,8 @@ fun DashboardScreen(
     onOpenAnalytics: () -> Unit = {},
     onOpenPending: () -> Unit = {},
     onOpenAddEntry: (CommonEntryType) -> Unit = {},
+    onOpenEditExpense: (DebitItem) -> Unit = {},
+    onOpenEditIncome: (IncomeSource) -> Unit = {},
     unreadAlertsCount: Int = 0,
     needsAutoTrackPermission: Boolean = false,
     autoTrackMissingStepLabel: String = "",
@@ -988,7 +990,7 @@ fun DashboardScreen(
                                             onTogglePaid = { viewModel.toggleDebitPaid(item) },
                                             onToggleCreditCard = { viewModel.toggleDebitCreditCardStatus(item) },
                                             onToggleRecurring = { viewModel.toggleDebitRecurring(item) },
-                                            onEdit = { editingDebitItem = item },
+                                            onEdit = { onOpenEditExpense(item) },
                                             onDelete = { expensePendingDelete = item },
                                             customCategories = customCategories,
                                             customExpenseTags = customExpenseTags
@@ -1056,7 +1058,7 @@ fun DashboardScreen(
                             onTogglePaid = { viewModel.toggleDebitPaid(item) },
                             onToggleCreditCard = { viewModel.toggleDebitCreditCardStatus(item) },
                             onToggleRecurring = { viewModel.toggleDebitRecurring(item) },
-                            onEdit = { editingDebitItem = item },
+                            onEdit = { onOpenEditExpense(item) },
                             onDelete = { expensePendingDelete = item },
                             customCategories = customCategories,
                             customExpenseTags = customExpenseTags
@@ -1390,7 +1392,7 @@ fun DashboardScreen(
                                                     val targetY = item.sourceYear.takeIf { it > 0 } ?: itemYear
                                                     viewModel.toggleIncomeRecurring(item.id, targetM, targetY)
                                                 },
-                                                onEdit = { editingCreditSource = item },
+                                                onEdit = { onOpenEditIncome(item) },
                                                 onDelete = { creditPendingDelete = item }
                                             )
                                         }
@@ -1463,7 +1465,7 @@ fun DashboardScreen(
                                     val targetY = item.sourceYear.takeIf { it > 0 } ?: itemYear
                                     viewModel.toggleIncomeRecurring(item.id, targetM, targetY)
                                 },
-                                onEdit = { editingCreditSource = item },
+                                onEdit = { onOpenEditIncome(item) },
                                 onDelete = { creditPendingDelete = item }
                             )
                         }

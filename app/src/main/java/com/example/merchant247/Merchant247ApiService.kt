@@ -9,6 +9,7 @@ import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.POST
+import retrofit2.http.Path
 import retrofit2.http.Query
 import java.util.concurrent.TimeUnit
 
@@ -33,6 +34,24 @@ interface Merchant247ApiService {
     @GET("wallet/balance")
     suspend fun getWalletBalance(
         @Header("Authorization") authorization: String
+    ): Response<ResponseBody>
+
+    @POST("wallet/upi/initiate")
+    suspend fun initiateWalletUpiTopUp(
+        @Header("Authorization") authorization: String,
+        @Body body: RequestBody
+    ): Response<ResponseBody>
+
+    @POST("wallet/upi/confirm")
+    suspend fun confirmWalletUpiTopUp(
+        @Header("Authorization") authorization: String,
+        @Body body: RequestBody
+    ): Response<ResponseBody>
+
+    @GET("wallet/upi/status/{orderId}")
+    suspend fun getWalletUpiStatus(
+        @Header("Authorization") authorization: String,
+        @Path("orderId") orderId: String
     ): Response<ResponseBody>
 
     // --- Service 1: Mobile Recharge ---

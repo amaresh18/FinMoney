@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- LIC of India official navy & gold diya-in-hands seal -->
+    <path
+        android:fillColor="#003B73"
+        android:pathData="M24,2A22,22 0 1,0 46,24A22,22 0 0,0 24,2Z" />
+    <path
+        android:fillColor="#F5B800"
+        android:pathData="M24,10c2,4 4,6 4,9a4,4 0 0,1 -8,0c0,-3 2,-5 4,-9Z" />
+    <path
+        android:fillColor="#F5B800"
+        android:pathData="M11,26c4,0 8,3 13,7c5,-4 9,-7 13,-7v4c-4,1 -8,4 -13,8c-5,-4 -9,-7 -13,-8Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M16,24h16v3H16Z" />
+</vector>

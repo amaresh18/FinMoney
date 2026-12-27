@@ -43,10 +43,13 @@ import com.example.ui.theme.IndBlue
 import com.example.ui.theme.IndBlueDark
 import com.example.ui.theme.IndCyan
 import com.example.ui.theme.FinAuthDarkBg
+import com.example.merchant247.RazorpayCheckoutBridge
 import com.example.util.BiometricAuthHelper
+import com.razorpay.PaymentData
+import com.razorpay.PaymentResultWithDataListener
 import kotlinx.coroutines.delay
 
-class MainActivity : FragmentActivity() {
+class MainActivity : FragmentActivity(), PaymentResultWithDataListener {
 
     private val openPendingState = mutableStateOf(false)
     private val openLoanCloudIdState = mutableStateOf<String?>(null)
@@ -55,6 +58,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        RazorpayCheckoutBridge.attachActivity(this)
 
         applyOpenIntent(intent)
 
@@ -184,6 +188,19 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        RazorpayCheckoutBridge.detachActivity(this)
+        super.onDestroy()
+    }
+
+    override fun onPaymentSuccess(razorpayPaymentId: String?, paymentData: PaymentData?) {
+        RazorpayCheckoutBridge.dispatchSuccess(razorpayPaymentId, paymentData)
+    }
+
+    override fun onPaymentError(code: Int, response: String?, paymentData: PaymentData?) {
+        RazorpayCheckoutBridge.dispatchError(code, response)
     }
 
     override fun onNewIntent(intent: Intent) {

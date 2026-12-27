@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Northern Power Distribution (TGNPDCL / TSNPDCL / NPDCL): crisp blue ring, 'N' & 'D', red lightning bolt -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <!-- Outer blue circle border -->
+    <path
+        android:fillColor="#FF1D4ED8"
+        android:pathData="M24,5 A19,19 0 1,0 24,43 A19,19 0 1,0 24,5 Z M24,8 A16,16 0 1,1 24,40 A16,16 0 1,1 24,8 Z" />
+    <!-- Left 'N' in royal blue -->
+    <path
+        android:fillColor="#FF1D4ED8"
+        android:pathData="M11.5,18 H14.3 L18.0,25.5 V18 H20.6 V30 H17.8 L14.1,22.5 V30 H11.5 Z" />
+    <!-- Center red lightning bolt -->
+    <path
+        android:fillColor="#FFE11D48"
+        android:pathData="M25.8,11.5 L20.8,24.5 H24.5 L22.2,36.5 L29.0,22.0 H25.0 Z" />
+    <!-- Right 'D' in royal blue -->
+    <path
+        android:fillColor="#FF1D4ED8"
+        android:pathData="M30.0,18 H34.2 C36.6,18 38.2,20.2 38.2,24.0 C38.2,27.8 36.6,30.0 34.2,30.0 H30.0 Z M32.6,20.4 V27.6 H34.0 C35.1,27.6 35.7,26.3 35.7,24.0 C35.7,21.7 35.1,20.4 34.0,20.4 Z" />
+</vector>

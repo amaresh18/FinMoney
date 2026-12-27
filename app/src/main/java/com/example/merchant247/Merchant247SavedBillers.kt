@@ -56,6 +56,7 @@ data class SavedBillerRecord(
     val operatorId: Int? = null,
     val operatorName: String = "",
     val regionCode: String = "",
+    val logoUrl: String = "",
     val fromHistory: Boolean = false,
     val verifiedFromApi: Boolean = false
 ) {
@@ -87,6 +88,7 @@ data class PrefetchedBillItem(
     val billNumber: String,
     val requestId: String,
     val brand: SavedBillerBrand,
+    val logoUrl: String = "",
     val isAdhoc: Boolean = false,
     val rawBillerResponseJson: String? = null,
     val rawAdditionalInfoJson: String? = null,
@@ -113,10 +115,11 @@ class SharedPrefsMerchant247SavedBillerStore(context: Context) : Merchant247Save
         val raw = prefs.getString(KEY_BILLERS_JSON, null) ?: return emptyList()
         return try {
             val parsed: List<SavedBillerRecord>? = gson.fromJson(raw, listType)
-            val cleaned = parsed.orEmpty()
+            val sanitized = parsed.orEmpty().map { it.sanitizeFromGson() }
+            val cleaned = sanitized
                 .filter { it.isFromMerchant247Api }
                 .sortedByDescending { it.createdAtEpochMs }
-            if (cleaned.size != parsed.orEmpty().size) {
+            if (cleaned.size != sanitized.size || raw.contains("null") || sanitized.any { it.logoUrl.isEmpty() && !raw.contains("\"logoUrl\"") }) {
                 prefs.edit().putString(KEY_BILLERS_JSON, gson.toJson(cleaned)).apply()
             }
             cleaned
@@ -229,7 +232,30 @@ private fun mergeSavedBiller(
         operatorId = incoming.operatorId ?: existing.operatorId,
         operatorName = incoming.operatorName.ifBlank { existing.operatorName },
         regionCode = incoming.regionCode.ifBlank { existing.regionCode },
+        logoUrl = incoming.logoUrl.ifBlank { existing.logoUrl },
         fromHistory = incoming.fromHistory && existing.fromHistory,
         verifiedFromApi = incoming.verifiedFromApi || existing.verifiedFromApi
+    )
+}
+
+@Suppress("USELESS_ELVIS", "UNNECESSARY_SAFE_CALL")
+private fun SavedBillerRecord.sanitizeFromGson(): SavedBillerRecord {
+    val safeBrand = (brand as SavedBillerBrand?) ?: SavedBillerBrand.OTHER
+    return copy(
+        id = (id as String?)?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+        nickname = (nickname as String?).orEmpty(),
+        categoryLabel = (categoryLabel as String?).orEmpty().ifBlank { safeBrand.defaultCategory },
+        accountNumber = (accountNumber as String?).orEmpty(),
+        brand = safeBrand,
+        bbpsCategoryHint = (bbpsCategoryHint as String?).orEmpty().ifBlank { safeBrand.bbpsCategoryHint },
+        billerId = (billerId as String?).orEmpty(),
+        billerName = (billerName as String?).orEmpty(),
+        paramName = (paramName as String?).orEmpty(),
+        customerMobile = (customerMobile as String?).orEmpty(),
+        customerName = (customerName as String?).orEmpty(),
+        lastDueDate = Merchant247Validators.sanitizeBillDate((lastDueDate as String?).orEmpty()),
+        operatorName = (operatorName as String?).orEmpty(),
+        regionCode = (regionCode as String?).orEmpty(),
+        logoUrl = (logoUrl as String?).orEmpty()
     )
 }

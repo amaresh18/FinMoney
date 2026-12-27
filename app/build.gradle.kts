@@ -19,8 +19,8 @@ android {
     applicationId = "com.aistudio.finmoney.vqpz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 308
-    versionName = "308.0"
+    versionCode = 316
+    versionName = "316.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -171,6 +171,7 @@ dependencies {
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
+  implementation("com.razorpay:checkout:1.6.41")
   implementation("com.patrykandpatrick.vico:compose:1.16.0")
   implementation("com.patrykandpatrick.vico:compose-m3:1.16.0")
   implementation("com.patrykandpatrick.vico:core:1.16.0")

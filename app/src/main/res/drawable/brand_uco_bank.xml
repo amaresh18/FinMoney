@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- UCO Bank sky-blue & saffron lotus-hands crest on white -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <path
+        android:fillColor="#FF005DAA"
+        android:pathData="M11,16 H18 V27 C18,30.5 20.5,33 24,33 C27.5,33 30,30.5 30,27 V16 H37 V27 C37,34.5 31.2,40 24,40 C16.8,40 11,34.5 11,27 Z" />
+    <path
+        android:fillColor="#FFF59E0B"
+        android:pathData="M24,9 L28.5,19 H19.5 Z" />
+</vector>

@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- NETC / NHAI FASTag white/navy/saffron/green shield -->
+    <path
+        android:fillColor="#0F2C59"
+        android:pathData="M8,6h32a4,4 0 0,1 4,4v28a4,4 0 0,1 -4,4H8a4,4 0 0,1 -4,-4V10a4,4 0 0,1 4,-4Z" />
+    <!-- Saffron highway chevron -->
+    <path
+        android:fillColor="#FF6B00"
+        android:pathData="M9,14h16l7,10l-7,10H9l7,-10Z" />
+    <!-- Green express lane chevron -->
+    <path
+        android:fillColor="#16A34A"
+        android:pathData="M25,14h10l7,10l-7,10H25l7,-10Z" />
+    <!-- Crisp white separator highlight -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M21,14h4l7,10l-7,10h-4l7,-10Z" />
+</vector>

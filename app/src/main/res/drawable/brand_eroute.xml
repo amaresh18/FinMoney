@@ -1,0 +1,21 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- EROUTE / Omnicard indigo & cyan ring card emblem -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <path
+        android:fillColor="#FF4F46E5"
+        android:pathData="M10,7 H38 A3,3 0 0,1 41,10 V38 A3,3 0 0,1 38,41 H10 A3,3 0 0,1 7,38 V10 A3,3 0 0,1 10,7 Z" />
+    <!-- Cyan route ring -->
+    <path
+        android:fillColor="#FF22D3EE"
+        android:pathData="M24,13 A11,11 0 1,0 24,35 A11,11 0 1,0 24,13 Z M24,17.5 A6.5,6.5 0 1,1 24,30.5 A6.5,6.5 0 1,1 24,17.5 Z" />
+    <!-- Route forward arrow bar -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M19,22 H31 V26 H19 Z" />
+</vector>

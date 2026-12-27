@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic Bandhan Bank crimson & navy intertwined diya/ribbon crest on white -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <!-- Left navy wing -->
+    <path
+        android:fillColor="#FF003366"
+        android:pathData="M24,10 C15,12 9,19 9,28 C9,34 13,38 19,38 C16,32 18,24 24,18 Z" />
+    <!-- Right crimson wing / flame -->
+    <path
+        android:fillColor="#FFD9232A"
+        android:pathData="M24,10 C33,12 39,19 39,28 C39,34 35,38 29,38 C32,32 30,24 24,18 Z" />
+    <!-- Center warm flame orb -->
+    <path
+        android:fillColor="#FFF59E0B"
+        android:pathData="M24,22 A4.5,4.5 0 1,0 24,31 A4.5,4.5 0 1,0 24,22 Z" />
+</vector>

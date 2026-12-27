@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic Canara Bank dual interlocking golden-yellow & cobalt-blue triangles on white -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <!-- Cobalt blue upward wing -->
+    <path
+        android:fillColor="#FF0072BC"
+        android:pathData="M8,34 L22,9 L31,24 L24,24 L22,19.5 L14.5,34 Z" />
+    <!-- Golden yellow interlocking lower wing -->
+    <path
+        android:fillColor="#FFFFCC00"
+        android:pathData="M40,14 L26,39 L17,24 L24,24 L26,28.5 L33.5,14 Z" />
+</vector>

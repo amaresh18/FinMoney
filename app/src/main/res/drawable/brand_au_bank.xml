@@ -1,0 +1,30 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic AU Small Finance Bank purple & saffron rising sun crest -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <!-- Purple arch / horizon -->
+    <path
+        android:fillColor="#FF512D6D"
+        android:pathData="M9,31 H39 V36 H9 Z" />
+    <path
+        android:fillColor="#FF512D6D"
+        android:pathData="M13,27 C13,18 35,18 35,27 H30.2 C30.2,21.5 17.8,21.5 17.8,27 Z" />
+    <!-- Saffron rising sun rays & disc -->
+    <path
+        android:fillColor="#FFF58220"
+        android:pathData="M24,10 L26.2,16.5 H21.8 Z" />
+    <path
+        android:fillColor="#FFF58220"
+        android:pathData="M14.5,14 L18.5,19 L15.0,21.5 Z" />
+    <path
+        android:fillColor="#FFF58220"
+        android:pathData="M33.5,14 L33.0,21.5 L29.5,19 Z" />
+    <path
+        android:fillColor="#FFF58220"
+        android:pathData="M24,22 A4.5,4.5 0 1,0 24,31 A4.5,4.5 0 1,0 24,22 Z" />
+</vector>

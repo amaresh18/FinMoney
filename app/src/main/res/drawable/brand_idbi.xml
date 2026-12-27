@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic IDBI Bank teal-green square & orange/white cube prism mark -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <path
+        android:fillColor="#FF00796B"
+        android:pathData="M9,6 H39 A3,3 0 0,1 42,9 V39 A3,3 0 0,1 39,42 H9 A3,3 0 0,1 6,39 V9 A3,3 0 0,1 9,6 Z" />
+    <!-- Orange upper cube facet -->
+    <path
+        android:fillColor="#FFF58220"
+        android:pathData="M24,11 L35,17.5 L24,24 L13,17.5 Z" />
+    <!-- White geometric pillars -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M13,20 L22.5,25.5 V37 L13,31.5 Z" />
+    <path
+        android:fillColor="#FFB2DFDB"
+        android:pathData="M35,20 L25.5,25.5 V37 L35,31.5 Z" />
+</vector>

@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic Standard Chartered cobalt blue & emerald green intertwined S-ribbons on white -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <!-- Upper-left cobalt arc -->
+    <path
+        android:fillColor="#FF0072AA"
+        android:pathData="M24,7 C18.5,7 14,11.5 14,17 C14,22.5 19,26 24,28.5 C28,30.5 30,32.2 30,34.5 C30,37.2 27.5,39 24,39 C27,41 34,39 34,33 C34,27.5 29,24.2 24,21.5 C20,19.3 18,17.5 18,15.2 C18,12.2 20.5,10 24,10 Z" />
+    <!-- Emerald green intertwined S curve -->
+    <path
+        android:fillColor="#FF38B249"
+        android:pathData="M24,41 C29.5,41 34,36.5 34,31 C34,25.5 29,22 24,19.5 C20,17.5 18,15.8 18,13.5 C18,10.8 20.5,9 24,9 C21,7 14,9 14,15 C14,20.5 19,23.8 24,26.5 C28,28.7 30,30.5 30,32.8 C30,35.8 27.5,38 24,38 Z" />
+</vector>

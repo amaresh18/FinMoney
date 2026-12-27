@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Star Health royal blue star shield -->
+    <path
+        android:fillColor="#005BAA"
+        android:pathData="M8,4h32a4,4 0 0,1 4,4v32a4,4 0 0,1 -4,4H8a4,4 0 0,1 -4,-4V8a4,4 0 0,1 4,-4Z" />
+    <path
+        android:fillColor="#FACC15"
+        android:pathData="M24,10l4,9l9.5,1l-7,6.5l2,9.5l-8.5,-5l-8.5,5l2,-9.5l-7,-6.5l9.5,-1Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M22,19h4v10h-4ZM19,22h10v4h-10Z" />
+</vector>

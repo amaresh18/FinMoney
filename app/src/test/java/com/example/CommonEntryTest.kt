@@ -4,13 +4,16 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import com.example.data.model.CustomCategory
 import com.example.data.model.DebitCategory
 import com.example.data.model.DebitItem
 import com.example.data.model.IncomeCategory
+import com.example.data.model.IncomeSource
 import com.example.ui.entry.CommonEntryBuildResult
 import com.example.ui.entry.CommonEntryFormState
 import com.example.ui.entry.CommonEntryType
@@ -380,6 +383,148 @@ class CommonEntryTest {
         assertEquals(IncomeCategory.SALARY.name, savedIncomes[0].category)
         assertFalse(savedIncomes[0].isReceived)
         assertTrue(savedIncomes[0].isRecurring)
+        assertEquals(1, closedCount)
+    }
+
+    @Test
+    fun editMode_expensePrefillsAllFieldsAndPreservesIdentity() {
+        val original = DebitItem(
+            id = 42L,
+            userId = "uid_123",
+            cloudId = "cloud_456",
+            month = 12,
+            year = 2026,
+            monthYear = "2026-12",
+            category = DebitCategory.GENERAL.name,
+            title = "UNIVERSE BAKES AND CAKES",
+            tags = "UNIVERSE BAKES AND CAKES",
+            amount = 60.0,
+            dueDateDay = 26,
+            dueDate = dateMillis(2026, 12, 26),
+            isPaid = true,
+            isPaidViaCreditCard = true,
+            notes = "Approved from HDFC Bank alert.",
+            isRecurring = false,
+            createdAt = 123456789L
+        )
+
+        val prefilled = CommonEntryValidator.fromDebitItem(original)
+        assertEquals(CommonEntryType.EXPENSE, prefilled.entryType)
+        assertEquals("60", prefilled.amountText)
+        assertEquals("UNIVERSE BAKES AND CAKES", prefilled.titleText)
+        assertEquals(ExpensePaymentMethod.CREDIT_CARD, prefilled.paymentMethod)
+        assertTrue(prefilled.expenseIsPaid)
+        assertEquals(listOf("UNIVERSE BAKES AND CAKES"), prefilled.expenseTags)
+        assertEquals("Approved from HDFC Bank alert.", prefilled.expenseNotes)
+
+        val updated = CommonEntryValidator.validateAndBuild(
+            prefilled.copy(amountText = "120", expenseNotes = "Updated note"),
+            editingDebit = original
+        ) as CommonEntryBuildResult.ValidExpense
+        assertEquals(42L, updated.item.id)
+        assertEquals("uid_123", updated.item.userId)
+        assertEquals("cloud_456", updated.item.cloudId)
+        assertEquals(123456789L, updated.item.createdAt)
+        assertEquals(120.0, updated.item.amount, 0.001)
+        assertEquals("Updated note", updated.item.notes)
+
+        val savedExpenses = mutableListOf<DebitItem>()
+        var closedCount = 0
+        composeTestRule.setContent {
+            FinMoneyTheme {
+                CommonEntryScreen(
+                    currencySymbol = "₹",
+                    month = 12,
+                    year = 2026,
+                    editingDebit = original,
+                    onSaveExpense = { savedExpenses.add(it) },
+                    onSaveIncome = {},
+                    onDeleteExpense = {},
+                    onClose = { closedCount++ }
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Edit Expense").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("common_entry_delete_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("entry_type_income_tab").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("common_entry_save_another_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("common_entry_cancel_button").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Save Changes").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("expense_tag_chip_UNIVERSE BAKES AND CAKES").performScrollTo().assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("common_entry_amount_input").performScrollTo().performTextClearance()
+        composeTestRule.onNodeWithTag("common_entry_amount_input").performTextInput("95")
+        composeTestRule.onNodeWithTag("common_entry_save_button").performClick()
+
+        assertEquals(1, savedExpenses.size)
+        assertEquals(42L, savedExpenses[0].id)
+        assertEquals(95.0, savedExpenses[0].amount, 0.001)
+        assertEquals("UNIVERSE BAKES AND CAKES", savedExpenses[0].title)
+        assertEquals(1, closedCount)
+    }
+
+    @Test
+    fun editMode_incomePrefillsFieldsAndCallsUpdateIncome() {
+        val original = IncomeSource(
+            id = "inc_99",
+            title = "Naveen CC Purchase",
+            name = "Naveen CC Purchase",
+            amount = 27500.0,
+            category = IncomeCategory.OTHER.name,
+            isReceived = true,
+            isRecurring = false,
+            receivedDateTimestamp = dateMillis(2026, 12, 24),
+            sourceMonth = 12,
+            sourceYear = 2026
+        )
+
+        val prefilled = CommonEntryValidator.fromIncomeSource(original, fallbackMonth = 12, fallbackYear = 2026)
+        assertEquals(CommonEntryType.INCOME, prefilled.entryType)
+        assertEquals("27500", prefilled.amountText)
+        assertEquals("Naveen CC Purchase", prefilled.titleText)
+        assertEquals(IncomeCategory.OTHER, prefilled.incomeCategory)
+        assertTrue(prefilled.incomeIsReceived)
+
+        var updatedId: String? = null
+        var updatedPayload: CommonIncomePayload? = null
+        var closedCount = 0
+
+        composeTestRule.setContent {
+            FinMoneyTheme {
+                CommonEntryScreen(
+                    currencySymbol = "₹",
+                    month = 12,
+                    year = 2026,
+                    editingIncome = original,
+                    onSaveExpense = {},
+                    onSaveIncome = {},
+                    onUpdateIncome = { id, payload ->
+                        updatedId = id
+                        updatedPayload = payload
+                    },
+                    onDeleteIncome = {},
+                    onClose = { closedCount++ }
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Edit Income").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("common_entry_delete_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("entry_type_expense_tab").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("common_entry_save_another_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("common_entry_cancel_button").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Update Income").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("common_entry_amount_input").performScrollTo().performTextClearance()
+        composeTestRule.onNodeWithTag("common_entry_amount_input").performTextInput("28000")
+        composeTestRule.onNodeWithTag("common_entry_save_button").performClick()
+
+        assertEquals("inc_99", updatedId)
+        assertNotNull(updatedPayload)
+        assertEquals(28000.0, updatedPayload!!.amount, 0.001)
+        assertEquals("Naveen CC Purchase", updatedPayload!!.title)
+        assertEquals(IncomeCategory.OTHER.name, updatedPayload!!.category)
         assertEquals(1, closedCount)
     }
 }

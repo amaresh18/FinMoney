@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Hathway navy-cyan cable & broadband crest -->
+    <path
+        android:fillColor="#0F2E5C"
+        android:pathData="M10,4h28a6,6 0 0,1 6,6v28a6,6 0 0,1 -6,6H10a6,6 0 0,1 -6,-6V10a6,6 0 0,1 6,-6Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M13,12h5v10h12V12h5v24h-5V26H18v10h-5Z" />
+    <path
+        android:fillColor="#06B6D4"
+        android:pathData="M13,38h22v3H13Z" />
+</vector>

@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic YES Bank navy circle + red checkmark wing on white -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <!-- Navy rounded pill -->
+    <path
+        android:fillColor="#FF002D62"
+        android:pathData="M24,6 A18,18 0 1,0 24,42 A18,18 0 1,0 24,6 Z" />
+    <!-- Crisp white Y -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M13,15 H18.2 L23.5,24.5 L28.8,15 H34 L26,28.2 V35.5 H21 V28.2 Z" />
+    <!-- Red YES checkmark swoosh -->
+    <path
+        android:fillColor="#FFED1C24"
+        android:pathData="M27,24 L31.5,28.5 L39.5,16.5 L42.5,18.8 L31.8,33.5 L25,26.8 Z" />
+</vector>

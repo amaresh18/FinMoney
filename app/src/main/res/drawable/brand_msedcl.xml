@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- MSEDCL Mahavitaran Maharashtra saffron-navy energy sun & pylon -->
+    <path
+        android:fillColor="#EA580C"
+        android:pathData="M24,2A22,22 0 1,0 46,24A22,22 0 0,0 24,2Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,7A17,17 0 1,0 41,24A17,17 0 0,0 24,7Z" />
+    <path
+        android:fillColor="#1E3A8A"
+        android:pathData="M14,32L22,12h4l8,20h-4.5l-5.5,-13.5L18.5,32Z" />
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M25,17l-5,8h4l-2,7l6,-9h-4Z" />
+</vector>

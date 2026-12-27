@@ -10,11 +10,12 @@ import {
   createRequireClientAuth,
   isRealSecret
 } from "./auth.js";
+import { createWalletUpiHandlers } from "./walletUpi.js";
 
 // Ensure outbound requests to Merchant247 always use Cloud NAT IPv4 static address.
 dns.setDefaultResultOrder("ipv4first");
 
-export { createFirebaseTokenVerifier, createRequireClientAuth };
+export { createFirebaseTokenVerifier, createRequireClientAuth, createWalletUpiHandlers };
 
 export function createProxyApp(env = process.env, overrides = {}) {
   const app = express();
@@ -42,6 +43,12 @@ export function createProxyApp(env = process.env, overrides = {}) {
       .map((ip) => ip.trim())
       .filter(Boolean)
   );
+  const PAYEE_NAME = (env.RAZORPAY_PAYEE_NAME || "FinMoney Pay").trim() || "FinMoney Pay";
+  const WALLET_LOAD_WEBHOOK_URL = (env.MERCHANT247_WALLET_LOAD_WEBHOOK_URL || "").trim();
+  const WALLET_LOAD_TOKEN = (env.MERCHANT247_WALLET_LOAD_TOKEN || "").trim();
+  const RAZORPAY_KEY_ID = (env.RAZORPAY_KEY_ID || "").trim();
+  const RAZORPAY_KEY_SECRET = (env.RAZORPAY_KEY_SECRET || "").trim();
+  const RAZORPAY_WEBHOOK_SECRET = (env.RAZORPAY_WEBHOOK_SECRET || "").trim();
 
   const fetchImpl = overrides.fetchImpl || fetch;
   const verifyFirebaseIdToken =
@@ -84,7 +91,14 @@ export function createProxyApp(env = process.env, overrides = {}) {
 
   app.set("trust proxy", TRUST_PROXY_HOPS);
   app.use(helmet());
-  app.use(express.json({ limit: "512kb" }));
+  app.use(
+    express.json({
+      limit: "512kb",
+      verify: (req, _res, buf) => {
+        req.rawBody = buf.toString("utf8");
+      }
+    })
+  );
 
   const apiLimiter = rateLimit({
     windowMs: 60 * 1000,
@@ -97,7 +111,7 @@ export function createProxyApp(env = process.env, overrides = {}) {
   let cachedToken = null;
   let cachedExpiresAtMs = 0;
 
-  // In-memory recent webhook audit log (replace with Firestore/Postgres in multi-instance production)
+  // In-memory recent webhook audit log
   const recentWebhookEvents = new Map();
 
   async function detectEgressIp() {
@@ -162,6 +176,35 @@ export function createProxyApp(env = process.env, overrides = {}) {
     return cachedToken;
   }
 
+  async function fetchUpstreamWalletBalance() {
+    try {
+      const token = await getMerchant247Token(false);
+      const resp = await fetchImpl(`${UPSTREAM_BASE}/wallet/balance`, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`
+        }
+      });
+      if (!resp.ok) {
+        return { ok: false, availableBalance: null, wallet: null };
+      }
+      const json = await resp.json();
+      const wallet = json?.data || null;
+      const rawBal = String(wallet?.available_balance ?? wallet?.balance ?? "")
+        .replace(/,/g, "")
+        .trim();
+      const parsed = rawBal ? Number(rawBal) : NaN;
+      return {
+        ok: Number.isFinite(parsed),
+        availableBalance: Number.isFinite(parsed) ? parsed : null,
+        wallet
+      };
+    } catch {
+      return { ok: false, availableBalance: null, wallet: null };
+    }
+  }
+
   app.get("/health", (_req, res) => {
     res.status(200).json({
       ok: true,
@@ -181,6 +224,34 @@ export function createProxyApp(env = process.env, overrides = {}) {
       upstream_base: UPSTREAM_BASE
     });
   });
+
+  const {
+    initiateHandler,
+    confirmHandler,
+    statusHandler,
+    razorpayWebhookHandler
+  } = createWalletUpiHandlers({
+    payeeName: PAYEE_NAME,
+    walletLoadWebhookUrl: WALLET_LOAD_WEBHOOK_URL,
+    walletLoadToken: WALLET_LOAD_TOKEN,
+    razorpayKeyId: RAZORPAY_KEY_ID,
+    razorpayKeySecret: RAZORPAY_KEY_SECRET,
+    razorpayWebhookSecret: RAZORPAY_WEBHOOK_SECRET,
+    fetchImpl,
+    fetchUpstreamWalletBalance
+  });
+
+  // Initiate a Razorpay Standard Checkout order for funding wallet before executing bill/recharge
+  app.post("/api/v1/external/wallet/upi/initiate", apiLimiter, requireClientAuth, initiateHandler);
+
+  // Confirm / verify Razorpay payment signature + check Merchant247 wallet balance
+  app.post("/api/v1/external/wallet/upi/confirm", apiLimiter, requireClientAuth, confirmHandler);
+
+  // Poll authoritative Razorpay order status & wallet readiness (handles ActivityResult loss/resume)
+  app.get("/api/v1/external/wallet/upi/status/:orderId", apiLimiter, requireClientAuth, statusHandler);
+
+  // Razorpay Payment Gateway Server-to-Server Webhook Receiver (HMAC-SHA256 verified)
+  app.post("/webhooks/razorpay", razorpayWebhookHandler);
 
   // Proxy all assigned Merchant247 External APIs v1 endpoints
   app.all("/api/v1/external/*", apiLimiter, requireClientAuth, async (req, res) => {

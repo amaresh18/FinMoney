@@ -48,6 +48,15 @@
 -dontwarn coil.**
 -keep class coil.** { *; }
 
+# Razorpay Standard Checkout SDK
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepattributes JavascriptInterface
+-dontwarn com.razorpay.**
+-keep class com.razorpay.** { *; }
+-keepclassmembers class * implements com.razorpay.PaymentResultWithDataListener { *; }
+
 # Preserve line numbers for release crash reporting
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile

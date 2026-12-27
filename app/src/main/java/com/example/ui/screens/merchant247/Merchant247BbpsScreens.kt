@@ -679,17 +679,19 @@ fun BbpsBillPayScreen(
                                         color = IndTextSecondary
                                     )
                                 }
-                                if (fetched.dueDate.isNotBlank()) {
+                                val safeDueDate = Merchant247Validators.sanitizeBillDate(fetched.dueDate)
+                                if (safeDueDate.isNotBlank()) {
                                     Text(
-                                        text = "Due ${fetched.dueDate}",
+                                        text = "Due $safeDueDate",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = IndRed
                                     )
                                 }
                             }
+                            val safeBillDate = Merchant247Validators.sanitizeBillDate(fetched.billDate)
                             val datePeriodRow = listOfNotNull(
-                                fetched.billDate.takeIf { it.isNotBlank() }?.let { "Bill Date: $it" },
+                                safeBillDate.takeIf { it.isNotBlank() }?.let { "Bill Date: $it" },
                                 fetched.billPeriod.takeIf { it.isNotBlank() }?.let { "Period: $it" }
                             ).joinToString(" • ")
                             if (datePeriodRow.isNotBlank()) {
@@ -973,6 +975,7 @@ fun HighCommissionBbpsScreen(
             }
             items(uiState.offlineProviders, key = { it.id }) { provider ->
                 val selected = uiState.selectedOfflineProvider?.id == provider.id
+                val catHint = provider.categoryName.ifBlank { uiState.selectedOfflineCategory?.name.orEmpty() }
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -984,13 +987,34 @@ fun HighCommissionBbpsScreen(
                     ),
                     border = BorderStroke(1.dp, if (selected) IndBlue else IndBorder)
                 ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(
-                            text = provider.name,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = IndTextPrimary
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        OriginalBrandImageBadge(
+                            name = provider.name,
+                            categoryHint = catHint,
+                            logoUrl = provider.logoUrl,
+                            size = 38.dp
                         )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = provider.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = IndTextPrimary
+                            )
+                            if (catHint.isNotBlank()) {
+                                Text(
+                                    text = catHint,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = IndTextSecondary
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -998,6 +1022,8 @@ fun HighCommissionBbpsScreen(
 
         if (uiState.selectedOfflineProvider != null) {
             item {
+                val selProv = uiState.selectedOfflineProvider
+                val selCatHint = selProv.categoryName.ifBlank { uiState.selectedOfflineCategory?.name.orEmpty() }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
@@ -1008,12 +1034,23 @@ fun HighCommissionBbpsScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = uiState.selectedOfflineProvider.name,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = IndTextPrimary
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OriginalBrandImageBadge(
+                                name = selProv.name,
+                                categoryHint = selCatHint,
+                                logoUrl = selProv.logoUrl,
+                                size = 36.dp
+                            )
+                            Text(
+                                text = selProv.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = IndTextPrimary
+                            )
+                        }
 
                         val specs = uiState.offlineProviderParams?.customerParams.orEmpty()
                         if (specs.isEmpty()) {
@@ -1061,8 +1098,9 @@ fun HighCommissionBbpsScreen(
                                     if (fetched.customerName.isNotBlank()) {
                                         Text(fetched.customerName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                                     }
-                                    if (fetched.dueDate.isNotBlank()) {
-                                        Text("Due: ${fetched.dueDate}", style = MaterialTheme.typography.bodySmall, color = IndRed)
+                                    val safeOfflineDue = Merchant247Validators.sanitizeBillDate(fetched.dueDate)
+                                    if (safeOfflineDue.isNotBlank()) {
+                                        Text("Due: $safeOfflineDue", style = MaterialTheme.typography.bodySmall, color = IndRed)
                                     }
                                 }
                             }

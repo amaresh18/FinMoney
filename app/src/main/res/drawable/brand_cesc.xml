@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- CESC RPG Kolkata red-navy power crest -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,2A22,22 0 1,0 46,24A22,22 0 0,0 24,2Z" />
+    <path
+        android:fillColor="#DC2626"
+        android:pathData="M24,5A19,19 0 1,0 43,24A19,19 0 0,0 24,5Zm0,6A13,13 0 1,1 11,24A13,13 0 0,1 24,11Z" />
+    <path
+        android:fillColor="#1E3A8A"
+        android:pathData="M25,13l-7,11h5l-2,11l8,-12h-5Z" />
+</vector>

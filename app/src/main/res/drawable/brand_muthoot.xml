@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Muthoot Finance crimson & gold emblem -->
+    <path
+        android:fillColor="#B91C1C"
+        android:pathData="M8,4h32a4,4 0 0,1 4,4v32a4,4 0 0,1 -4,4H8a4,4 0 0,1 -4,-4V8a4,4 0 0,1 4,-4Z" />
+    <path
+        android:fillColor="#FACC15"
+        android:pathData="M11,33V15h5l8,10l8,-10h5v18h-4.5V22.5L24,33l-8.5,-10.5V33Z" />
+</vector>

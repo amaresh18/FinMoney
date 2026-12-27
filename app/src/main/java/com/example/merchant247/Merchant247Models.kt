@@ -1,6 +1,10 @@
 package com.example.merchant247
 
 import java.math.BigDecimal
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 
 /**
@@ -96,13 +100,167 @@ data class Merchant247WalletBalance(
     val reservedBalance: String,
     val lienAmount: String,
     val availableBalance: String
+) {
+    val availableAmount: Double
+        get() = availableBalance.replace(",", "").trim().toDoubleOrNull()
+            ?: balance.replace(",", "").trim().toDoubleOrNull()
+            ?: 0.0
+}
+
+data class UpiWalletConfirmResult(
+    val txnRef: String,
+    val upiTxnId: String,
+    val approvalRef: String,
+    val amount: Double,
+    val paymentVerified: Boolean,
+    val walletFunded: Boolean,
+    val availableBalance: Double?,
+    val wallet: Merchant247WalletBalance? = null,
+    val message: String = "",
+    val gatewayProvider: String = "razorpay",
+    val orderStatus: String = "",
+    val utr: String = ""
+)
+
+enum class UpiCheckoutStage {
+    SELECTING_APP,
+    LAUNCHING_UPI_APP,
+    VERIFYING_WALLET,
+    COMPLETING_PROVIDER_PAYMENT,
+    AWAITING_WALLET_SETTLEMENT,
+    FAILED
+}
+
+sealed class PendingProviderPayment {
+    abstract val displayTitle: String
+    abstract val subtitle: String
+    abstract val amount: Double
+    abstract val brandName: String
+    abstract val categoryHint: String
+    abstract val logoUrl: String
+
+    data class MobileRecharge(
+        val operatorId: Int,
+        val operatorName: String,
+        val operatorLogoUrl: String,
+        val number: String,
+        override val amount: Double,
+        val regionCode: String?
+    ) : PendingProviderPayment() {
+        override val displayTitle: String get() = "$operatorName Prepaid"
+        override val subtitle: String get() = "Mobile $number"
+        override val brandName: String get() = operatorName
+        override val categoryHint: String get() = "Mobile Recharge"
+        override val logoUrl: String get() = operatorLogoUrl
+    }
+
+    data class QuickRepeatRecharge(
+        val biller: SavedBillerRecord,
+        val operatorId: Int,
+        val operatorName: String,
+        val number: String,
+        override val amount: Double
+    ) : PendingProviderPayment() {
+        override val displayTitle: String get() = biller.nickname.ifBlank { operatorName }
+        override val subtitle: String get() = "Quick Recharge • $number"
+        override val brandName: String get() = operatorName
+        override val categoryHint: String get() = "Mobile Recharge"
+        override val logoUrl: String get() = biller.logoUrl
+    }
+
+    data class BbpsBill(
+        val billerAdhoc: Boolean,
+        val billerId: String,
+        val billerName: String,
+        val categoryHintName: String,
+        val billerLogoUrl: String,
+        val mobileNumber: String,
+        val requestId: String,
+        override val amount: Double,
+        val customerPan: String?,
+        val params: Map<String, String>,
+        val customerName: String = "",
+        val dueDate: String = "",
+        val rawBillerResponseJson: String? = null,
+        val rawAdditionalInfoJson: String? = null
+    ) : PendingProviderPayment() {
+        override val displayTitle: String get() = billerName.ifBlank { billerId }
+        override val subtitle: String get() = params.values.firstOrNull { it.isNotBlank() } ?: billerId
+        override val brandName: String get() = billerName
+        override val categoryHint: String get() = categoryHintName
+        override val logoUrl: String get() = billerLogoUrl
+    }
+
+    data class PrefetchedBill(
+        val bill: PrefetchedBillItem
+    ) : PendingProviderPayment() {
+        override val displayTitle: String get() = bill.billerName
+        override val subtitle: String get() = "${bill.categoryLabel} • ${bill.accountNumber}"
+        override val amount: Double get() = bill.billAmount
+        override val brandName: String get() = bill.billerName
+        override val categoryHint: String get() = bill.categoryLabel
+        override val logoUrl: String get() = bill.logoUrl
+    }
+
+    data class OfflineBbpsBill(
+        val providerId: Int,
+        val providerName: String,
+        val providerLogoUrl: String,
+        val categoryHintName: String,
+        val customerParams: List<Pair<String, String>>,
+        override val amount: Double,
+        val referenceId: String?,
+        val latitude: String,
+        val longitude: String
+    ) : PendingProviderPayment() {
+        override val displayTitle: String get() = providerName.ifBlank { "Utility Bill" }
+        override val subtitle: String get() = customerParams.firstOrNull()?.second.orEmpty().ifBlank { "Express Bill Pay" }
+        override val brandName: String get() = providerName
+        override val categoryHint: String get() = categoryHintName
+        override val logoUrl: String get() = providerLogoUrl
+    }
+
+    data class CibilReport(
+        val request: CibilFetchRequest,
+        override val amount: Double
+    ) : PendingProviderPayment() {
+        override val displayTitle: String get() = "CIBIL Credit Score Report"
+        override val subtitle: String get() = "PAN ${request.pan}"
+        override val brandName: String get() = "CIBIL"
+        override val categoryHint: String get() = "Credit Score"
+        override val logoUrl: String get() = ""
+    }
+
+    data class WalletTopUpOnly(
+        override val amount: Double
+    ) : PendingProviderPayment() {
+        override val displayTitle: String get() = "FinMoney Pay Wallet"
+        override val subtitle: String get() = "Add money via local UPI app"
+        override val brandName: String get() = "Bharat Connect"
+        override val categoryHint: String get() = "Wallet"
+        override val logoUrl: String get() = ""
+    }
+}
+
+data class UpiWalletCheckoutSession(
+    val pendingPayment: PendingProviderPayment,
+    val currentWalletBalance: Double,
+    val shortfallAmount: Double,
+    val selectedTopUpAmount: Double,
+    val stage: UpiCheckoutStage = UpiCheckoutStage.SELECTING_APP,
+    val activeOrder: UpiPaymentOrder? = null,
+    val lastCallback: UpiCallbackResult? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+    val isUpiConfigMissing: Boolean = false
 )
 
 // --- Mobile Recharge ---
 
 data class MobileOperator(
     val operatorId: Int,
-    val operatorName: String
+    val operatorName: String,
+    val logoUrl: String = ""
 )
 
 data class MobileRechargePlan(
@@ -149,7 +307,8 @@ data class BbpsBiller(
     val categoryName: String = "",
     val fetchRequirement: String = "",
     val isAdhoc: Boolean = false,
-    val coverage: String = ""
+    val coverage: String = "",
+    val logoUrl: String = ""
 )
 
 data class BbpsBillersPage(
@@ -173,7 +332,8 @@ data class BbpsBillerInfo(
     val billerAdhoc: Boolean,
     val inputParams: List<BbpsInputParamSpec>,
     val fetchRequirementMode: String = if (fetchRequired) "MANDATORY" else "NOT_SUPPORTED",
-    val paymentExactness: String = ""
+    val paymentExactness: String = "",
+    val logoUrl: String = ""
 ) {
     val isFetchMandatory: Boolean
         get() = fetchRequirementMode.equals("MANDATORY", ignoreCase = true)
@@ -228,7 +388,8 @@ data class OfflineBbpsProvider(
     val id: Int,
     val name: String,
     val categoryId: Int = 0,
-    val categoryName: String = ""
+    val categoryName: String = "",
+    val logoUrl: String = ""
 )
 
 data class OfflineBbpsParamSpec(
@@ -474,5 +635,93 @@ object Merchant247Validators {
     fun generateIdempotencyKey(prefix: String = "IDEMP"): String {
         val uuid = UUID.randomUUID().toString().replace("-", "").uppercase()
         return "${prefix}_${System.currentTimeMillis()}_$uuid".take(128)
+    }
+
+    private val PLACEHOLDER_DATE_TOKENS = setOf(
+        "null", "n/a", "na", "none", "nil", "-", "--", "---", "tbd",
+        "0000-00-00", "0001-01-01", "01-01-0001", "01/01/0001",
+        "1900-01-01", "01-01-1900", "01/01/1900", "1900/01/01",
+        "1970-01-01", "01-01-1970", "01/01/1970", "1970/01/01"
+    )
+
+    private val BILL_DATE_FORMATS = listOf(
+        "yyyy-MM-dd",
+        "yyyy/MM/dd",
+        "dd-MM-yyyy",
+        "dd/MM/yyyy",
+        "dd MMM yyyy",
+        "dd-MMM-yyyy",
+        "dd MMMM yyyy",
+        "MMM dd, yyyy",
+        "MMM d, yyyy",
+        "yyyyMMdd"
+    )
+
+    private val FOUR_DIGIT_YEAR_REGEX = Regex("""\b(\d{4})\b""")
+
+    /**
+     * Parses a bill due date string into UTC epoch milliseconds if it represents a real calendar date
+     * (year between 2000 and 2100). Returns null for blanks or sentinel values like `1900-01-01`.
+     */
+    fun parseBillDueDateEpochMs(raw: String?): Long? {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isBlank()) return null
+        if (clean.lowercase(Locale.US) in PLACEHOLDER_DATE_TOKENS) return null
+
+        val datePart = clean.substringBefore('T').substringBefore(' ').takeIf {
+            it.contains('-') || it.contains('/') || (it.length == 8 && it.all(Char::isDigit))
+        } ?: clean
+
+        val utc = TimeZone.getTimeZone("UTC")
+        for (pattern in BILL_DATE_FORMATS) {
+            val candidate = if (pattern.contains(' ')) clean else datePart
+            val parsed = runCatching {
+                SimpleDateFormat(pattern, Locale.US).apply {
+                    isLenient = false
+                    timeZone = utc
+                }.parse(candidate)
+            }.getOrNull() ?: continue
+
+            val cal = Calendar.getInstance(utc).apply { time = parsed }
+            val year = cal.get(Calendar.YEAR)
+            return if (year in 2000..2100) parsed.time else null
+        }
+        return null
+    }
+
+    /**
+     * Returns the trimmed date string only if it is a valid, non-placeholder bill date (year 2000..2100).
+     * Filters out sentinel dates returned by BBPS/FASTag billers such as `1900-01-01` or `1970-01-01`.
+     */
+    fun sanitizeBillDate(raw: String?): String {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isBlank()) return ""
+        if (clean.lowercase(Locale.US) in PLACEHOLDER_DATE_TOKENS) return ""
+        val parsed = parseBillDueDateEpochMs(clean)
+        if (parsed != null) return clean
+
+        val yearMatch = FOUR_DIGIT_YEAR_REGEX.find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (yearMatch != null && (yearMatch < 2000 || yearMatch > 2100)) return ""
+        if (clean.startsWith("0000") || clean.startsWith("0001") || clean.startsWith("1900") || clean.startsWith("1970")) {
+            return ""
+        }
+        return clean
+    }
+
+    /**
+     * Orders live prefetched bills by soonest real due date first; bills without a valid due date
+     * (including filtered sentinel dates like `1900-01-01`) follow ordered by amount descending.
+     */
+    fun sortPrefetchedBillsByDueDate(bills: List<PrefetchedBillItem>): List<PrefetchedBillItem> {
+        return bills.map { bill ->
+            val safeDue = sanitizeBillDate(bill.dueDate)
+            if (safeDue == bill.dueDate) bill else bill.copy(dueDate = safeDue)
+        }.sortedWith(
+            compareBy<PrefetchedBillItem>(
+                { parseBillDueDateEpochMs(it.dueDate) ?: Long.MAX_VALUE },
+                { -it.billAmount },
+                { it.billerName.lowercase(Locale.US) }
+            )
+        )
     }
 }

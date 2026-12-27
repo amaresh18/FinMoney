@@ -160,6 +160,21 @@ export function createFirebaseTokenVerifier({
   };
 }
 
+function sanitizeBearerSecret(value) {
+  let cleaned = String(value || "").trim();
+  if (
+    cleaned.length >= 2 &&
+    ((cleaned.startsWith("\"") && cleaned.endsWith("\"")) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'")))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (/^bearer\s+/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^bearer\s+/i, "").trim();
+  }
+  return cleaned;
+}
+
 /**
  * Express auth middleware accepting EITHER:
  * 1. A matching `PROXY_SHARED_SECRET` bearer token (if configured), OR
@@ -170,7 +185,8 @@ export function createRequireClientAuth({
   verifyFirebaseIdToken = null,
   firebaseAuthEnabled = true
 } = {}) {
-  const hasSharedSecret = isRealSecret(proxySharedSecret);
+  const normalizedSharedSecret = sanitizeBearerSecret(proxySharedSecret);
+  const hasSharedSecret = isRealSecret(normalizedSharedSecret);
   const canVerifyFirebase = Boolean(firebaseAuthEnabled && typeof verifyFirebaseIdToken === "function");
 
   return async function requireClientAuth(req, res, next) {
@@ -197,13 +213,14 @@ export function createRequireClientAuth({
     }
 
     // 1. Check static shared secret if configured
-    if (hasSharedSecret && timingSafeEquals(token, proxySharedSecret)) {
+    if (hasSharedSecret && timingSafeEquals(token, normalizedSharedSecret)) {
       req.authContext = { method: "shared_secret" };
       return next();
     }
 
     // 2. Check Firebase Auth ID token (RS256 JWT) for signed-in FinMoney app users
-    if (canVerifyFirebase && token.split(".").length === 3) {
+    const looksLikeJwt = token.split(".").length === 3;
+    if (canVerifyFirebase && looksLikeJwt) {
       try {
         const verified = await verifyFirebaseIdToken(token);
         if (verified) {
@@ -214,6 +231,16 @@ export function createRequireClientAuth({
         console.error("[Proxy Firebase Auth Error]", err?.message || "Verification failed");
       }
     }
+
+    console.warn(
+      "[Proxy Auth 401]",
+      JSON.stringify({
+        path: req.path,
+        looksLikeJwt,
+        hasSharedSecret,
+        canVerifyFirebase
+      })
+    );
 
     return res.status(401).json({
       status_code: 401,

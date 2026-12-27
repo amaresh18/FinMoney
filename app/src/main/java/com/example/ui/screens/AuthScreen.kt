@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.app.Activity
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -52,6 +53,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -223,7 +225,7 @@ private fun AuthScreenContent(
                     }
                     isPhoneVerified = true
                     statusMessage = "Mobile number verified successfully! ✓"
-                    currentStep = 3
+                    onContinue()
                     return@launchCatching
                 }
 
@@ -547,6 +549,12 @@ private fun AuthScreenContent(
 
     val scrollState = rememberScrollState()
 
+    BackHandler(enabled = currentStep in 1..3) {
+        errorText = null
+        statusMessage = null
+        currentStep--
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -580,13 +588,21 @@ private fun AuthScreenContent(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
-                            onClick = { currentStep-- },
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(FinAuthCardBg)
+                            onClick = {
+                                errorText = null
+                                statusMessage = null
+                                currentStep--
+                            }
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = FinAuthTextPrimary)
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(FinAuthCardBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = FinAuthTextPrimary)
+                            }
                         }
 
                         FinMoneyWordmarkRow(
@@ -705,7 +721,7 @@ private fun AuthScreenContent(
                                     isPhoneVerified = true
                                     statusMessage = "Mobile number verified successfully! ✓"
                                     errorText = null
-                                    currentStep = 3
+                                    onContinue()
                                     return@launchCatching
                                 }
                                 errorText = confirm.exceptionOrNull()?.localizedMessage
@@ -930,42 +946,108 @@ fun OnboardingScreen(
                     )
                 }
 
-                // MIDDLE: Google Sign-In Button vertically centered in the middle of the screen
+                // MIDDLE: Google Sign-In & Mobile OTP Buttons vertically centered
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
                     contentAlignment = Alignment.Center
                 ) {
-                    Button(
-                        onClick = onGoogleSignIn,
-                        enabled = !isGoogleLoading,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White,
-                            contentColor = Color(0xFF0F172A),
-                            disabledContainerColor = Color.White.copy(alpha = 0.7f)
-                        ),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 6.dp, pressedElevation = 2.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        if (isGoogleLoading) {
-                            CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color(0xFF0F172A), strokeWidth = 2.5.dp)
-                        } else {
+                        Button(
+                            onClick = onGoogleSignIn,
+                            enabled = !isGoogleLoading,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.White,
+                                contentColor = Color(0xFF0F172A),
+                                disabledContainerColor = Color.White.copy(alpha = 0.7f)
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 6.dp, pressedElevation = 2.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(56.dp)
+                                .testTag("auth_google_signin_button")
+                        ) {
+                            if (isGoogleLoading) {
+                                CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color(0xFF0F172A), strokeWidth = 2.5.dp)
+                            } else {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    GoogleGLogoIcon(modifier = Modifier.size(24.dp))
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text(
+                                        text = "Continue with Google",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF0F172A)
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            HorizontalDivider(
+                                modifier = Modifier.weight(1f),
+                                color = Color.White.copy(alpha = 0.16f)
+                            )
+                            Text(
+                                text = "OR",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF94A3B8),
+                                letterSpacing = 0.8.sp
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.weight(1f),
+                                color = Color.White.copy(alpha = 0.16f)
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onMobileSignIn,
+                            enabled = !isGoogleLoading,
+                            shape = RoundedCornerShape(16.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = Color.White.copy(alpha = 0.08f),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(56.dp)
+                                .testTag("auth_mobile_otp_button")
+                        ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                GoogleGLogoIcon(modifier = Modifier.size(24.dp))
+                                Icon(
+                                    imageVector = Icons.Filled.PhoneAndroid,
+                                    contentDescription = "Mobile OTP sign-in",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Text(
-                                    text = "Continue with Google",
+                                    text = "Continue with Mobile OTP",
                                     fontSize = 16.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color(0xFF0F172A)
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
                                 )
                             }
                         }
@@ -1086,7 +1168,9 @@ private fun FinAuthMobileInputStep(
                 focusedContainerColor = FinAuthCardBg,
                 unfocusedContainerColor = FinAuthCardBg
             ),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("auth_phone_input"),
             shape = RoundedCornerShape(16.dp)
         )
 
@@ -1167,6 +1251,7 @@ private fun FinAuthMobileInputStep(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(54.dp)
+                .testTag("auth_get_otp_button")
         ) {
             if (isSendingOtp) {
                 CircularProgressIndicator(
@@ -1228,7 +1313,8 @@ private fun FinAuthOtpVerificationStep(
                 contentDescription = "Edit Number",
                 tint = IndCyan,
                 modifier = Modifier
-                    .size(16.dp)
+                    .minimumInteractiveComponentSize()
+                    .size(18.dp)
                     .clickable { onEditPhone() }
             )
         }
@@ -1277,7 +1363,8 @@ private fun FinAuthOtpVerificationStep(
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp),
+                .height(50.dp)
+                .testTag("auth_otp_input"),
             shape = RoundedCornerShape(12.dp)
         )
 
@@ -1295,7 +1382,10 @@ private fun FinAuthOtpVerificationStep(
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             color = if (resendTimerSeconds == 0) IndCyan else IndAmber,
-            modifier = Modifier.clickable(enabled = resendTimerSeconds == 0) { onResendOtp() },
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clickable(enabled = resendTimerSeconds == 0) { onResendOtp() }
+                .testTag("auth_resend_otp_button"),
             textAlign = TextAlign.Center
         )
 
@@ -1306,6 +1396,7 @@ private fun FinAuthOtpVerificationStep(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(54.dp)
+                .testTag("auth_verify_otp_button")
         ) {
             Text("Verify OTP", fontWeight = FontWeight.Bold, fontSize = 16.sp)
         }

@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- mParivahan / E-Challan NIC saffron-navy wheel emblem -->
+    <path
+        android:fillColor="#0F2C59"
+        android:pathData="M24,2A22,22 0 1,0 46,24A22,22 0 0,0 24,2Z" />
+    <path
+        android:fillColor="#FF6B00"
+        android:pathData="M24,6A18,18 0 0,0 6,24h36A18,18 0 0,0 24,6Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,13A11,11 0 1,0 35,24A11,11 0 0,0 24,13Zm0,4A7,7 0 1,1 17,24A7,7 0 0,1 24,17Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M22.5,14h3v20h-3ZM14,22.5h20v3H14Z" />
+</vector>

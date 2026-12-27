@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- d2h purple-magenta orbital emblem -->
+    <path
+        android:fillColor="#5B21B6"
+        android:pathData="M10,4h28a6,6 0 0,1 6,6v28a6,6 0 0,1 -6,6H10a6,6 0 0,1 -6,-6V10a6,6 0 0,1 6,-6Z" />
+    <path
+        android:fillColor="#EC4899"
+        android:pathData="M12,24A12,12 0 1,0 36,24A12,12 0 0,0 12,24Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M18,17h6a7,7 0 1,1 0,14h-6ZM22,21v6h2a3,3 0 1,0 0,-6Z" />
+</vector>

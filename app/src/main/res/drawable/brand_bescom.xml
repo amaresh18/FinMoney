@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- BESCOM Karnataka royal blue and golden grid pylon crest -->
+    <path
+        android:fillColor="#0F4C81"
+        android:pathData="M24,2A22,22 0 1,0 46,24A22,22 0 0,0 24,2Z" />
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M24,6A18,18 0 1,0 42,24A18,18 0 0,0 24,6Z" />
+    <path
+        android:fillColor="#0F4C81"
+        android:pathData="M24,9A15,15 0 1,0 39,24A15,15 0 0,0 24,9Z" />
+    <path
+        android:fillColor="#FACC15"
+        android:pathData="M26,11l-9,14h7l-2,12l9,-14h-7Z" />
+</vector>

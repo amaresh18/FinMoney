@@ -1,0 +1,21 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic Tata Play magenta-plum rounded crest with crisp centered white play icon -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <path
+        android:fillColor="#FFB8005C"
+        android:pathData="M10,6 H38 A4,4 0 0,1 42,10 V38 A4,4 0 0,1 38,42 H10 A4,4 0 0,1 6,38 V10 A4,4 0 0,1 10,6 Z" />
+    <!-- Outer subtle crimson arc -->
+    <path
+        android:fillColor="#FFE11D74"
+        android:pathData="M12,12 A18,18 0 0,1 36,12 L33,15 A14,14 0 0,0 15,15 Z" />
+    <!-- Centered crisp rounded play triangle -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M19,16.5 L33.5,24.5 L19,32.5 Z" />
+</vector>

@@ -153,7 +153,22 @@ class Merchant247Repository(
         }
     }
 
-    // --- Wallet Balance ---
+    // --- Wallet Balance & Local UPI Wallet Funding ---
+
+    fun isInsufficientWalletBalanceError(message: String, httpCode: Int? = null): Boolean {
+        if (httpCode == 402) return true
+        val lower = message.trim().lowercase(Locale.US)
+        if (lower.isBlank()) return false
+        return lower.contains("wallet balance") ||
+            lower.contains("insufficient balance") ||
+            lower.contains("insufficient wallet") ||
+            lower.contains("insufficient fund") ||
+            lower.contains("low balance") ||
+            lower.contains("balance is zero") ||
+            lower.contains("balance is 0") ||
+            lower.contains("zero balance") ||
+            (lower.contains("wallet") && (lower.contains("insufficient") || lower.contains("zero") || lower.contains("empty") || lower.contains("low") || lower.contains("recharge") || lower.contains("add money")))
+    }
 
     suspend fun getWalletBalance(): Merchant247Result<Merchant247WalletBalance> {
         return when (val res = executeAuthenticated { svc, auth -> svc.getWalletBalance(auth) }) {
@@ -174,6 +189,240 @@ class Merchant247Repository(
         }
     }
 
+    suspend fun initiateWalletUpiTopUp(
+        amount: Double,
+        serviceType: String,
+        note: String,
+        customerPhone: String = "",
+        customerName: String = "",
+        customerEmail: String = ""
+    ): Merchant247Result<UpiPaymentOrder> {
+        if (amount.isNaN() || amount.isInfinite() || amount < 1.0 || amount > 1_000_000.0) {
+            return Merchant247Result.Error("Top-up amount must be between ₹1 and ₹10,00,000.")
+        }
+        val cleanAmount = Math.round(amount * 100.0) / 100.0
+        val cleanNote = note.trim().ifBlank { "FinMoney Wallet Top-Up" }.take(80)
+
+        if (!config.isBackendProxyMode) {
+            return Merchant247Result.Error(
+                message = "Razorpay backend proxy is not configured. Set MERCHANT247_BASE_URL to your deployed backend proxy.",
+                isConfigMissing = true
+            )
+        }
+
+        val payload = JsonObject().apply {
+            addProperty("amount", cleanAmount)
+            addProperty("service_type", serviceType.take(48))
+            addProperty("note", cleanNote)
+            customerPhone.trim().takeIf { it.isNotBlank() }?.let { addProperty("customer_phone", it) }
+            customerName.trim().takeIf { it.isNotBlank() }?.let { addProperty("customer_name", it) }
+            customerEmail.trim().takeIf { it.isNotBlank() }?.let { addProperty("customer_email", it) }
+        }
+        return when (val res = executeAuthenticated { svc, auth -> svc.initiateWalletUpiTopUp(auth, payload.toJsonRequestBody()) }) {
+            is Merchant247Result.Success -> {
+                val obj = res.data.dataAsObject()
+                val txnRef = obj?.stringOrEmpty("txn_ref")
+                    ?.ifBlank { obj.stringOrEmpty("order_id") }
+                    ?.trim()
+                    .orEmpty()
+                val gatewayProvider = obj?.stringOrEmpty("gateway_provider")?.ifBlank { "razorpay" } ?: "razorpay"
+                val razorpayOrderId = obj?.stringOrEmpty("razorpay_order_id").orEmpty()
+                val razorpayKeyId = obj?.stringOrEmpty("razorpay_key_id").orEmpty()
+                val amountPaise = obj?.get("amount_paise")?.let {
+                    if (it.isJsonPrimitive) runCatching { it.asLong }.getOrNull() else null
+                } ?: 0L
+                val currency = obj?.stringOrEmpty("currency")?.ifBlank { "INR" } ?: "INR"
+                val isRazorpayReady = gatewayProvider.equals("razorpay", ignoreCase = true) &&
+                    txnRef.isNotBlank() &&
+                    razorpayOrderId.isNotBlank() &&
+                    razorpayKeyId.isNotBlank()
+
+                if (isRazorpayReady) {
+                    Merchant247Result.Success(
+                        UpiPaymentOrder(
+                            txnRef = txnRef,
+                            payeeName = obj?.stringOrEmpty("payee_name")?.ifBlank { "FinMoney Pay" } ?: "FinMoney Pay",
+                            amount = obj?.doubleOrNull("amount") ?: cleanAmount,
+                            note = obj?.stringOrEmpty("note")?.ifBlank { cleanNote } ?: cleanNote,
+                            createdOnServer = true,
+                            gatewayProvider = "razorpay",
+                            razorpayOrderId = razorpayOrderId,
+                            razorpayKeyId = razorpayKeyId,
+                            amountPaise = amountPaise,
+                            currency = currency
+                        ),
+                        message = res.data.message,
+                        httpCode = res.httpCode
+                    )
+                } else {
+                    Merchant247Result.Error(
+                        message = "Razorpay order details were missing from the server response.",
+                        isConfigMissing = true,
+                        httpCode = res.httpCode
+                    )
+                }
+            }
+            is Merchant247Result.Error -> {
+                if (res.httpCode == 503 || res.httpCode == 404) {
+                    Merchant247Result.Error(
+                        message = res.message.ifBlank {
+                            "Razorpay is not configured on the backend proxy yet. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET on your server."
+                        },
+                        isConfigMissing = true,
+                        httpCode = res.httpCode
+                    )
+                } else {
+                    res
+                }
+            }
+        }
+    }
+
+    suspend fun confirmWalletUpiTopUpAndVerify(
+        order: UpiPaymentOrder,
+        callback: UpiCallbackResult,
+        requiredAmountForExecution: Double,
+        appPackage: String = "com.razorpay.checkout"
+    ): Merchant247Result<UpiWalletConfirmResult> {
+        if (!config.isBackendProxyMode || !order.createdOnServer) {
+            return Merchant247Result.Error(
+                message = "Unable to verify Razorpay payment without the backend proxy.",
+                isConfigMissing = true
+            )
+        }
+
+        val cbTxnRef = when (callback) {
+            is UpiCallbackResult.Success -> callback.txnRef
+            is UpiCallbackResult.RazorpaySuccess -> callback.txnRef
+            else -> order.txnRef
+        }.ifBlank { order.txnRef }
+        val cbPaymentId = when (callback) {
+            is UpiCallbackResult.Success -> callback.upiTxnId
+            is UpiCallbackResult.RazorpaySuccess -> callback.razorpayPaymentId
+            else -> ""
+        }
+        val cbApprovalRef = (callback as? UpiCallbackResult.Success)?.approvalRef.orEmpty()
+        val cbResponseCode = when (callback) {
+            is UpiCallbackResult.Success -> callback.responseCode
+            is UpiCallbackResult.RazorpaySuccess -> "00"
+            else -> ""
+        }
+        val cbStatus = when (callback) {
+            is UpiCallbackResult.Success, is UpiCallbackResult.RazorpaySuccess -> "SUCCESS"
+            is UpiCallbackResult.Cancelled -> "CANCELLED"
+            is UpiCallbackResult.Failed -> "FAILURE"
+        }
+
+        val payload = JsonObject().apply {
+            addProperty("txn_ref", cbTxnRef)
+            addProperty("order_id", order.txnRef)
+            addProperty("gateway_provider", "razorpay")
+            addProperty("upi_txn_id", cbPaymentId)
+            addProperty("approval_ref", cbApprovalRef)
+            addProperty("response_code", cbResponseCode)
+            addProperty("status", cbStatus)
+            addProperty("amount", order.amount)
+            addProperty("app_package", appPackage)
+            if (callback is UpiCallbackResult.RazorpaySuccess) {
+                addProperty("razorpay_order_id", callback.razorpayOrderId.ifBlank { order.razorpayOrderId })
+                addProperty("razorpay_payment_id", callback.razorpayPaymentId)
+                addProperty("razorpay_signature", callback.razorpaySignature)
+            } else if (order.razorpayOrderId.isNotBlank()) {
+                addProperty("razorpay_order_id", order.razorpayOrderId)
+            }
+        }
+        return when (val res = executeAuthenticated { svc, auth -> svc.confirmWalletUpiTopUp(auth, payload.toJsonRequestBody()) }) {
+            is Merchant247Result.Success -> {
+                Merchant247Result.Success(
+                    parseWalletConfirmEnvelope(
+                        envelope = res.data,
+                        order = order,
+                        fallbackTxnRef = cbTxnRef,
+                        fallbackUpiTxnId = cbPaymentId,
+                        fallbackApprovalRef = cbApprovalRef,
+                        requiredAmountForExecution = requiredAmountForExecution
+                    ),
+                    message = res.data.message,
+                    httpCode = res.httpCode
+                )
+            }
+            is Merchant247Result.Error -> res
+        }
+    }
+
+    suspend fun checkWalletUpiOrderStatus(
+        order: UpiPaymentOrder,
+        requiredAmountForExecution: Double
+    ): Merchant247Result<UpiWalletConfirmResult> {
+        if (!config.isBackendProxyMode || !order.createdOnServer) {
+            return Merchant247Result.Error(
+                message = "Unable to check Razorpay order status without the backend proxy.",
+                isConfigMissing = true
+            )
+        }
+        return when (val res = executeAuthenticated { svc, auth -> svc.getWalletUpiStatus(auth, order.txnRef) }) {
+            is Merchant247Result.Error -> res
+            is Merchant247Result.Success -> Merchant247Result.Success(
+                parseWalletConfirmEnvelope(
+                    envelope = res.data,
+                    order = order,
+                    fallbackTxnRef = order.txnRef,
+                    fallbackUpiTxnId = "",
+                    fallbackApprovalRef = "",
+                    requiredAmountForExecution = requiredAmountForExecution
+                ),
+                message = res.data.message,
+                httpCode = res.httpCode
+            )
+        }
+    }
+
+    private fun parseWalletConfirmEnvelope(
+        envelope: ParsedEnvelope,
+        order: UpiPaymentOrder,
+        fallbackTxnRef: String,
+        fallbackUpiTxnId: String,
+        fallbackApprovalRef: String,
+        requiredAmountForExecution: Double
+    ): UpiWalletConfirmResult {
+        val obj = envelope.dataAsObject()
+        val walletObj = obj?.get("wallet")?.asJsonObjectOrNull()
+        val wallet = walletObj?.let {
+            Merchant247WalletBalance(
+                balance = it.stringOrEmpty("balance").ifBlank { "0.00" },
+                reservedBalance = it.stringOrEmpty("reserved_balance").ifBlank { "0.00" },
+                lienAmount = it.stringOrEmpty("lien_amount").ifBlank { "0.00" },
+                availableBalance = it.stringOrEmpty("available_balance").ifBlank { it.stringOrEmpty("balance").ifBlank { "0.00" } }
+            )
+        }
+        val orderStatus = obj?.stringOrEmpty("order_status").orEmpty()
+        val utr = obj?.stringOrEmpty("utr").orEmpty()
+        val avail = obj?.doubleOrNull("available_balance") ?: wallet?.availableAmount
+        val paymentVerified = obj?.booleanOrDefault("payment_verified", false)
+            ?: obj?.booleanOrDefault("gateway_paid", false)
+            ?: false
+        val funded = paymentVerified && (
+            obj?.booleanOrDefault("wallet_funded", false) == true ||
+                (avail != null && avail + 0.001 >= requiredAmountForExecution)
+            )
+        return UpiWalletConfirmResult(
+            txnRef = obj?.stringOrEmpty("txn_ref")?.ifBlank { fallbackTxnRef } ?: fallbackTxnRef,
+            upiTxnId = obj?.stringOrEmpty("upi_txn_id")?.ifBlank { utr.ifBlank { fallbackUpiTxnId } }
+                ?: utr.ifBlank { fallbackUpiTxnId },
+            approvalRef = obj?.stringOrEmpty("approval_ref")?.ifBlank { utr.ifBlank { fallbackApprovalRef } }
+                ?: utr.ifBlank { fallbackApprovalRef },
+            amount = obj?.doubleOrNull("amount") ?: order.amount,
+            paymentVerified = paymentVerified,
+            walletFunded = funded,
+            availableBalance = avail,
+            wallet = wallet,
+            message = envelope.message,
+            gatewayProvider = "razorpay",
+            orderStatus = orderStatus,
+            utr = utr
+        )
+    }
+
     // --- Service 1: Mobile Recharge ---
 
     suspend fun getMobileOperators(): Merchant247Result<List<MobileOperator>> {
@@ -191,43 +440,103 @@ class Merchant247Repository(
                         .ifBlank { obj.stringOrEmpty("operatorName") }
                         .ifBlank { obj.stringOrEmpty("name") }
                         .ifBlank { obj.stringOrEmpty("title") }
-                    if (name.isBlank()) null else MobileOperator(id, name)
+                    val logoUrl = extractLogoUrl(obj)
+                    if (name.isBlank()) null else MobileOperator(id, name, logoUrl)
                 }
                 Merchant247Result.Success(operators, res.data.message, res.httpCode)
             }
         }
     }
 
-    suspend fun getMobilePlans(mobileNumber: String): Merchant247Result<MobilePlansResult> {
+    suspend fun getMobilePlans(
+        mobileNumber: String,
+        operatorId: Int? = null
+    ): Merchant247Result<MobilePlansResult> {
         val cleanNumber = mobileNumber.trim()
         if (!Merchant247Validators.isValidTenDigitMobile(cleanNumber)) {
             return Merchant247Result.Error("Enter a valid 10-digit mobile number.")
         }
-        val payload = JsonObject().apply { addProperty("number", cleanNumber) }
-        return when (val res = executeAuthenticated { svc, auth -> svc.getMobilePlans(auth, payload.toJsonRequestBody()) }) {
-            is Merchant247Result.Error -> res
-            is Merchant247Result.Success -> {
-                val obj = res.data.dataAsObject()
-                val regionCode = obj?.stringOrEmpty("region_code")?.takeIf { it.isNotBlank() }
-                    ?: obj?.stringOrEmpty("circle_code")?.takeIf { it.isNotBlank() }
-                val operatorName = obj?.stringOrEmpty("operator")?.takeIf { it.isNotBlank() }
-                    ?: obj?.stringOrEmpty("operator_name")?.takeIf { it.isNotBlank() }
-                val circleName = obj?.stringOrEmpty("circle")?.takeIf { it.isNotBlank() }
-                    ?: obj?.stringOrEmpty("region")?.takeIf { it.isNotBlank() }
 
-                val plans = parseRechargePlans(res.data.dataElement, regionCode)
-                Merchant247Result.Success(
-                    MobilePlansResult(
-                        number = cleanNumber,
-                        regionCode = regionCode,
-                        operatorName = operatorName,
-                        circleName = circleName,
-                        plans = plans,
-                        rawSummary = res.data.message
-                    ),
-                    message = res.data.message,
-                    httpCode = res.httpCode
-                )
+        fun extractPlansResult(envelope: ParsedEnvelope): MobilePlansResult {
+            val obj = envelope.dataAsObject() ?: envelope.rootObject
+            val rootFallback = envelope.rootObject
+            val infoObj = obj?.get("info")?.asJsonObjectOrNull() ?: rootFallback?.get("info")?.asJsonObjectOrNull()
+            val regionCode = obj?.stringOrEmpty("region_code")?.takeIf { it.isNotBlank() }
+                ?: obj?.stringOrEmpty("circle_code")?.takeIf { it.isNotBlank() }
+                ?: obj?.stringOrEmpty("regionCode")?.takeIf { it.isNotBlank() }
+                ?: obj?.stringOrEmpty("circleCode")?.takeIf { it.isNotBlank() }
+                ?: infoObj?.stringOrEmpty("region_code")?.takeIf { it.isNotBlank() }
+                ?: infoObj?.stringOrEmpty("circle_code")?.takeIf { it.isNotBlank() }
+                ?: rootFallback?.stringOrEmpty("region_code")?.takeIf { it.isNotBlank() }
+                ?: rootFallback?.stringOrEmpty("circle_code")?.takeIf { it.isNotBlank() }
+            val operatorName = obj?.stringOrEmpty("operator")?.takeIf { it.isNotBlank() }
+                ?: obj?.stringOrEmpty("operator_name")?.takeIf { it.isNotBlank() }
+                ?: obj?.stringOrEmpty("operatorName")?.takeIf { it.isNotBlank() }
+                ?: infoObj?.stringOrEmpty("operator")?.takeIf { it.isNotBlank() }
+                ?: infoObj?.stringOrEmpty("operator_name")?.takeIf { it.isNotBlank() }
+                ?: rootFallback?.stringOrEmpty("operator")?.takeIf { it.isNotBlank() }
+                ?: rootFallback?.stringOrEmpty("operator_name")?.takeIf { it.isNotBlank() }
+            val circleName = obj?.stringOrEmpty("circle")?.takeIf { it.isNotBlank() }
+                ?: obj?.stringOrEmpty("circle_name")?.takeIf { it.isNotBlank() }
+                ?: obj?.stringOrEmpty("region")?.takeIf { it.isNotBlank() }
+                ?: obj?.stringOrEmpty("region_name")?.takeIf { it.isNotBlank() }
+                ?: infoObj?.stringOrEmpty("circle")?.takeIf { it.isNotBlank() }
+                ?: infoObj?.stringOrEmpty("region")?.takeIf { it.isNotBlank() }
+                ?: rootFallback?.stringOrEmpty("circle")?.takeIf { it.isNotBlank() }
+                ?: rootFallback?.stringOrEmpty("region")?.takeIf { it.isNotBlank() }
+
+            val plans = parseRechargePlans(envelope.dataElement, regionCode)
+                .ifEmpty {
+                    if (envelope.rootObject != null && envelope.rootObject != envelope.dataElement) {
+                        parseRechargePlans(envelope.rootObject, regionCode)
+                    } else {
+                        emptyList()
+                    }
+                }
+            val summary = if (plans.isEmpty()) {
+                val schema = summarizePlanPayloadSchema(envelope.dataElement ?: envelope.rootObject)
+                listOfNotNull(
+                    envelope.message.takeIf { it.isNotBlank() },
+                    schema.takeIf { it.isNotBlank() }?.let { "Response shape: $it" }
+                ).joinToString(" • ")
+            } else {
+                envelope.message
+            }
+            return MobilePlansResult(
+                number = cleanNumber,
+                regionCode = regionCode,
+                operatorName = operatorName,
+                circleName = circleName,
+                plans = plans,
+                rawSummary = summary
+            )
+        }
+
+        val payload = JsonObject().apply { addProperty("number", cleanNumber) }
+        val primary = executeAuthenticated { svc, auth -> svc.getMobilePlans(auth, payload.toJsonRequestBody()) }
+        return when (primary) {
+            is Merchant247Result.Error -> primary
+            is Merchant247Result.Success -> {
+                val primaryResult = extractPlansResult(primary.data)
+                if (primaryResult.plans.isNotEmpty() || operatorId == null) {
+                    Merchant247Result.Success(primaryResult, message = primary.data.message, httpCode = primary.httpCode)
+                } else {
+                    // Fallback: some accounts/operators return plans only when operator_id (and/or region_code) is supplied.
+                    val fallbackPayload = JsonObject().apply {
+                        addProperty("number", cleanNumber)
+                        addProperty("operator_id", operatorId)
+                        primaryResult.regionCode?.takeIf { it.isNotBlank() }?.let { addProperty("region_code", it) }
+                    }
+                    val fallback = executeAuthenticated { svc, auth ->
+                        svc.getMobilePlans(auth, fallbackPayload.toJsonRequestBody())
+                    }
+                    val fallbackResult = (fallback as? Merchant247Result.Success)?.let { extractPlansResult(it.data) }
+                    if (fallbackResult != null && fallbackResult.plans.isNotEmpty()) {
+                        Merchant247Result.Success(fallbackResult, message = fallbackResult.rawSummary, httpCode = primary.httpCode)
+                    } else {
+                        Merchant247Result.Success(primaryResult, message = primary.data.message, httpCode = primary.httpCode)
+                    }
+                }
             }
         }
     }
@@ -415,7 +724,8 @@ class Merchant247Repository(
                         ),
                         coverage = obj.stringOrEmpty("biller_coverage")
                             .ifBlank { obj.stringOrEmpty("billerCoverage") }
-                            .ifBlank { obj.stringOrEmpty("coverage") }
+                            .ifBlank { obj.stringOrEmpty("coverage") },
+                        logoUrl = extractLogoUrl(obj)
                     )
                 }
                 val nextCursor = extractNextCursor(res.data)
@@ -476,7 +786,8 @@ class Merchant247Repository(
                         billerAdhoc = isAdhoc,
                         inputParams = rawParams,
                         fetchRequirementMode = normalizedMode,
-                        paymentExactness = paymentExactness
+                        paymentExactness = paymentExactness,
+                        logoUrl = extractLogoUrl(billerObj).ifBlank { extractLogoUrl(rootObj) }
                     ),
                     message = res.data.message,
                     httpCode = res.httpCode
@@ -551,14 +862,18 @@ class Merchant247Repository(
                             .ifBlank { fetchContainer.stringOrEmpty("customerName") }
                             .ifBlank { rootObj.stringOrEmpty("customer_name") },
                     billAmount = amountRupees,
-                    dueDate = billerResp?.stringOrEmpty("dueDate")
-                        ?.ifBlank { billerResp.stringOrEmpty("due_date") }
-                        .orEmpty()
-                        .ifBlank { fetchContainer.stringOrEmpty("due_date").ifBlank { rootObj.stringOrEmpty("due_date") } },
-                    billDate = billerResp?.stringOrEmpty("billDate")
-                        ?.ifBlank { billerResp.stringOrEmpty("bill_date") }
-                        .orEmpty()
-                        .ifBlank { fetchContainer.stringOrEmpty("bill_date").ifBlank { rootObj.stringOrEmpty("bill_date") } },
+                    dueDate = Merchant247Validators.sanitizeBillDate(
+                        billerResp?.stringOrEmpty("dueDate")
+                            ?.ifBlank { billerResp.stringOrEmpty("due_date") }
+                            .orEmpty()
+                            .ifBlank { fetchContainer.stringOrEmpty("due_date").ifBlank { rootObj.stringOrEmpty("due_date") } }
+                    ),
+                    billDate = Merchant247Validators.sanitizeBillDate(
+                        billerResp?.stringOrEmpty("billDate")
+                            ?.ifBlank { billerResp.stringOrEmpty("bill_date") }
+                            .orEmpty()
+                            .ifBlank { fetchContainer.stringOrEmpty("bill_date").ifBlank { rootObj.stringOrEmpty("bill_date") } }
+                    ),
                     billNumber = billerResp?.stringOrEmpty("billNumber")
                         ?.ifBlank { billerResp.stringOrEmpty("bill_number") }
                         .orEmpty()
@@ -812,7 +1127,8 @@ class Merchant247Repository(
                         id = id,
                         name = name,
                         categoryId = obj.intOrNull("category_id") ?: categoryId ?: 0,
-                        categoryName = obj.stringOrEmpty("category_name")
+                        categoryName = obj.stringOrEmpty("category_name"),
+                        logoUrl = extractLogoUrl(obj)
                     )
                 }
                 Merchant247Result.Success(providers, res.data.message, res.httpCode)
@@ -912,7 +1228,9 @@ class Merchant247Repository(
                             .ifBlank { obj.stringOrEmpty("customerName") }
                             .ifBlank { obj.stringOrEmpty("name") },
                         billAmount = obj.doubleOrNull("bill_amount") ?: obj.doubleOrNull("amount"),
-                        dueDate = obj.stringOrEmpty("due_date").ifBlank { obj.stringOrEmpty("dueDate") },
+                        dueDate = Merchant247Validators.sanitizeBillDate(
+                            obj.stringOrEmpty("due_date").ifBlank { obj.stringOrEmpty("dueDate") }
+                        ),
                         billNumber = obj.stringOrEmpty("bill_number")
                             .ifBlank { obj.stringOrEmpty("billNumber") }
                             .ifBlank { obj.stringOrEmpty("number") },
@@ -1278,52 +1596,262 @@ class Merchant247Repository(
 
     private fun parseRechargePlans(dataElement: JsonElement?, regionCode: String?): List<MobileRechargePlan> {
         val result = mutableListOf<MobileRechargePlan>()
-        val rootObj = when {
-            dataElement == null || dataElement.isJsonNull -> null
-            dataElement.isJsonObject -> dataElement.asJsonObject
-            dataElement.isJsonPrimitive && dataElement.asJsonPrimitive.isString ->
-                runCatching { JsonParser.parseString(dataElement.asString) }.getOrNull()?.asJsonObjectOrNull()
-            else -> null
-        }
+        val wrapperKeys = setOf(
+            "plans", "plan_list", "planlist", "plan_details", "plandetails",
+            "records", "results", "offers", "roffer", "r_offer", "items",
+            "list", "data", "response", "payload", "rplans", "categories",
+            "all_plans", "allplans", "grouped_plans", "operator_plans",
+            "available_plans", "bundles", "packs", "tariff", "tariffs",
+            "data_plans", "recharge_plans", "plans_data"
+        )
+        val primitiveSkipKeys = setOf(
+            "status", "status_code", "statuscode", "response_code", "code",
+            "message", "msg", "operator", "operator_name", "operatorname",
+            "operator_id", "operatorid", "circle", "circle_name", "circlename",
+            "circle_code", "circlecode", "region", "region_name", "region_code",
+            "regioncode", "number", "mobile", "tel", "error", "errors",
+            "next_cursor", "nextcursor", "next_page_url", "count", "total"
+        )
+        val amountKeys = listOf(
+            "rs", "amount", "price", "plan_amount", "planamount",
+            "recharge_amount", "rechargeamount", "plan_price", "planprice",
+            "plan_value", "planvalue", "mrp", "mrp_amount", "denomination",
+            "cost", "tariff", "value", "face_value", "facevalue",
+            "amount_rs", "amount_inr", "price_inr", "rs_value", "amt", "inr",
+            "net_amount", "payable_amount", "plan_mrp"
+        )
+        val validityKeys = listOf(
+            "validity", "valid", "duration", "plan_validity", "planvalidity",
+            "validity_days", "validitydays", "days", "period"
+        )
+        val descKeys = listOf(
+            "desc", "description", "benefit", "benefits", "details",
+            "plan_description", "plandescription", "long_description",
+            "short_description", "summary", "plan_name", "planname",
+            "data_benefit", "remark", "remarks", "text", "talktime", "title", "name"
+        )
+        val categoryKeys = listOf(
+            "category", "category_name", "categoryname", "plan_category",
+            "plan_type", "plantype", "type", "group", "tab", "title", "name"
+        )
+        val currencyAmountRegex = Regex("""(\d+(?:,\d{3})*(?:\.\d{1,2})?)""")
+        val numericPriceKeyRegex = Regex("""^[1-9]\d{1,4}$""")
 
-        fun collectFromArray(arr: JsonArray, categoryLabel: String) {
-            arr.forEach { el ->
-                val obj = el.asJsonObjectOrNull() ?: return@forEach
-                val amount = obj.doubleOrNull("rs")
-                    ?: obj.doubleOrNull("amount")
-                    ?: obj.doubleOrNull("price")
-                    ?: return@forEach
-                val validity = obj.stringOrEmpty("validity").ifBlank { "Standard validity" }
-                val desc = obj.stringOrEmpty("desc")
-                    .ifBlank { obj.stringOrEmpty("description") }
-                    .ifBlank { obj.stringOrEmpty("benefit") }
-                    .ifBlank { "Prepaid recharge plan" }
-                result.add(
-                    MobileRechargePlan(
-                        amount = amount,
-                        validity = validity,
-                        description = desc,
-                        category = categoryLabel.ifBlank { obj.stringOrEmpty("category") },
-                        regionCode = regionCode
-                    )
-                )
+        fun parseAmountValue(el: JsonElement?): Double? {
+            if (el == null || el.isJsonNull || !el.isJsonPrimitive) return null
+            val prim = el.asJsonPrimitive
+            if (prim.isNumber) return runCatching { prim.asDouble }.getOrNull()?.takeIf { it > 0.0 }
+            if (prim.isString) {
+                val clean = prim.asString.trim()
+                if (clean.isBlank()) return null
+                // Avoid turning validity strings like "28 days" into amounts when using heuristic lookup
+                if (clean.contains("day", ignoreCase = true) ||
+                    clean.contains("month", ignoreCase = true) ||
+                    clean.contains("gb", ignoreCase = true) ||
+                    clean.contains("mb", ignoreCase = true)
+                ) return null
+                val stripped = clean
+                    .replace("₹", "")
+                    .replace("INR", "", ignoreCase = true)
+                    .replace("Rs.", "", ignoreCase = true)
+                    .replace("Rs", "", ignoreCase = true)
+                    .replace("/-", "")
+                    .replace(",", "")
+                    .trim()
+                return stripped.toDoubleOrNull()?.takeIf { it > 0.0 }
+                    ?: currencyAmountRegex.find(stripped)?.groupValues?.getOrNull(1)
+                        ?.replace(",", "")?.toDoubleOrNull()?.takeIf { it > 0.0 && stripped.length <= 12 }
             }
+            return null
         }
 
-        if (dataElement != null && dataElement.isJsonArray) {
-            collectFromArray(dataElement.asJsonArray, "Plans")
-        } else if (rootObj != null) {
-            val plansNode = rootObj.get("plans") ?: rootObj.get("records") ?: rootObj
+        fun JsonObject.valueIgnoreCase(candidates: List<String>): JsonElement? {
+            for (cand in candidates) {
+                get(cand)?.takeIf { !it.isJsonNull }?.let { return it }
+            }
+            val lowerMap = entrySet().associateBy({ it.key.lowercase() }, { it.value })
+            for (cand in candidates) {
+                lowerMap[cand]?.takeIf { !it.isJsonNull }?.let { return it }
+            }
+            return null
+        }
+
+        fun JsonObject.stringIgnoreCase(candidates: List<String>): String {
+            val el = valueIgnoreCase(candidates) ?: return ""
+            return if (el.isJsonPrimitive) runCatching { el.asString.trim() }.getOrDefault("") else ""
+        }
+
+        fun extractPlanFromObject(obj: JsonObject, fallbackCategory: String): MobileRechargePlan? {
+            val directAmount = amountKeys.firstNotNullOfOrNull { key ->
+                obj.valueIgnoreCase(listOf(key))?.let { parseAmountValue(it) }
+            }
+            val amount = directAmount ?: obj.entrySet().firstNotNullOfOrNull { (k, v) ->
+                val lk = k.lowercase()
+                if (lk.contains("amount") || lk.contains("price") || lk.contains("mrp") ||
+                    lk.contains("tariff") || lk == "rs" || lk.startsWith("rs_") || lk.endsWith("_rs")
+                ) parseAmountValue(v) else null
+            } ?: return null
+
+            val validity = obj.stringIgnoreCase(validityKeys).ifBlank { "Standard validity" }
+            val rawDesc = obj.stringIgnoreCase(descKeys)
+            val dataBenefit = obj.stringIgnoreCase(listOf("data_benefit", "data", "daily_data"))
+            val desc = when {
+                rawDesc.isNotBlank() && dataBenefit.isNotBlank() &&
+                    !rawDesc.contains(dataBenefit, ignoreCase = true) &&
+                    !rawDesc.equals(dataBenefit, ignoreCase = true) -> "$dataBenefit • $rawDesc"
+                rawDesc.isNotBlank() -> rawDesc
+                dataBenefit.isNotBlank() -> dataBenefit
+                else -> "Prepaid recharge plan"
+            }
+            val itemCategory = obj.stringIgnoreCase(categoryKeys)
+            val resolvedCategory = when {
+                fallbackCategory.isNotBlank() &&
+                    !fallbackCategory.equals("Plans", ignoreCase = true) &&
+                    !fallbackCategory.equals("Popular", ignoreCase = true) -> fallbackCategory
+                itemCategory.isNotBlank() -> itemCategory
+                else -> fallbackCategory.ifBlank { "Plans" }
+            }
+            return MobileRechargePlan(
+                amount = amount,
+                validity = validity,
+                description = desc,
+                category = resolvedCategory,
+                regionCode = regionCode
+            )
+        }
+
+        fun visitNode(element: JsonElement?, categoryLabel: String, depth: Int) {
+            if (element == null || element.isJsonNull || depth > 7) return
             when {
-                plansNode.isJsonArray -> collectFromArray(plansNode.asJsonArray, "Popular")
-                plansNode.isJsonObject -> {
-                    for ((catName, value) in plansNode.asJsonObject.entrySet()) {
-                        if (value.isJsonArray) collectFromArray(value.asJsonArray, catName)
+                element.isJsonPrimitive && element.asJsonPrimitive.isString -> {
+                    val text = element.asString.trim()
+                    if (text.startsWith("{") || text.startsWith("[")) {
+                        val parsed = runCatching { JsonParser.parseString(text) }.getOrNull()
+                        if (parsed != null && (parsed.isJsonObject || parsed.isJsonArray)) {
+                            visitNode(parsed, categoryLabel, depth + 1)
+                        }
+                    }
+                }
+                element.isJsonArray -> {
+                    element.asJsonArray.forEach { el ->
+                        val obj = el.asJsonObjectOrNull() ?: return@forEach
+                        val hasNestedWrapper = obj.entrySet().any { (k, v) ->
+                            k.lowercase() in wrapperKeys && (
+                                v.isJsonArray || v.isJsonObject ||
+                                    (v.isJsonPrimitive && v.asJsonPrimitive.isString &&
+                                        v.asString.trimStart().let { it.startsWith("{") || it.startsWith("[") })
+                                )
+                        }
+                        val plan = if (hasNestedWrapper) null else extractPlanFromObject(obj, categoryLabel)
+                        if (plan != null) {
+                            result.add(plan)
+                        } else {
+                            // Handle arrays of category wrapper objects e.g. [{ "category": "Unlimited", "plans": [...] }]
+                            val nestedCat = obj.stringIgnoreCase(categoryKeys).ifBlank { categoryLabel }
+                            for ((k, v) in obj.entrySet()) {
+                                val lk = k.lowercase()
+                                if (v.isJsonPrimitive && lk in primitiveSkipKeys) continue
+                                if (v.isJsonArray || v.isJsonObject || (v.isJsonPrimitive && v.asJsonPrimitive.isString && v.asString.trimStart().let { it.startsWith("{") || it.startsWith("[") })) {
+                                    val nextCat = if (lk in wrapperKeys) nestedCat else k
+                                    visitNode(v, nextCat, depth + 1)
+                                }
+                            }
+                        }
+                    }
+                }
+                element.isJsonObject -> {
+                    val obj = element.asJsonObject
+                    val wrapperKeyNames = mutableSetOf<String>()
+                    val wrapperEntries = obj.entrySet().filter { (k, v) ->
+                        k.lowercase() in wrapperKeys && (
+                            v.isJsonArray || v.isJsonObject ||
+                                (v.isJsonPrimitive && v.asJsonPrimitive.isString &&
+                                    v.asString.trimStart().let { it.startsWith("{") || it.startsWith("[") })
+                            )
+                    }
+                    if (wrapperEntries.isNotEmpty()) {
+                        for ((k, child) in wrapperEntries) {
+                            wrapperKeyNames.add(k)
+                            visitNode(child, categoryLabel, depth + 1)
+                        }
+                    }
+                    // Otherwise (or in addition, for sibling category maps like "Plans" + "TopUp") recurse into remaining entries
+                    val singlePlan = if (wrapperKeyNames.isEmpty()) extractPlanFromObject(obj, categoryLabel) else null
+                    if (singlePlan != null && obj.entrySet().none { it.value.isJsonArray || it.value.isJsonObject }) {
+                        result.add(singlePlan)
+                        return
+                    }
+                    for ((key, value) in obj.entrySet()) {
+                        if (key in wrapperKeyNames) continue
+                        val lower = key.lowercase()
+                        if (value.isJsonPrimitive && lower in primitiveSkipKeys) continue
+                        if (value.isJsonPrimitive && value.asJsonPrimitive.isString && numericPriceKeyRegex.matches(key)) {
+                            val desc = value.asString.trim()
+                            val amt = key.toDoubleOrNull()
+                            if (amt != null && amt > 0.0 && desc.length >= 8 && desc.any { it.isLetter() }) {
+                                result.add(
+                                    MobileRechargePlan(
+                                        amount = amt,
+                                        validity = "Standard validity",
+                                        description = desc,
+                                        category = categoryLabel.ifBlank { "Plans" },
+                                        regionCode = regionCode
+                                    )
+                                )
+                                continue
+                            }
+                        }
+                        val nextCategory = if (lower in wrapperKeys) categoryLabel else key
+                        visitNode(value, nextCategory, depth + 1)
                     }
                 }
             }
         }
+
+        visitNode(dataElement, "Plans", 0)
         return result.distinctBy { "${it.amount}_${it.validity}_${it.description.take(24)}" }
+    }
+
+    private fun summarizePlanPayloadSchema(element: JsonElement?, depth: Int = 0): String {
+        if (element == null || element.isJsonNull || depth > 2) return ""
+        return when {
+            element.isJsonObject -> {
+                element.asJsonObject.entrySet().take(8).joinToString(", ") { (k, v) ->
+                    val desc = when {
+                        v.isJsonNull -> "null"
+                        v.isJsonArray -> {
+                            val arr = v.asJsonArray
+                            val firstObj = arr.firstOrNull { it.isJsonObject }
+                            if (firstObj != null && depth < 2) {
+                                val sub = summarizePlanPayloadSchema(firstObj, depth + 1)
+                                if (sub.isNotBlank()) "arr[${arr.size()}]{$sub}" else "arr[${arr.size()}]"
+                            } else {
+                                "arr[${arr.size()}]"
+                            }
+                        }
+                        v.isJsonObject -> {
+                            val sub = summarizePlanPayloadSchema(v, depth + 1)
+                            if (sub.isNotBlank()) "obj{$sub}" else "obj"
+                        }
+                        v.isJsonPrimitive && v.asJsonPrimitive.isNumber -> "num"
+                        v.isJsonPrimitive && v.asJsonPrimitive.isBoolean -> "bool"
+                        else -> "str"
+                    }
+                    "$k:$desc"
+                }
+            }
+            element.isJsonArray -> {
+                val arr = element.asJsonArray
+                val firstObj = arr.firstOrNull { it.isJsonObject }
+                if (firstObj != null && depth < 2) {
+                    val sub = summarizePlanPayloadSchema(firstObj, depth + 1)
+                    if (sub.isNotBlank()) "arr[${arr.size()}]{$sub}" else "arr[${arr.size()}]"
+                } else {
+                    "arr[${arr.size()}]"
+                }
+            }
+            else -> "primitive"
+        }
     }
 
     private fun extractNextCursor(envelope: ParsedEnvelope): String? {
@@ -1712,6 +2240,57 @@ class Merchant247Repository(
 
     private fun JsonElement.asStringOrNull(): String? =
         if (isJsonPrimitive) runCatching { asString }.getOrNull() else null
+
+    private fun extractLogoUrl(obj: JsonObject): String {
+        val directKeys = listOf(
+            "logo_url", "logoUrl",
+            "biller_logo", "billerLogo",
+            "biller_logo_url", "billerLogoUrl",
+            "brand_logo", "brandLogo",
+            "provider_logo", "providerLogo",
+            "operator_logo", "operatorLogo",
+            "icon_url", "iconUrl",
+            "image_url", "imageUrl",
+            "logo_uri", "logoUri",
+            "logo", "icon", "image"
+        )
+        for (key in directKeys) {
+            val el = obj.get(key) ?: continue
+            val normalized = normalizeLogoCandidate(el)
+            if (normalized.isNotBlank()) return normalized
+        }
+        val nestedContainers = listOf("media", "branding", "assets")
+        for (containerKey in nestedContainers) {
+            val nested = obj.get(containerKey)?.asJsonObjectOrNull() ?: continue
+            val found = extractLogoUrl(nested)
+            if (found.isNotBlank()) return found
+        }
+        return ""
+    }
+
+    private fun normalizeLogoCandidate(el: JsonElement): String {
+        if (el.isJsonNull) return ""
+        val raw = when {
+            el.isJsonPrimitive -> runCatching { el.asString }.getOrNull().orEmpty().trim()
+            el.isJsonObject -> {
+                val o = el.asJsonObject
+                listOf("url", "href", "src", "png", "light", "logo_url", "image_url", "svg")
+                    .firstNotNullOfOrNull { k ->
+                        o.get(k)?.asStringOrNull()?.trim()?.takeIf { it.isNotBlank() }
+                    }.orEmpty()
+            }
+            else -> ""
+        }
+        if (raw.isBlank() || raw.equals("null", ignoreCase = true) || raw.any { it.isWhitespace() }) {
+            return ""
+        }
+        return when {
+            raw.startsWith("https://", ignoreCase = true) -> raw
+            raw.startsWith("http://", ignoreCase = true) -> raw
+            raw.startsWith("//") -> "https:$raw"
+            else -> ""
+        }
+    }
 
     private fun JsonObject.stringOrEmpty(key: String): String {
         val el = get(key) ?: return ""

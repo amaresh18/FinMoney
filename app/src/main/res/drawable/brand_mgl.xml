@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Mahanagar Gas (MGL) green & deep blue piped gas crest -->
+    <path
+        android:fillColor="#065F46"
+        android:pathData="M24,2A22,22 0 1,0 46,24A22,22 0 0,0 24,2Z" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M24,10c5,6 9,10 9,16a9,9 0 0,1 -18,0c0,-6 4,-10 9,-16Z" />
+    <path
+        android:fillColor="#FACC15"
+        android:pathData="M14,34h20v3H14Z" />
+</vector>

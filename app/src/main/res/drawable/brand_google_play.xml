@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic Google Play 4-color prism triangle on white -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <!-- Blue left facet -->
+    <path
+        android:fillColor="#FF00A0FF"
+        android:pathData="M12,9 L26,24 L12,39 Z" />
+    <!-- Green upper facet -->
+    <path
+        android:fillColor="#FF00D06E"
+        android:pathData="M12,9 L31,19 L26,24 Z" />
+    <!-- Red lower facet -->
+    <path
+        android:fillColor="#FFFF3A44"
+        android:pathData="M12,39 L26,24 L31,29 Z" />
+    <!-- Amber right tip -->
+    <path
+        android:fillColor="#FFFFC400"
+        android:pathData="M26,24 L31,19 L39,24 L31,29 Z" />
+</vector>

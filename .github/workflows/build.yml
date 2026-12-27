@@ -36,8 +36,19 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Prepare CI config files
+        env:
+          MERCHANT247_BASE_URL_SECRET: ${{ secrets.MERCHANT247_BASE_URL }}
+          MERCHANT247_PROXY_TOKEN_SECRET: ${{ secrets.MERCHANT247_PROXY_TOKEN }}
         run: |
           cp .env.example .env
+          if [ -n "$MERCHANT247_BASE_URL_SECRET" ]; then
+            sed -i '/^MERCHANT247_BASE_URL=/d' .env
+            printf 'MERCHANT247_BASE_URL=%s\n' "$MERCHANT247_BASE_URL_SECRET" >> .env
+          fi
+          if [ -n "$MERCHANT247_PROXY_TOKEN_SECRET" ]; then
+            sed -i '/^MERCHANT247_PROXY_TOKEN=/d' .env
+            printf 'MERCHANT247_PROXY_TOKEN=%s\n' "$MERCHANT247_PROXY_TOKEN_SECRET" >> .env
+          fi
           if [ ! -f app/google-services.json ]; then
             printf '%s\n' \
               '{' \

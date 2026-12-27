@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- KSEB Kerala teal-amber lightning shield -->
+    <path
+        android:fillColor="#0F766E"
+        android:pathData="M10,4h28a6,6 0 0,1 6,6v28a6,6 0 0,1 -6,6H10a6,6 0 0,1 -6,-6V10a6,6 0 0,1 6,-6Z" />
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M27,9l-11,16h8l-3,14l11,-16h-8Z" />
+</vector>

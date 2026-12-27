@@ -31,11 +31,26 @@ class SharedPrefsMerchant247TransactionStore(context: Context) : Merchant247Tran
     private val _transactions = MutableStateFlow(loadPersisted())
     override val transactions: StateFlow<List<Merchant247TransactionRecord>> = _transactions.asStateFlow()
 
+    @Suppress("USELESS_ELVIS", "UNNECESSARY_SAFE_CALL")
     private fun loadPersisted(): List<Merchant247TransactionRecord> {
         val raw = prefs.getString(KEY_TX_JSON, null) ?: return emptyList()
         return try {
             val parsed: List<Merchant247TransactionRecord>? = gson.fromJson(raw, listType)
-            parsed.orEmpty().sortedByDescending { it.createdAtEpochMs }
+            parsed.orEmpty()
+                .map { item ->
+                    item.copy(
+                        id = (item.id as String?).orEmpty(),
+                        serviceType = (item.serviceType as Merchant247ServiceType?) ?: Merchant247ServiceType.BBPS,
+                        title = (item.title as String?).orEmpty(),
+                        subtitle = (item.subtitle as String?).orEmpty(),
+                        status = (item.status as Merchant247TxStatus?) ?: Merchant247TxStatus.UNKNOWN,
+                        transactionId = (item.transactionId as String?).orEmpty(),
+                        partnerReference = (item.partnerReference as String?).orEmpty(),
+                        offlineClientId = (item.offlineClientId as String?).orEmpty(),
+                        message = (item.message as String?).orEmpty()
+                    )
+                }
+                .sortedByDescending { it.createdAtEpochMs }
         } catch (_: Exception) {
             emptyList()
         }

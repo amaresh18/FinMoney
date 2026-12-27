@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Official Bharat Connect (NPCI BBPS) saffron & blue B badge -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,2A22,22 0 1,0 46,24A22,22 0 0,0 24,2Z" />
+    <path
+        android:fillColor="#1D4ED8"
+        android:pathData="M14,10h13c5,0 8.5,2.8 8.5,7c0,3 -1.6,5.2 -4,6.4c3,1.2 4.8,3.6 4.8,7c0,4.8 -3.8,7.6 -9,7.6H14Zm5.5,5v5.5H26c2.2,0 3.6,-1 3.6,-2.8s-1.4,-2.7 -3.6,-2.7Zm0,10.2V32h7c2.4,0 3.8,-1.2 3.8,-3.3s-1.4,-3.5 -3.8,-3.5Z" />
+    <path
+        android:fillColor="#EA580C"
+        android:pathData="M22,20a4,4 0 1,0 8,0a4,4 0 1,0 -8,0Z" />
+</vector>

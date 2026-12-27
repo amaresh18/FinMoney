@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- TANGEDCO / TNEB emerald-gold emblem -->
+    <path
+        android:fillColor="#065F46"
+        android:pathData="M24,2A22,22 0 1,0 46,24A22,22 0 0,0 24,2Z" />
+    <path
+        android:fillColor="#FACC15"
+        android:pathData="M24,7A17,17 0 1,0 41,24A17,17 0 0,0 24,7Zm0,4A13,13 0 1,1 11,24A13,13 0 0,1 24,11Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M16,16h16v4h-6v13h-4V20h-6Z" />
+</vector>

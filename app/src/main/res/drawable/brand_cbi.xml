@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic Central Bank of India navy & crimson dual-orbit crest on white -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <path
+        android:fillColor="#FF00529B"
+        android:pathData="M24,7 A17,17 0 1,0 41,24 H35 A11,11 0 1,1 24,13 Z" />
+    <path
+        android:fillColor="#FFE31837"
+        android:pathData="M24,15 A9,9 0 1,1 15,24 H20.5 A3.5,3.5 0 1,0 24,20.5 Z" />
+    <path
+        android:fillColor="#FFE31837"
+        android:pathData="M24,21.2 A2.8,2.8 0 1,0 24,26.8 A2.8,2.8 0 1,0 24,21.2 Z" />
+</vector>

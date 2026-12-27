@@ -109,6 +109,11 @@ class UserIdentityBindingEngine(
         phase: BindPhase
     ): Result<Unit> {
         if (cleanPhone.isNotBlank() && UserIdentityNormalizer.isValidPhone10(cleanPhone)) {
+            // Signed-out users entering their mobile number to sign in via OTP must be allowed to receive OTP;
+            // ownership is verified once Firebase Phone Auth completes and populates currentUser.uid.
+            if (phase == BindPhase.PRE_PHONE_OTP && uid == null) {
+                return@assertLocalBindingInner Result.success(Unit)
+            }
             val byPhone = dao.getUserByPhone(cleanPhone)
             if (byPhone != null) {
                 val ownerUid = byPhone.userId
@@ -173,7 +178,9 @@ class UserIdentityBindingEngine(
         phase: BindPhase
     ): Result<Unit> {
         return try {
-            if (cleanPhone.isNotBlank() && UserIdentityNormalizer.isValidPhone10(cleanPhone)) {
+            if (cleanPhone.isNotBlank() && UserIdentityNormalizer.isValidPhone10(cleanPhone) &&
+                !(phase == BindPhase.PRE_PHONE_OTP && uid == null)
+            ) {
                 val remotePhone = registry.lookupPhone(cleanPhone)
                 if (remotePhone != null) {
                     if (uid != null && remotePhone.uid == uid) {

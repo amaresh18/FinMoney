@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Indraprastha Gas Limited (IGL) green & gold gas flame emblem -->
+    <path
+        android:fillColor="#047857"
+        android:pathData="M8,4h32a4,4 0 0,1 4,4v32a4,4 0 0,1 -4,4H8a4,4 0 0,1 -4,-4V8a4,4 0 0,1 4,-4Z" />
+    <path
+        android:fillColor="#FACC15"
+        android:pathData="M24,10c6,7 10,12 10,18a10,10 0 0,1 -20,0c0,-6 4,-11 10,-18Z" />
+    <path
+        android:fillColor="#0284C7"
+        android:pathData="M24,19c3,4 5,7 5,10a5,5 0 0,1 -10,0c0,-3 2,-6 5,-10Z" />
+</vector>

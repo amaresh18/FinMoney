@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Water Board utility emblem (DJB, BWSSB, HMWSSB, MCGM) -->
+    <path
+        android:fillColor="#0284C7"
+        android:pathData="M24,2A22,22 0 1,0 46,24A22,22 0 0,0 24,2Z" />
+    <path
+        android:fillColor="#E0F2FE"
+        android:pathData="M24,9c6,8 11,13 11,19a11,11 0 0,1 -22,0c0,-6 5,-11 11,-19Z" />
+    <path
+        android:fillColor="#0369A1"
+        android:pathData="M16,29c3,2 6,2 8,0c2,-2 5,-2 8,0a9,9 0 0,1 -16,0Z" />
+</vector>

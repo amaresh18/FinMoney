@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic J&K Bank forest green disc + golden lotus / mountain crest -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <path
+        android:fillColor="#FF006837"
+        android:pathData="M24,6 A18,18 0 1,0 24,42 A18,18 0 1,0 24,6 Z" />
+    <!-- Gold chinar / mountain crown -->
+    <path
+        android:fillColor="#FFFFC72C"
+        android:pathData="M24,11 L28,22 L37,19 L31,29 L35,34 H13 L17,29 L11,19 L20,22 Z" />
+</vector>

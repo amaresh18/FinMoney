@@ -522,30 +522,43 @@ private fun CredMetallicCreditCard(
             .testTag("cred_card_${card.id}")
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            // Top Row: Issuer + Card Variant + Network
+            // Top Row: Issuing Bank Brand Logo + Issuer + Card Variant + Network
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = card.issuerName.uppercase(),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = CredGoldAccent,
-                        letterSpacing = 0.8.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OriginalBrandImageBadge(
+                        name = card.issuerName,
+                        categoryHint = "Credit Card",
+                        size = 32.dp,
+                        shape = RoundedCornerShape(9.dp),
+                        showBorder = false
                     )
-                    Text(
-                        text = card.cardVariant.ifBlank { "Credit Card" },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = card.issuerName.uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = CredGoldAccent,
+                            letterSpacing = 0.8.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = card.cardVariant.ifBlank { "Credit Card" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 if (card.cardNetwork.label.isNotBlank()) {
                     Surface(
@@ -723,22 +736,33 @@ fun CredStatementDetailDialog(
         onDismissRequest = onDismiss,
         containerColor = IndSurface,
         title = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = bill.issuerName,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = IndNavyHeader
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OriginalBrandImageBadge(
+                    name = bill.issuerName,
+                    categoryHint = bill.categoryLabel,
+                    size = 38.dp,
+                    shape = RoundedCornerShape(10.dp)
                 )
-                Text(
-                    text = listOfNotNull(
-                        bill.cardVariant.takeIf { it.isNotBlank() },
-                        bill.maskedAccount.takeIf { it.isNotBlank() },
-                        bill.cardNetwork.label.takeIf { it.isNotBlank() }
-                    ).joinToString(" • "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = IndTextSecondary
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = bill.issuerName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = IndNavyHeader
+                    )
+                    Text(
+                        text = listOfNotNull(
+                            bill.cardVariant.takeIf { it.isNotBlank() },
+                            bill.maskedAccount.takeIf { it.isNotBlank() },
+                            bill.cardNetwork.label.takeIf { it.isNotBlank() }
+                        ).joinToString(" • "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = IndTextSecondary
+                    )
+                }
             }
         },
         text = {

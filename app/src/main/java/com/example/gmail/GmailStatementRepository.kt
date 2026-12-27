@@ -94,6 +94,7 @@ class SharedPrefsGmailStatementStore(context: Context) : GmailStatementPersisten
         prefs.edit().clear().apply()
     }
 
+    @Suppress("USELESS_ELVIS", "UNNECESSARY_SAFE_CALL")
     private fun loadPersisted(): GmailSyncState {
         return try {
             val connected = prefs.getBoolean(KEY_CONNECTED, false)
@@ -102,10 +103,32 @@ class SharedPrefsGmailStatementStore(context: Context) : GmailStatementPersisten
             val scanned = prefs.getInt(KEY_SCANNED, 0)
             val billsJson = prefs.getString(KEY_BILLS_JSON, null)
             val type = object : TypeToken<List<GmailDetectedBill>>() {}.type
-            val bills: List<GmailDetectedBill> = if (billsJson.isNullOrBlank()) {
+            val rawBills: List<GmailDetectedBill> = if (billsJson.isNullOrBlank()) {
                 emptyList()
             } else {
                 gson.fromJson<List<GmailDetectedBill>>(billsJson, type).orEmpty()
+            }
+            val bills = rawBills.map { bill ->
+                val safeBrand = (bill.brand as com.example.merchant247.SavedBillerBrand?)
+                    ?: com.example.merchant247.SavedBillerBrand.CREDIT_CARD
+                bill.copy(
+                    id = (bill.id as String?).orEmpty(),
+                    billType = (bill.billType as GmailBillType?) ?: GmailBillType.CREDIT_CARD,
+                    issuerName = (bill.issuerName as String?).orEmpty(),
+                    cardVariant = (bill.cardVariant as String?).orEmpty(),
+                    maskedAccount = (bill.maskedAccount as String?).orEmpty(),
+                    cardLast4 = (bill.cardLast4 as String?).orEmpty(),
+                    cardNetwork = (bill.cardNetwork as CardNetwork?) ?: CardNetwork.UNKNOWN,
+                    categoryLabel = (bill.categoryLabel as String?).orEmpty().ifBlank { safeBrand.defaultCategory },
+                    bbpsCategoryHint = (bill.bbpsCategoryHint as String?).orEmpty().ifBlank { safeBrand.bbpsCategoryHint },
+                    brand = safeBrand,
+                    dueDateText = (bill.dueDateText as String?).orEmpty(),
+                    statementDateText = (bill.statementDateText as String?).orEmpty(),
+                    emailSubject = (bill.emailSubject as String?).orEmpty(),
+                    senderEmail = (bill.senderEmail as String?).orEmpty(),
+                    sourceMessageId = (bill.sourceMessageId as String?).orEmpty(),
+                    paidNote = (bill.paidNote as String?).orEmpty()
+                )
             }
             GmailSyncState(
                 isConnected = connected,

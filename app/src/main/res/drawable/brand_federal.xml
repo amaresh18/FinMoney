@@ -1,0 +1,25 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic Federal Bank navy & golden-yellow twin wave crest -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <path
+        android:fillColor="#FF004E98"
+        android:pathData="M8,6 H40 A2,2 0 0,1 42,8 V40 A2,2 0 0,1 40,42 H8 A2,2 0 0,1 6,40 V8 A2,2 0 0,1 8,6 Z" />
+    <!-- Top white arc -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M11,18 C16,12 32,12 37,18 L34,22 C30,18 18,18 14,22 Z" />
+    <!-- Golden wave bar -->
+    <path
+        android:fillColor="#FFFBBF24"
+        android:pathData="M10,25 C17,20 31,20 38,25 L36,30 C29.5,26 18.5,26 12,30 Z" />
+    <!-- Bottom crisp accent -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M15,34 H33 V37.2 H15 Z" />
+</vector>

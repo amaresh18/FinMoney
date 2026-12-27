@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic ACT Fibernet crimson chevron / triangle speed mark on white -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <!-- Crimson triangle crest -->
+    <path
+        android:fillColor="#FFD9232A"
+        android:pathData="M24,7 L7,39 H15.5 L24,22.5 L32.5,39 H41 Z" />
+    <!-- Charcoal speed accent slash -->
+    <path
+        android:fillColor="#FF1F2937"
+        android:pathData="M18,31 H30 L27.5,36 H20.5 Z" />
+</vector>

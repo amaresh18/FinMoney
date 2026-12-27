@@ -1,0 +1,28 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic Bharat Petroleum (BPCL) Commercial shield: blue shield, bright yellow cap & blue/yellow swirl -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <!-- Outer royal blue shield -->
+    <path
+        android:fillColor="#FF0055A5"
+        android:pathData="M11,6 H37 V25 C37,34.5 24,42 24,42 C24,42 11,34.5 11,25 Z" />
+    <!-- Bright yellow upper banner inside shield -->
+    <path
+        android:fillColor="#FFFFDF00"
+        android:pathData="M13,8.5 H35 V17.5 H13 Z" />
+    <!-- Royal blue swirl / globe disc in center -->
+    <path
+        android:fillColor="#FFFFDF00"
+        android:pathData="M24,20.5 A7.5,7.5 0 1,0 24,35.5 A7.5,7.5 0 1,0 24,20.5 Z" />
+    <path
+        android:fillColor="#FF0055A5"
+        android:pathData="M24,23 A5,5 0 1,0 24,33 A5,5 0 1,0 24,23 Z" />
+    <path
+        android:fillColor="#FF0055A5"
+        android:pathData="M16.5,11.5 H31.5 V14.5 H16.5 Z" />
+</vector>

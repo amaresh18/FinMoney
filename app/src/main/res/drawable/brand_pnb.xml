@@ -1,0 +1,23 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic Punjab National Bank maroon and golden-yellow PNB emblem -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <path
+        android:fillColor="#FF9B1B30"
+        android:pathData="M8,6 H40 A2,2 0 0,1 42,8 V40 A2,2 0 0,1 40,42 H8 A2,2 0 0,1 6,40 V8 A2,2 0 0,1 8,6 Z" />
+    <!-- Golden outer ring & stylized 'pnb' geometric bars -->
+    <path
+        android:fillColor="#FFFFCC00"
+        android:pathData="M24,10 A14,14 0 1,0 24,38 A14,14 0 1,0 24,10 Z M24,13.5 A10.5,10.5 0 1,1 24,34.5 A10.5,10.5 0 1,1 24,13.5 Z" />
+    <path
+        android:fillColor="#FFFFCC00"
+        android:pathData="M16,18 H22.5 C25,18 26.5,19.5 26.5,21.8 C26.5,24.1 25,25.5 22.5,25.5 H19.5 V30 H16 Z M19.5,20.8 V22.8 H22 C22.9,22.8 23.3,22.4 23.3,21.8 C23.3,21.2 22.9,20.8 22,20.8 Z" />
+    <path
+        android:fillColor="#FFFFCC00"
+        android:pathData="M27.8,18 H31.2 V30 H27.8 Z" />
+</vector>

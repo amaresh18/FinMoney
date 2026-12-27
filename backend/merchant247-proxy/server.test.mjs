@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import test from "node:test";
 import { createFirebaseTokenVerifier, createRequireClientAuth } from "./auth.js";
+import { createWalletUpiHandlers } from "./walletUpi.js";
 
 function toBase64Url(input) {
   const buf = Buffer.isBuffer(input) ? input : Buffer.from(JSON.stringify(input), "utf8");
@@ -242,4 +243,214 @@ test("requireClientAuth accepts valid Firebase ID token OR valid PROXY_SHARED_SE
   await disabledMiddleware(n3.req, n3.res, n3.next);
   assert.equal(n3.result.nextCalled, false);
   assert.equal(n3.result.statusCode, 503);
+});
+
+test("wallet/upi endpoints fail closed with HTTP 503 when Razorpay is not configured", async () => {
+  const { initiateHandler, confirmHandler, statusHandler } = createWalletUpiHandlers({
+    fetchUpstreamWalletBalance: async () => ({ ok: true, availableBalance: 0, wallet: { available_balance: "0.00" } })
+  });
+
+  function callHandler(handler, { body = {}, params = {}, uid = "user_uid_1" } = {}) {
+    const req = { body, params, authContext: { uid } };
+    const result = { statusCode: 200, body: null };
+    const res = {
+      status(code) {
+        result.statusCode = code;
+        return this;
+      },
+      json(payload) {
+        result.body = payload;
+        return this;
+      }
+    };
+    return Promise.resolve(handler(req, res)).then(() => result);
+  }
+
+  const initRes = await callHandler(initiateHandler, { body: { amount: 299, service_type: "mobile_recharge" } });
+  assert.equal(initRes.statusCode, 503);
+  assert.equal(initRes.body.status, false);
+
+  const confirmRes = await callHandler(confirmHandler, { body: { txn_ref: "FMUPI_123", status: "SUCCESS" } });
+  assert.equal(confirmRes.statusCode, 503);
+  assert.equal(confirmRes.body.status, false);
+
+  const statusRes = await callHandler(statusHandler, { params: { orderId: "order_123" } });
+  assert.equal(statusRes.statusCode, 503);
+  assert.equal(statusRes.body.status, false);
+});
+
+test("Razorpay Standard Checkout verifies order creation, HMAC payment signature, and webhooks idempotently", async () => {
+  const keyId = "rzp_test_1234567890";
+  const keySecret = "rzp_test_secret_abc123";
+  const webhookSecret = "whsec_rzp_xyz789";
+  let upstreamBalance = 0;
+  let walletHookCalls = 0;
+
+  const mockFetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u === "https://api.razorpay.com/v1/orders") {
+      const body = JSON.parse(init.body || "{}");
+      assert.equal(body.amount, 34900);
+      assert.equal(body.currency, "INR");
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            id: "order_RzpTest123",
+            amount: 34900,
+            currency: "INR",
+            status: "created"
+          })
+      };
+    }
+    if (u === "https://api.razorpay.com/v1/orders/order_RzpTest123/payments") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          items: [
+            {
+              id: "pay_RzpTest456",
+              status: "captured",
+              acquirer_data: { rrn: "RRN998877" }
+            }
+          ]
+        })
+      };
+    }
+    if (u === "https://api.razorpay.com/v1/orders/order_RzpTest123") {
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            id: "order_RzpTest123",
+            amount: 34900,
+            status: "paid"
+          })
+      };
+    }
+    if (u === "https://partner.finmoney.in/wallet-hook") {
+      walletHookCalls++;
+      upstreamBalance = 400;
+      return { ok: true, status: 200, text: async () => '{"ok":true}' };
+    }
+    return { ok: false, status: 404, text: async () => "{}" };
+  };
+
+  const { initiateHandler, confirmHandler, statusHandler, razorpayWebhookHandler } = createWalletUpiHandlers({
+    razorpayKeyId: keyId,
+    razorpayKeySecret: keySecret,
+    razorpayWebhookSecret: webhookSecret,
+    walletLoadWebhookUrl: "https://partner.finmoney.in/wallet-hook",
+    fetchImpl: mockFetch,
+    fetchUpstreamWalletBalance: async () => ({
+      ok: true,
+      availableBalance: upstreamBalance,
+      wallet: { available_balance: String(upstreamBalance) }
+    })
+  });
+
+  function invoke(handler, { body = {}, rawBody = "", headers = {}, params = {}, uid = "user_uid_rzp" } = {}) {
+    const req = {
+      body,
+      rawBody,
+      params,
+      authContext: { uid },
+      get: (h) => headers[String(h).toLowerCase()] || ""
+    };
+    const result = { statusCode: 200, body: null };
+    const res = {
+      status(code) {
+        result.statusCode = code;
+        return this;
+      },
+      json(payload) {
+        result.body = payload;
+        return this;
+      }
+    };
+    return Promise.resolve(handler(req, res)).then(() => result);
+  }
+
+  // 1. Initiate creates Razorpay order in paise and returns only public key_id (never secret)
+  const initRes = await invoke(initiateHandler, { body: { amount: 349, service_type: "mobile_recharge" } });
+  assert.equal(initRes.statusCode, 200);
+  assert.equal(initRes.body.data.gateway_provider, "razorpay");
+  assert.equal(initRes.body.data.razorpay_order_id, "order_RzpTest123");
+  assert.equal(initRes.body.data.razorpay_key_id, keyId);
+  assert.equal(initRes.body.data.amount_paise, 34900);
+  assert.equal(JSON.stringify(initRes.body).includes(keySecret), false);
+  const txnRef = initRes.body.data.txn_ref;
+
+  // 2. Tampered checkout signature rejected with 400
+  const badSigRes = await invoke(confirmHandler, {
+    body: {
+      txn_ref: txnRef,
+      gateway_provider: "razorpay",
+      razorpay_order_id: "order_RzpTest123",
+      razorpay_payment_id: "pay_RzpTest456",
+      razorpay_signature: "0000deadbeef"
+    }
+  });
+  assert.equal(badSigRes.statusCode, 400);
+  assert.equal(walletHookCalls, 0);
+
+  // 3. Invalid webhook signature rejected with 401
+  const whPayload = {
+    event: "payment.captured",
+    payload: {
+      payment: {
+        entity: {
+          id: "pay_RzpTest456",
+          order_id: "order_RzpTest123",
+          acquirer_data: { rrn: "RRN998877" }
+        }
+      }
+    }
+  };
+  const rawWh = JSON.stringify(whPayload);
+  const badWh = await invoke(razorpayWebhookHandler, {
+    body: whPayload,
+    rawBody: rawWh,
+    headers: { "x-razorpay-signature": "bad_wh_sig" }
+  });
+  assert.equal(badWh.statusCode, 401);
+  assert.equal(walletHookCalls, 0);
+
+  // 4. Valid confirm HMAC signature succeeds & verifies wallet balance
+  const validPaySig = crypto
+    .createHmac("sha256", keySecret)
+    .update("order_RzpTest123|pay_RzpTest456", "utf8")
+    .digest("hex");
+  const okRes = await invoke(confirmHandler, {
+    body: {
+      txn_ref: txnRef,
+      gateway_provider: "razorpay",
+      razorpay_order_id: "order_RzpTest123",
+      razorpay_payment_id: "pay_RzpTest456",
+      razorpay_signature: validPaySig
+    }
+  });
+  assert.equal(okRes.statusCode, 200);
+  assert.equal(okRes.body.data.payment_verified, true);
+  assert.equal(okRes.body.data.utr, "RRN998877");
+  assert.equal(okRes.body.data.wallet_funded, true);
+  assert.equal(walletHookCalls, 1);
+
+  // 5. Valid webhook after confirm stays idempotent (does not double-fire wallet hook)
+  const validWhSig = crypto.createHmac("sha256", webhookSecret).update(rawWh, "utf8").digest("hex");
+  const goodWh = await invoke(razorpayWebhookHandler, {
+    body: whPayload,
+    rawBody: rawWh,
+    headers: { "x-razorpay-signature": validWhSig }
+  });
+  assert.equal(goodWh.statusCode, 200);
+  assert.equal(walletHookCalls, 1);
+
+  const statusRes = await invoke(statusHandler, { params: { orderId: "order_RzpTest123" } });
+  assert.equal(statusRes.statusCode, 200);
+  assert.equal(statusRes.body.data.payment_verified, true);
+  assert.equal(statusRes.body.data.wallet_funded, true);
 });

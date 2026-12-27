@@ -1,0 +1,23 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic IDFC FIRST Bank maroon rounded badge with white stepped bars -->
+    <path
+        android:fillColor="#FF9C1D26"
+        android:pathData="M8,4 H40 A4,4 0 0,1 44,8 V40 A4,4 0 0,1 40,44 H8 A4,4 0 0,1 4,40 V8 A4,4 0 0,1 8,4 Z" />
+    <!-- White geometric bars -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M14,13.5 H34 V18.0 H14 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M14,21.5 H29 V26.0 H14 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M14,29.5 H21.5 V34.0 H14 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M24.5,29.5 H34 V34.0 H24.5 Z" />
+</vector>

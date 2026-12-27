@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- BlackBuck charcoal-obsidian crest with bold gold antlers / highway chevron -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <path
+        android:fillColor="#FF0F172A"
+        android:pathData="M10,7 H38 A3,3 0 0,1 41,10 V38 A3,3 0 0,1 38,41 H10 A3,3 0 0,1 7,38 V10 A3,3 0 0,1 10,7 Z" />
+    <!-- Gold stylized blackbuck horns -->
+    <path
+        android:fillColor="#FFF59E0B"
+        android:pathData="M16,12 L21,23 L17,25 L12,14 Z" />
+    <path
+        android:fillColor="#FFF59E0B"
+        android:pathData="M32,12 L27,23 L31,25 L36,14 Z" />
+    <!-- Gold shield head & B core -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M18,24 H30 L27,36 H21 Z" />
+</vector>

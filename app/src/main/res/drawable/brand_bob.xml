@@ -1,0 +1,23 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic Bank of Baroda 'Baroda Sun' dual-B sunrise emblem on white -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <!-- Upper & lower sun rays arcs in Baroda vermilion orange -->
+    <path
+        android:fillColor="#FFF26522"
+        android:pathData="M10,20 C10,12.5 16.3,7 24,7 C31.7,7 38,12.5 38,20 H32.2 C32.2,15.5 28.6,12.2 24,12.2 C19.4,12.2 15.8,15.5 15.8,20 Z" />
+    <path
+        android:fillColor="#FFF26522"
+        android:pathData="M7,24.5 H41 V28.8 H7 Z" />
+    <path
+        android:fillColor="#FFF26522"
+        android:pathData="M11,32.5 H37 V36.5 H11 Z" />
+    <path
+        android:fillColor="#FFF26522"
+        android:pathData="M17,39.5 H31 V42.5 H17 Z" />
+</vector>

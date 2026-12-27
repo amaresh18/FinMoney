@@ -2,9 +2,7 @@ package com.example.ui.screens.merchant247
 
 import android.app.Application
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -33,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
@@ -94,6 +93,7 @@ import com.example.merchant247.Merchant247ServiceType
 import com.example.merchant247.Merchant247TransactionRecord
 import com.example.merchant247.Merchant247TxStatus
 import com.example.merchant247.Merchant247UiState
+import com.example.merchant247.Merchant247Validators
 import com.example.merchant247.Merchant247ViewModel
 import com.example.merchant247.PrefetchedBillItem
 import com.example.merchant247.SavedBillerBrand
@@ -243,25 +243,6 @@ fun Merchant247HubScreen(
     var pendingOneClickRecharge by remember { mutableStateOf<SavedBillerRecord?>(null) }
     var inspectedGmailBill by remember { mutableStateOf<GmailDetectedBill?>(null) }
 
-    val gmailConsentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { activityResult ->
-        gmailViewModel.handleAuthorizationResult(
-            context = context,
-            resultCode = activityResult.resultCode,
-            data = activityResult.data
-        )
-    }
-
-    fun launchOneTapGmailSync() {
-        gmailViewModel.requestOneTapGmailConsentAndSync(
-            context = context,
-            onResolutionNeeded = { intentSender ->
-                gmailConsentLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
-            }
-        )
-    }
-
     fun openPaymentForGmailBill(bill: GmailDetectedBill, amountOverride: Double = bill.totalAmountDue) {
         val amtText = amountOverride.takeIf { it > 0.0 }
             ?.let { String.format(Locale.US, "%.2f", it) }
@@ -293,77 +274,79 @@ fun Merchant247HubScreen(
         apiVerifiedBillers.mapNotNull { it.billerId.trim().takeIf { id -> id.isNotBlank() } }.toSet()
     }
 
-    when (uiState.activeService) {
-        Merchant247ServiceType.BBPS -> {
-            BbpsBillPayScreen(
-                uiState = uiState,
-                onBack = { viewModel.closeService() },
-                onSelectCategory = { viewModel.selectBbpsCategory(it) },
-                onSearchBillers = { query -> viewModel.loadBbpsBillers(search = query) },
-                onSelectBiller = { viewModel.selectBbpsBiller(it) },
-                onFetchBill = { mobile, params -> viewModel.fetchBbpsBill(mobile, params) },
-                onPayBill = { mobile, amount, pan, params, reqId ->
-                    viewModel.payBbpsBill(mobile, amount, pan, params, reqId)
-                },
-                onDismissAlert = { viewModel.clearAlerts() },
-                onLoadMoreBillers = { query -> viewModel.loadMoreBbpsBillers(search = query) },
-                onChangeBiller = { viewModel.clearSelectedBbpsBiller() },
-                savedBillerIds = savedBillerIds
-            )
-            return
+    LaunchedEffect(apiVerifiedBillers.size) {
+        if (apiVerifiedBillers.isNotEmpty()) {
+            viewModel.prefetchSavedBillsIfEligible(force = false)
         }
-        Merchant247ServiceType.HIGH_COMMISSION_BBPS -> {
-            HighCommissionBbpsScreen(
-                uiState = uiState,
-                onBack = { viewModel.closeService() },
-                onSelectCategory = { viewModel.selectOfflineCategory(it) },
-                onSearchProviders = { query -> viewModel.loadOfflineProviders(search = query) },
-                onSelectProvider = { viewModel.selectOfflineProvider(it) },
-                onFetchBill = { params -> viewModel.fetchOfflineBill(params) },
-                onPayBill = { params, amount, lat, lng -> viewModel.payOfflineBill(params, amount, lat, lng) },
-                onDismissAlert = { viewModel.clearAlerts() }
-            )
-            return
-        }
-        Merchant247ServiceType.MOBILE_RECHARGE -> {
-            MobileRechargeScreen(
-                uiState = uiState,
-                onBack = { viewModel.closeService() },
-                onRefreshOperators = { viewModel.loadMobileOperators() },
-                onSelectOperator = { viewModel.selectOperator(it) },
-                onFetchPlans = { number -> viewModel.fetchMobilePlans(number) },
-                onSubmitRecharge = { number, amount, region ->
-                    viewModel.submitMobileRecharge(number, amount, region)
-                },
-                onDismissAlert = { viewModel.clearAlerts() }
-            )
-            return
-        }
-        Merchant247ServiceType.CIBIL_REPORT -> {
-            CibilReportScreen(
-                uiState = uiState,
-                onBack = { viewModel.closeService() },
-                onRefreshQuote = { viewModel.loadCibilQuote() },
-                onSubmitFetch = { req -> viewModel.submitCibilFetch(req) },
-                onPollStatus = { txId ->
-                    viewModel.pollTransactionStatus(
-                        Merchant247TransactionRecord(
-                            id = txId,
-                            serviceType = Merchant247ServiceType.CIBIL_REPORT,
-                            title = "Credit Score Report",
-                            subtitle = txId,
-                            amount = uiState.cibilQuote?.totalDebitAmountRupees ?: 0.0,
-                            status = Merchant247TxStatus.PENDING,
-                            transactionId = txId
-                        )
-                    )
-                },
-                onDismissAlert = { viewModel.clearAlerts() }
-            )
-            return
-        }
-        null -> Unit
     }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        when (uiState.activeService) {
+            Merchant247ServiceType.BBPS -> {
+                BbpsBillPayScreen(
+                    uiState = uiState,
+                    onBack = { viewModel.closeService() },
+                    onSelectCategory = { viewModel.selectBbpsCategory(it) },
+                    onSearchBillers = { query -> viewModel.loadBbpsBillers(search = query) },
+                    onSelectBiller = { viewModel.selectBbpsBiller(it) },
+                    onFetchBill = { mobile, params -> viewModel.fetchBbpsBill(mobile, params) },
+                    onPayBill = { mobile, amount, pan, params, reqId ->
+                        viewModel.payBbpsBill(mobile, amount, pan, params, reqId)
+                    },
+                    onDismissAlert = { viewModel.clearAlerts() },
+                    onLoadMoreBillers = { query -> viewModel.loadMoreBbpsBillers(search = query) },
+                    onChangeBiller = { viewModel.clearSelectedBbpsBiller() },
+                    savedBillerIds = savedBillerIds
+                )
+            }
+            Merchant247ServiceType.HIGH_COMMISSION_BBPS -> {
+                HighCommissionBbpsScreen(
+                    uiState = uiState,
+                    onBack = { viewModel.closeService() },
+                    onSelectCategory = { viewModel.selectOfflineCategory(it) },
+                    onSearchProviders = { query -> viewModel.loadOfflineProviders(search = query) },
+                    onSelectProvider = { viewModel.selectOfflineProvider(it) },
+                    onFetchBill = { params -> viewModel.fetchOfflineBill(params) },
+                    onPayBill = { params, amount, lat, lng -> viewModel.payOfflineBill(params, amount, lat, lng) },
+                    onDismissAlert = { viewModel.clearAlerts() }
+                )
+            }
+            Merchant247ServiceType.MOBILE_RECHARGE -> {
+                MobileRechargeScreen(
+                    uiState = uiState,
+                    onBack = { viewModel.closeService() },
+                    onRefreshOperators = { viewModel.loadMobileOperators() },
+                    onSelectOperator = { viewModel.selectOperator(it) },
+                    onFetchPlans = { number -> viewModel.fetchMobilePlans(number) },
+                    onSubmitRecharge = { number, amount, region ->
+                        viewModel.submitMobileRecharge(number, amount, region)
+                    },
+                    onDismissAlert = { viewModel.clearAlerts() }
+                )
+            }
+            Merchant247ServiceType.CIBIL_REPORT -> {
+                CibilReportScreen(
+                    uiState = uiState,
+                    onBack = { viewModel.closeService() },
+                    onRefreshQuote = { viewModel.loadCibilQuote() },
+                    onSubmitFetch = { req -> viewModel.submitCibilFetch(req) },
+                    onPollStatus = { txId ->
+                        viewModel.pollTransactionStatus(
+                            Merchant247TransactionRecord(
+                                id = txId,
+                                serviceType = Merchant247ServiceType.CIBIL_REPORT,
+                                title = "Credit Score Report",
+                                subtitle = txId,
+                                amount = uiState.cibilQuote?.totalDebitAmountRupees ?: 0.0,
+                                status = Merchant247TxStatus.PENDING,
+                                transactionId = txId
+                            )
+                        )
+                    },
+                    onDismissAlert = { viewModel.clearAlerts() }
+                )
+            }
+            null -> {
 
     if (showManageBillerDialog) {
         ManageVerifiedBillersDialog(
@@ -464,6 +447,8 @@ fun Merchant247HubScreen(
         }
     }
 
+    val (animPhase, animPulse) = rememberBillCategoryAnimationClock()
+
     val normalizedSearch = searchQuery.trim()
     val allSearchableTiles = remember(uiState.bbpsCategories) {
         rechargeQuickTiles + PAY_BILL_TILES + buildExpandedMoreBillTiles(uiState.bbpsCategories)
@@ -480,7 +465,7 @@ fun Merchant247HubScreen(
     }
 
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .background(Brush.linearGradient(MidnightHeroGradient))
     ) {
@@ -591,20 +576,19 @@ fun Merchant247HubScreen(
                             }
                         }
                     } else {
-                        items(filteredSearchTiles.chunked(4)) { rowTiles ->
+                        items(filteredSearchTiles.chunked(3)) { rowTiles ->
                             PayBillTileGridRow(
                                 rowTiles = rowTiles,
-                                onSelectTile = openTileSpec
+                                onSelectTile = openTileSpec,
+                                animPhase = animPhase,
+                                animPulse = animPulse
                             )
                         }
                     }
                 } else {
-                    // 1. Bills & Recharges Editorial Header + Bharat Connect + Compact Trust Pill
+                    // 1. Bills & Recharges Editorial Header + Bharat Connect badge
                     item {
-                        BillsHeaderAndTrustStrip(
-                            uiState = uiState,
-                            hasVerifiedBillers = apiVerifiedBillers.isNotEmpty()
-                        )
+                        BillsHeaderAndTrustStrip()
                     }
 
                     if (!uiState.isConfigured) {
@@ -627,18 +611,7 @@ fun Merchant247HubScreen(
                         }
                     }
 
-                    // 2. CRED-Style 1-Tap Gmail Statement & Credit Card Sync
-                    item {
-                        GmailOneTapConsentBannerCard(
-                            gmailState = gmailState,
-                            onConnectOneTap = { launchOneTapGmailSync() },
-                            onSyncNow = { launchOneTapGmailSync() },
-                            onDisconnect = { gmailViewModel.disconnectGmail() },
-                            onDismissAlert = { gmailViewModel.clearAlerts() }
-                        )
-                    }
-
-                    // 3. Upcoming Payments — shown ONLY when real due bills exist from BBPS APIs or Gmail Statements
+                    // 2. Upcoming Payments — auto-fetched & ordered by due date (sentinel dates filtered out)
                     if (uiState.prefetchedBills.isNotEmpty() || gmailState.upcomingDueBills.isNotEmpty()) {
                         item {
                             UpcomingPaymentsSection(
@@ -683,12 +656,14 @@ fun Merchant247HubScreen(
                         }
                     }
 
-                    // 6. Recharge | ZERO FEE Section (4 sleek floating bento cards in 1 row)
+                    // 6. Recharge | ZERO FEE Section (4 sleek animated showcase cards in 1 row)
                     item {
                         RechargeZeroFeeSection(
                             tiles = rechargeQuickTiles,
                             onSelectTile = openTileSpec,
-                            onSeeMore = { viewModel.openMobileRecharge() }
+                            onSeeMore = { viewModel.openMobileRecharge() },
+                            animPhase = animPhase,
+                            animPulse = animPulse
                         )
                     }
 
@@ -699,7 +674,7 @@ fun Merchant247HubScreen(
                         )
                     }
 
-                    // 8. Pay Bills Header + Popular Top 12 Grid (4 per row) + Expandable Rare/More Categories Grid (4 per row)
+                    // 8. Pay Bills Header + Airtel-inspired 3-column animated showcase grid
                     item {
                         PayBillsHeaderRow(
                             expanded = expandAllPayBills,
@@ -707,10 +682,12 @@ fun Merchant247HubScreen(
                             onBrowseAllBbps = { viewModel.openService(Merchant247ServiceType.BBPS) }
                         )
                     }
-                    items(PAY_BILL_TILES.chunked(4)) { rowTiles ->
+                    items(PAY_BILL_TILES.chunked(3)) { rowTiles ->
                         PayBillTileGridRow(
                             rowTiles = rowTiles,
-                            onSelectTile = openTileSpec
+                            onSelectTile = openTileSpec,
+                            animPhase = animPhase,
+                            animPulse = animPulse
                         )
                     }
                     if (expandAllPayBills) {
@@ -744,10 +721,12 @@ fun Merchant247HubScreen(
                                 }
                             }
                         }
-                        items(moreTiles.chunked(4)) { rowTiles ->
+                        items(moreTiles.chunked(3)) { rowTiles ->
                             PayBillTileGridRow(
                                 rowTiles = rowTiles,
-                                onSelectTile = openTileSpec
+                                onSelectTile = openTileSpec,
+                                animPhase = animPhase,
+                                animPulse = animPulse
                             )
                         }
                     }
@@ -848,6 +827,19 @@ fun Merchant247HubScreen(
             }
         }
     }
+            }
+        }
+
+        uiState.upiCheckoutSession?.let { session ->
+            UpiWalletCheckoutSheet(
+                session = session,
+                onSelectTopUpAmount = { viewModel.selectUpiTopUpAmount(it) },
+                onPayWithRazorpay = { viewModel.launchUpiWalletPayment() },
+                onRetryVerification = { viewModel.retryPendingProviderPayment() },
+                onDismiss = { viewModel.dismissUpiCheckoutSession() }
+            )
+        }
+    }
 }
 
 @Composable
@@ -943,12 +935,18 @@ private fun OneClickBillConfirmDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (bill.billerId.isNotBlank()) {
+                val resolvedLogoName = bill.billerName.trim()
+                if (bill.billerId.isNotBlank() ||
+                    bill.logoUrl.isNotBlank() ||
+                    resolveOriginalBrandDrawable(resolvedLogoName, bill.categoryLabel) != null ||
+                    resolveOfficialBrandLogoUrl(resolvedLogoName, bill.categoryLabel) != null
+                ) {
                     BbpsBillerBrandIcon(
                         biller = BbpsBiller(
                             billerId = bill.billerId,
-                            billerName = bill.billerName,
-                            categoryName = bill.categoryLabel
+                            billerName = resolvedLogoName,
+                            categoryName = bill.categoryLabel,
+                            logoUrl = bill.logoUrl
                         ),
                         categoryHint = bill.categoryLabel,
                         size = 40.dp
@@ -993,9 +991,12 @@ private fun OneClickBillConfirmDialog(
                             fontWeight = FontWeight.ExtraBold,
                             color = IndNavyHeader
                         )
-                        if (bill.dueDate.isNotBlank()) {
+                        val safeDueDate = remember(bill.dueDate) {
+                            Merchant247Validators.sanitizeBillDate(bill.dueDate)
+                        }
+                        if (safeDueDate.isNotBlank()) {
                             Text(
-                                text = "Due by ${bill.dueDate}",
+                                text = "Due by $safeDueDate",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = IndRed
                             )
@@ -1053,7 +1054,20 @@ private fun OneClickRechargeConfirmDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                SavedBillerBrandAvatar(brand = biller.brand, size = 40.dp)
+                val rechargeLogoName = biller.operatorName.ifBlank { biller.billerName.ifBlank { biller.nickname } }
+                if (biller.logoUrl.isNotBlank() ||
+                    resolveOriginalBrandDrawable(rechargeLogoName, biller.categoryLabel) != null ||
+                    resolveOfficialBrandLogoUrl(rechargeLogoName, biller.categoryLabel) != null
+                ) {
+                    OriginalBrandImageBadge(
+                        name = rechargeLogoName,
+                        categoryHint = biller.categoryLabel,
+                        logoUrl = biller.logoUrl,
+                        size = 40.dp
+                    )
+                } else {
+                    SavedBillerBrandAvatar(brand = biller.brand, size = 40.dp)
+                }
                 Column {
                     Text(
                         text = "Quick Recharge",
@@ -1205,97 +1219,24 @@ private fun FinMoneyPayTopBar(
 }
 
 @Composable
-private fun BillsHeaderAndTrustStrip(
-    uiState: Merchant247UiState,
-    hasVerifiedBillers: Boolean
-) {
-    Column(
+private fun BillsHeaderAndTrustStrip() {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.m247_hub_title),
-                style = MaterialTheme.typography.headlineSmall,
-                fontSize = 23.sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = (-0.4).sp,
-                color = IndNavyHeader,
-                modifier = Modifier.testTag("m247_bills_recharges_title")
-            )
-            BharatConnectBadge()
-        }
-
-        // Sleek floating white consumer-first zero-fee trust bar
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = Color.White,
-            shadowElevation = 2.dp,
-            border = BorderStroke(0.8.dp, HubCardBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(BentoPillTone.MINT.bg),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.VerifiedUser,
-                        contentDescription = null,
-                        tint = BentoPillTone.MINT.fg,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "1-Click Bills & Recharges",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = IndNavyHeader,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (hasVerifiedBillers && uiState.userDefaultMobile.isNotBlank()) {
-                            "Auto-fetching live bills linked to ${uiState.userDefaultMobile}"
-                        } else {
-                            "Zero convenience fees • Instant Bharat Connect"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = IndTextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (uiState.isConfigured) BentoPillTone.MINT.bg else BentoPillTone.CHAMBER_AMBER.bg
-                ) {
-                    Text(
-                        text = if (uiState.isConfigured) "Verified" else "Offline",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = if (uiState.isConfigured) BentoPillTone.MINT.fg else BentoPillTone.CHAMBER_AMBER.fg,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-            }
-        }
+        Text(
+            text = stringResource(R.string.m247_hub_title),
+            style = MaterialTheme.typography.headlineSmall,
+            fontSize = 23.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = (-0.4).sp,
+            color = IndNavyHeader,
+            modifier = Modifier.testTag("m247_bills_recharges_title")
+        )
+        BharatConnectBadge()
     }
 }
 
@@ -1355,9 +1296,15 @@ private fun UpcomingPaymentsSection(
             }
         }
 
-        // 1. Live due bills fetched directly from Bharat Connect (BBPS) APIs
-        prefetchedBills.forEach { bill ->
+        // 1. Live due bills fetched directly from Bharat Connect (BBPS) APIs, ordered by soonest due date
+        val sortedPrefetched = remember(prefetchedBills) {
+            Merchant247Validators.sortPrefetchedBillsByDueDate(prefetchedBills)
+        }
+        sortedPrefetched.forEach { bill ->
             val isPaying = payingBillId == bill.billerRecordId
+            val displayDueDate = remember(bill.dueDate) {
+                Merchant247Validators.sanitizeBillDate(bill.dueDate)
+            }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1375,20 +1322,26 @@ private fun UpcomingPaymentsSection(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = if (displayDueDate.isNotBlank()) {
+                            Arrangement.SpaceBetween
+                        } else {
+                            Arrangement.End
+                        },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = BentoPillTone.SOFT_CORAL.bg
-                        ) {
-                            Text(
-                                text = if (bill.dueDate.isNotBlank()) "Due ${bill.dueDate}" else "Bill Due Now",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = BentoPillTone.SOFT_CORAL.fg,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                            )
+                        if (displayDueDate.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = BentoPillTone.SOFT_CORAL.bg
+                            ) {
+                                Text(
+                                    text = "Due $displayDueDate",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = BentoPillTone.SOFT_CORAL.fg,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                )
+                            }
                         }
                         Surface(
                             shape = RoundedCornerShape(999.dp),
@@ -1408,12 +1361,18 @@ private fun UpcomingPaymentsSection(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        if (bill.billerId.isNotBlank()) {
+                        val billLogoName = bill.billerName.trim()
+                        if (bill.billerId.isNotBlank() ||
+                            bill.logoUrl.isNotBlank() ||
+                            resolveOriginalBrandDrawable(billLogoName, bill.categoryLabel) != null ||
+                            resolveOfficialBrandLogoUrl(billLogoName, bill.categoryLabel) != null
+                        ) {
                             BbpsBillerBrandIcon(
                                 biller = BbpsBiller(
                                     billerId = bill.billerId,
-                                    billerName = bill.billerName,
-                                    categoryName = bill.categoryLabel
+                                    billerName = billLogoName,
+                                    categoryName = bill.categoryLabel,
+                                    logoUrl = bill.logoUrl
                                 ),
                                 categoryHint = bill.categoryLabel,
                                 size = 46.dp
@@ -1748,12 +1707,20 @@ private fun SavedBillerGridItem(
                     .height(42.dp),
                 contentAlignment = Alignment.Center
             ) {
-                if (biller.billerId.isNotBlank()) {
+                val effectiveName = biller.billerName.ifBlank {
+                    biller.operatorName.ifBlank { biller.nickname }
+                }
+                if (biller.billerId.isNotBlank() ||
+                    biller.logoUrl.isNotBlank() ||
+                    resolveOriginalBrandDrawable(effectiveName, biller.categoryLabel) != null ||
+                    resolveOfficialBrandLogoUrl(effectiveName, biller.categoryLabel) != null
+                ) {
                     BbpsBillerBrandIcon(
                         biller = BbpsBiller(
                             billerId = biller.billerId,
-                            billerName = biller.billerName.ifBlank { biller.nickname },
-                            categoryName = biller.categoryLabel
+                            billerName = effectiveName,
+                            categoryName = biller.categoryLabel,
+                            logoUrl = biller.logoUrl
                         ),
                         categoryHint = biller.categoryLabel,
                         size = 40.dp
@@ -1806,7 +1773,9 @@ private fun SavedBillerGridItem(
 private fun RechargeZeroFeeSection(
     tiles: List<PayBillTileSpec>,
     onSelectTile: (PayBillTileSpec) -> Unit,
-    onSeeMore: () -> Unit
+    onSeeMore: () -> Unit,
+    animPhase: Float,
+    animPulse: Float
 ) {
     Column(
         modifier = Modifier
@@ -1872,6 +1841,8 @@ private fun RechargeZeroFeeSection(
                     badgeText = spec.badgeText,
                     subtitleTag = spec.subtitleTag,
                     pillTone = spec.pillTone,
+                    animPhase = animPhase,
+                    animPulse = animPulse,
                     onClick = { onSelectTile(spec) },
                     modifier = Modifier
                         .weight(1f)
@@ -2034,13 +2005,15 @@ private fun PayBillsHeaderRow(
 @Composable
 private fun PayBillTileGridRow(
     rowTiles: List<PayBillTileSpec>,
-    onSelectTile: (PayBillTileSpec) -> Unit
+    onSelectTile: (PayBillTileSpec) -> Unit,
+    animPhase: Float,
+    animPulse: Float
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         rowTiles.forEach { spec ->
             BillCategoryTile(
@@ -2049,13 +2022,15 @@ private fun PayBillTileGridRow(
                 badgeText = spec.badgeText,
                 subtitleTag = spec.subtitleTag,
                 pillTone = spec.pillTone,
+                animPhase = animPhase,
+                animPulse = animPulse,
                 onClick = { onSelectTile(spec) },
                 modifier = Modifier
                     .weight(1f)
                     .testTag(spec.testTag)
             )
         }
-        repeat((4 - rowTiles.size).coerceAtLeast(0)) {
+        repeat((3 - rowTiles.size).coerceAtLeast(0)) {
             Spacer(modifier = Modifier.weight(1f))
         }
     }
@@ -2151,13 +2126,27 @@ internal fun Merchant247TransactionCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    SleekTransactionIconDisc(
-                        icon = leadingIcon,
-                        iconTint = leadingTint,
-                        contentDescription = record.title,
-                        discSize = 44.dp,
-                        iconSize = 21.dp
-                    )
+                    val hasBrandLogo = remember(record.title, record.serviceType) {
+                        resolveOriginalBrandDrawable(record.title, record.serviceType.title) != null ||
+                            resolveOfficialBrandLogoUrl(record.title, record.serviceType.title) != null
+                    }
+                    if (hasBrandLogo) {
+                        OriginalBrandImageBadge(
+                            name = record.title,
+                            categoryHint = record.serviceType.title,
+                            size = 44.dp,
+                            shape = CircleShape,
+                            showBorder = true
+                        )
+                    } else {
+                        SleekTransactionIconDisc(
+                            icon = leadingIcon,
+                            iconTint = leadingTint,
+                            contentDescription = record.title,
+                            discSize = 44.dp,
+                            iconSize = 21.dp
+                        )
+                    }
                     Column(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp)

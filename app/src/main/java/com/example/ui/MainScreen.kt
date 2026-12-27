@@ -161,6 +161,8 @@ fun MainScreen(
 
     var showCommonEntryScreen by remember { mutableStateOf(false) }
     var commonEntryInitialType by remember { mutableStateOf(CommonEntryType.EXPENSE) }
+    var commonEntryEditingDebit by remember { mutableStateOf<com.example.data.model.DebitItem?>(null) }
+    var commonEntryEditingIncome by remember { mutableStateOf<com.example.data.model.IncomeSource?>(null) }
     var showAddCustomCategoryDialog by remember { mutableStateOf(false) }
     var showManageCustomCategoriesDialog by remember { mutableStateOf(false) }
     var editingCustomCategory by remember { mutableStateOf<com.example.data.model.CustomCategory?>(null) }
@@ -169,7 +171,23 @@ fun MainScreen(
     var showProfileScreen by remember { mutableStateOf(false) }
 
     fun openCommonEntry(initialType: CommonEntryType = CommonEntryType.EXPENSE) {
+        commonEntryEditingDebit = null
+        commonEntryEditingIncome = null
         commonEntryInitialType = initialType
+        showCommonEntryScreen = true
+    }
+
+    fun openEditExpense(debit: com.example.data.model.DebitItem) {
+        commonEntryEditingDebit = debit
+        commonEntryEditingIncome = null
+        commonEntryInitialType = CommonEntryType.EXPENSE
+        showCommonEntryScreen = true
+    }
+
+    fun openEditIncome(income: com.example.data.model.IncomeSource) {
+        commonEntryEditingDebit = null
+        commonEntryEditingIncome = income
+        commonEntryInitialType = CommonEntryType.INCOME
         showCommonEntryScreen = true
     }
 
@@ -178,6 +196,8 @@ fun MainScreen(
         showAnalytics = false
         showProfileScreen = false
         showCommonEntryScreen = false
+        commonEntryEditingDebit = null
+        commonEntryEditingIncome = null
     }
 
     fun navigateToTab(tab: Int) {
@@ -544,6 +564,8 @@ fun MainScreen(
                                         showPendingTransactions = true
                                     },
                                     onOpenAddEntry = { entryType -> openCommonEntry(entryType) },
+                                    onOpenEditExpense = { debit -> openEditExpense(debit) },
+                                    onOpenEditIncome = { income -> openEditIncome(income) },
                                     unreadAlertsCount = pendingAlertsCount + unreadNotificationCount,
                                     needsAutoTrackPermission = !isAutoExpenseTrackingReady,
                                     autoTrackMissingStepLabel = NotificationPermissionsHelper.missingStepLabel(context),
@@ -607,7 +629,11 @@ fun MainScreen(
                 viewModel.addCustomExpenseTag(name, icon, color)
             },
             onSaveExpense = { debitItem ->
-                viewModel.insertDebits(listOf(debitItem))
+                if (commonEntryEditingDebit != null) {
+                    viewModel.updateDebit(debitItem)
+                } else {
+                    viewModel.insertDebits(listOf(debitItem))
+                }
             },
             onSaveIncome = { payload ->
                 viewModel.addIncomeCredit(
@@ -621,8 +647,35 @@ fun MainScreen(
                     isReceived = payload.isReceived
                 )
             },
+            editingDebit = commonEntryEditingDebit,
+            editingIncome = commonEntryEditingIncome,
+            onUpdateIncome = { id, payload ->
+                val targetMonth = commonEntryEditingIncome?.sourceMonth?.takeIf { it > 0 } ?: currentMonth
+                val targetYear = commonEntryEditingIncome?.sourceYear?.takeIf { it > 0 } ?: currentYear
+                viewModel.updateIncomeSource(
+                    id = id,
+                    newTitle = payload.title,
+                    newAmount = payload.amount,
+                    newCategory = payload.category,
+                    dateString = payload.dateString,
+                    month = targetMonth,
+                    year = targetYear,
+                    isRecurring = payload.isRecurring,
+                    isReceived = payload.isReceived
+                )
+            },
+            onDeleteExpense = { item ->
+                viewModel.deleteDebit(item)
+            },
+            onDeleteIncome = { src ->
+                val targetMonth = src.sourceMonth.takeIf { it > 0 } ?: currentMonth
+                val targetYear = src.sourceYear.takeIf { it > 0 } ?: currentYear
+                viewModel.deleteIncomeSource(src.id, targetMonth, targetYear)
+            },
             onClose = {
                 showCommonEntryScreen = false
+                commonEntryEditingDebit = null
+                commonEntryEditingIncome = null
             }
         )
     }

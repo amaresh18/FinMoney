@@ -1,7 +1,22 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp"
-    android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <path android:fillColor="#254AA5" android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2z"/>
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Authentic BSNL Connecting India emblem: cyan circle + opposing blue & crimson arrows -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <!-- Soft sky-blue outline ring -->
+    <path
+        android:fillColor="#FF0B6EB8"
+        android:pathData="M24,6 A18,18 0 1,0 24,42 A18,18 0 1,0 24,6 Z M24,9 A15,15 0 1,1 24,39 A15,15 0 1,1 24,9 Z" />
+    <!-- Upper-right blue arrow -->
+    <path
+        android:fillColor="#FF0B6EB8"
+        android:pathData="M15,21 L27,13 L27,17 H34 V21 Z" />
+    <!-- Lower-left crimson arrow -->
+    <path
+        android:fillColor="#FFE11D48"
+        android:pathData="M33,27 L21,35 L21,31 H14 V27 Z" />
 </vector>

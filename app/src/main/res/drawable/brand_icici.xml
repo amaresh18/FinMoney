@@ -3,16 +3,20 @@
     android:height="48dp"
     android:viewportWidth="48"
     android:viewportHeight="48">
-    <!-- Maroon/Red Rounded Box -->
+    <!-- Authentic ICICI Bank mark: tilted burnt-orange swirl/loop with maroon inner italic 'i' on white -->
     <path
-        android:fillColor="#002B49"
-        android:pathData="M8,4h32a4,4 0 0,1 4,4v32a4,4 0 0,1 -4,4h-32a4,4 0 0,1 -4,-4v-32a4,4 0 0,1 4,-4z" />
-    <!-- ICICI Orange Curved Swoosh -->
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <!-- Outer warm orange tilted oval/arc -->
     <path
-        android:fillColor="#F37021"
-        android:pathData="M12,12 C20,12 28,18 28,28 C28,34 22,36 18,36 C14,36 12,32 12,28 Z" />
-    <!-- White Letter 'i' Accent -->
+        android:fillColor="#FFF37021"
+        android:pathData="M27.5,7.5 C36.2,7.5 41.2,14.2 38.8,24.2 C36.4,34.4 28.0,41.0 19.2,41.0 C10.6,41.0 5.8,34.4 8.2,24.2 C10.4,14.8 18.2,8.2 26.2,7.6 C21.2,9.8 16.4,15.6 14.4,24.2 C12.6,32.0 15.8,37.2 21.8,37.2 C28.2,37.2 33.4,31.4 35.0,24.0 C36.6,16.8 33.6,10.2 27.5,7.5 Z" />
+    <!-- Orange italic dot -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M32,14a3,3 0 1,0 0,6a3,3 0 1,0 0,-6zM30,22h4v12h-4z" />
+        android:fillColor="#FFF37021"
+        android:pathData="M29.4,12.2 A2.9,2.9 0 1,1 23.8,12.2 A2.9,2.9 0 1,1 29.4,12.2 Z" />
+    <!-- Maroon italicized 'i' stem -->
+    <path
+        android:fillColor="#FF97144D"
+        android:pathData="M22.2,17.2 H28.0 L24.2,34.8 H18.4 Z" />
 </vector>

@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- LivQuik electric blue & mint shield ring emblem -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0h48v48h-48z" />
+    <path
+        android:fillColor="#FF0284C7"
+        android:pathData="M24,7 A17,17 0 1,0 24,41 A17,17 0 1,0 24,7 Z M24,13 A11,11 0 1,1 24,35 A11,11 0 1,1 24,13 Z" />
+    <path
+        android:fillColor="#FF10B981"
+        android:pathData="M25,24 L37,36 L33,40 L21,28 Z" />
+</vector>
