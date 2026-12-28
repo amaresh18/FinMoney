@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import test from "node:test";
 import { createFirebaseTokenVerifier, createRequireClientAuth } from "./auth.js";
-import { createWalletUpiHandlers } from "./walletUpi.js";
+import { calculateConvenienceFee, createWalletUpiHandlers } from "./walletUpi.js";
 
 function toBase64Url(input) {
   const buf = Buffer.isBuffer(input) ? input : Buffer.from(JSON.stringify(input), "utf8");
@@ -453,4 +453,112 @@ test("Razorpay Standard Checkout verifies order creation, HMAC payment signature
   assert.equal(statusRes.statusCode, 200);
   assert.equal(statusRes.body.data.payment_verified, true);
   assert.equal(statusRes.body.data.wallet_funded, true);
+});
+
+test("Convenience fee catalog charges ₹0 for UPI, applies MDR+GST on cards, isolates wallet credit, and blocks CC-on-CC bills", async () => {
+  const upiFee = calculateConvenienceFee(1000, "UPI");
+  assert.equal(upiFee.is_free, true);
+  assert.equal(upiFee.total_fee, 0);
+  assert.equal(upiFee.total_payable_amount, 1000);
+
+  const ccFee = calculateConvenienceFee(1000, "CREDIT_CARD");
+  assert.equal(ccFee.is_free, false);
+  assert.equal(ccFee.convenience_fee, 20);
+  assert.equal(ccFee.fee_gst, 3.6);
+  assert.equal(ccFee.total_fee, 23.6);
+  assert.equal(ccFee.total_payable_amount, 1023.6);
+
+  const dcFee = calculateConvenienceFee(1000, "DEBIT_CARD");
+  assert.equal(dcFee.convenience_fee, 9);
+  assert.equal(dcFee.fee_gst, 1.62);
+  assert.equal(dcFee.total_fee, 10.62);
+  assert.equal(dcFee.total_payable_amount, 1010.62);
+
+  let capturedRzpOrderPaise = 0;
+  let capturedWebhookBody = null;
+  const keySecret = "rzp_test_secret_fee_123";
+  const mockFetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u === "https://api.razorpay.com/v1/orders") {
+      const body = JSON.parse(init.body || "{}");
+      capturedRzpOrderPaise = body.amount;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ id: "order_RzpFee1", amount: body.amount, currency: "INR", status: "created" })
+      };
+    }
+    if (u === "https://api.razorpay.com/v1/orders/order_RzpFee1/payments") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ items: [{ id: "pay_RzpFee1", status: "captured", acquirer_data: { rrn: "RRNFEE1" } }] })
+      };
+    }
+    if (u === "https://api.razorpay.com/v1/orders/order_RzpFee1") {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ id: "order_RzpFee1", amount: capturedRzpOrderPaise, status: "paid" })
+      };
+    }
+    if (u === "https://partner.finmoney.in/wallet-hook") {
+      capturedWebhookBody = JSON.parse(init.body || "{}");
+      return { ok: true, status: 200, text: async () => '{"ok":true}' };
+    }
+    return { ok: false, status: 404, text: async () => "{}" };
+  };
+
+  const { initiateHandler, confirmHandler } = createWalletUpiHandlers({
+    razorpayKeyId: "rzp_test_fee",
+    razorpayKeySecret: keySecret,
+    walletLoadWebhookUrl: "https://partner.finmoney.in/wallet-hook",
+    fetchImpl: mockFetch,
+    fetchUpstreamWalletBalance: async () => ({ ok: true, availableBalance: 1000, wallet: { available_balance: "1000.00" } })
+  });
+
+  function invoke(handler, body) {
+    const req = { body, params: {}, authContext: { uid: "fee_user" }, get: () => "" };
+    const result = { statusCode: 200, body: null };
+    const res = {
+      status(code) { result.statusCode = code; return this; },
+      json(payload) { result.body = payload; return this; }
+    };
+    return Promise.resolve(handler(req, res)).then(() => result);
+  }
+
+  // Paying Credit Card bill via Credit Card is blocked
+  const ccBlocked = await invoke(initiateHandler, {
+    amount: 1000,
+    service_type: "bbps",
+    note: "Wallet Load • HDFC Credit Card",
+    payment_method: "CREDIT_CARD"
+  });
+  assert.equal(ccBlocked.statusCode, 422);
+
+  // Paying Insurance bill via Credit Card adds fee to Razorpay order but credits only ₹1000 to wallet
+  const ccInit = await invoke(initiateHandler, {
+    amount: 1000,
+    service_type: "bbps",
+    note: "Wallet Load • ICICI Prudential Life",
+    payment_method: "CREDIT_CARD"
+  });
+  assert.equal(ccInit.statusCode, 200);
+  assert.equal(capturedRzpOrderPaise, 102360);
+  assert.equal(ccInit.body.data.amount, 1000);
+  assert.equal(ccInit.body.data.total_fee, 23.6);
+  assert.equal(ccInit.body.data.total_payable_amount, 1023.6);
+
+  const sig = crypto.createHmac("sha256", keySecret).update("order_RzpFee1|pay_RzpFee1", "utf8").digest("hex");
+  const confirmRes = await invoke(confirmHandler, {
+    txn_ref: ccInit.body.data.txn_ref,
+    razorpay_order_id: "order_RzpFee1",
+    razorpay_payment_id: "pay_RzpFee1",
+    razorpay_signature: sig
+  });
+  assert.equal(confirmRes.statusCode, 200);
+  assert.equal(confirmRes.body.data.wallet_funded, true);
+  assert.equal(capturedWebhookBody?.amount, 1000);
+  assert.equal(capturedWebhookBody?.total_payable_amount, 1023.6);
+  assert.equal(capturedWebhookBody?.total_fee, 23.6);
 });

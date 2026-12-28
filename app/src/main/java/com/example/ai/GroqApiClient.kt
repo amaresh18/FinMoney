@@ -220,28 +220,32 @@ class GroqApiClient(private val context: Context) {
                         val parsedError = parseGroqErrorDetails(responseBody)
                         val detailedError = formatGroqErrorMessage(response.code, parsedError)
 
-                        if (response.code == 400) {
-                            Log.e(
-                                TAG,
-                                """
-                                |🚨 [GROQ API 400 BAD REQUEST PAYLOAD CAPTURED]
-                                |• Attempted Model  : $modelName
-                                |• Base URL         : $GROQ_BASE_URL
-                                |• Chat Endpoint    : $GROQ_CHAT_ENDPOINT
-                                |• HTTP Status      : 400 Bad Request
-                                |• Error Type       : ${parsedError.type ?: "unknown"}
-                                |• Error Code       : ${parsedError.code ?: "unknown"}
-                                |• Error Param      : ${parsedError.param ?: "none"}
-                                |• Error Message    : ${parsedError.message}
-                                |• Request Meta     : messages_count=${messagesArray.length()}, max_tokens=1024, temperature=0.6
-                                |• Full Raw Payload : $responseBody
-                                """.trimMargin()
-                            )
+                        if (com.example.BuildConfig.DEBUG) {
+                            if (response.code == 400) {
+                                Log.e(
+                                    TAG,
+                                    """
+                                    |🚨 [GROQ API 400 BAD REQUEST PAYLOAD CAPTURED]
+                                    |• Attempted Model  : $modelName
+                                    |• Base URL         : $GROQ_BASE_URL
+                                    |• Chat Endpoint    : $GROQ_CHAT_ENDPOINT
+                                    |• HTTP Status      : 400 Bad Request
+                                    |• Error Type       : ${parsedError.type ?: "unknown"}
+                                    |• Error Code       : ${parsedError.code ?: "unknown"}
+                                    |• Error Param      : ${parsedError.param ?: "none"}
+                                    |• Error Message    : ${parsedError.message}
+                                    |• Request Meta     : messages_count=${messagesArray.length()}, max_tokens=1024, temperature=0.6
+                                    |• Full Raw Payload : $responseBody
+                                    """.trimMargin()
+                                )
+                            } else {
+                                Log.w(
+                                    TAG,
+                                    "Groq call failed for model '$modelName' [HTTP ${response.code}]: $detailedError (Raw: $responseBody)"
+                                )
+                            }
                         } else {
-                            Log.w(
-                                TAG,
-                                "Groq call failed for model '$modelName' [HTTP ${response.code}]: $detailedError (Raw: $responseBody)"
-                            )
+                            Log.w(TAG, "Groq call failed for model '$modelName' [HTTP ${response.code}]")
                         }
                         throw RuntimeException(detailedError)
                     }

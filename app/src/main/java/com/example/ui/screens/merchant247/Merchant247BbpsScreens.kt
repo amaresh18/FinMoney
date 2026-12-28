@@ -160,14 +160,24 @@ fun BbpsBillPayScreen(
 
     fun collectActiveParams(): Map<String, String> {
         val specs = uiState.bbpsBillerInfo?.inputParams.orEmpty()
-        return if (specs.isEmpty()) {
-            paramValues.filterValues { it.isNotBlank() }
-        } else {
-            specs.mapNotNull { spec ->
-                val v = paramValues[spec.paramName]?.trim().orEmpty()
-                if (v.isNotBlank()) spec.paramName to v else null
-            }.toMap()
+        if (specs.isEmpty()) {
+            return paramValues.filterValues { it.isNotBlank() }
         }
+        val activeCategory = uiState.selectedBbpsBiller?.categoryName.orEmpty()
+            .ifBlank { uiState.selectedBbpsCategory?.name.orEmpty() }
+        val billerName = uiState.selectedBbpsBiller?.billerName.orEmpty()
+        val normalized = BbpsFieldCatalog.normalizeParams(
+            specs = specs,
+            params = paramValues.toMap(),
+            categoryHint = activeCategory,
+            billerName = billerName
+        )
+        normalized.forEach { (k, v) ->
+            if (paramValues[k] != v) {
+                paramValues[k] = v
+            }
+        }
+        return normalized
     }
 
     val sortedCategories = remember(uiState.bbpsCategories, uiState.selectedBbpsCategory?.id) {
@@ -236,9 +246,9 @@ fun BbpsBillPayScreen(
             ServiceTopHeader(
                 title = "Pay Bills",
                 subtitle = if (selectedCategoryHint.isNotBlank()) {
-                    "$selectedCategoryHint • Bharat Connect"
+                    "$selectedCategoryHint • Bharat Connect • FREE via UPI"
                 } else {
-                    "Bharat Connect • Zero convenience fee"
+                    "Bharat Connect • FREE (₹0 fee) via UPI & Wallet"
                 },
                 onBack = onBack
             )
@@ -849,6 +859,27 @@ fun BbpsBillPayScreen(
                                 )
                             }
 
+                            val walletAvail = uiState.walletBalance?.availableAmount ?: 0.0
+                            val walletCovers = parsedAmount > 0.0 && walletAvail + 0.001 >= parsedAmount
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = IndGreenLight,
+                                border = BorderStroke(1.dp, IndGreen.copy(alpha = 0.25f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (walletCovers) {
+                                        "✓ Wallet balance covers this bill • FREE (₹0 convenience fee)"
+                                    } else {
+                                        "FREE (₹0 fee) via UPI • Card & NetBanking fees shown next"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = IndGreenDark,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+
                             Button(
                                 onClick = {
                                     onPayBill(
@@ -946,10 +977,25 @@ fun HighCommissionBbpsScreen(
 
     fun collectOrderedParams(): List<Pair<String, String>> {
         val specs = uiState.offlineProviderParams?.customerParams.orEmpty()
-        return if (specs.isEmpty()) {
-            paramValues.entries.map { it.key to it.value }
-        } else {
-            specs.map { it.name to paramValues[it.name].orEmpty() }
+        if (specs.isEmpty()) {
+            return paramValues.entries.map { it.key to it.value }
+        }
+        val selProv = uiState.selectedOfflineProvider
+        val catHint = selProv?.categoryName.orEmpty().ifBlank { uiState.selectedOfflineCategory?.name.orEmpty() }
+        val billerName = selProv?.name.orEmpty()
+        return specs.map { spec ->
+            val inputSpec = spec.toBbpsInputParamSpec()
+            val resolved = BbpsFieldCatalog.resolveField(inputSpec, catHint, billerName)
+            val raw = paramValues[spec.name].orEmpty()
+            val converted = if (raw.isNotBlank() && resolved.controlType == com.example.merchant247.BbpsFieldControlType.DATE) {
+                BbpsFieldCatalog.normalizeDateValue(raw, resolved)
+            } else {
+                raw.trim()
+            }
+            if (converted.isNotBlank() && paramValues[spec.name] != converted) {
+                paramValues[spec.name] = converted
+            }
+            spec.name to converted
         }
     }
 
@@ -1169,13 +1215,21 @@ fun HighCommissionBbpsScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
                         } else {
-                            specs.forEach { spec ->
-                                OutlinedTextField(
+                            specs.forEachIndexed { index, spec ->
+                                val resolved = remember(spec, selCatHint, selProv.name) {
+                                    BbpsFieldCatalog.resolveField(
+                                        spec = spec.toBbpsInputParamSpec(),
+                                        categoryHint = selCatHint,
+                                        billerName = selProv.name
+                                    )
+                                }
+                                BbpsDynamicParamField(
+                                    resolved = resolved,
                                     value = paramValues[spec.name].orEmpty(),
-                                    onValueChange = { paramValues[spec.name] = it },
-                                    label = { Text(spec.displayName) },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
+                                    index = index,
+                                    onValueChange = { updated ->
+                                        paramValues[spec.name] = updated
+                                    }
                                 )
                             }
                         }
@@ -1223,6 +1277,27 @@ fun HighCommissionBbpsScreen(
                                 .fillMaxWidth()
                                 .testTag("m247_offline_amount_input")
                         )
+
+                        val walletAvail = uiState.walletBalance?.availableAmount ?: 0.0
+                        val walletCovers = parsedAmount > 0.0 && walletAvail + 0.001 >= parsedAmount
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = IndGreenLight,
+                            border = BorderStroke(1.dp, IndGreen.copy(alpha = 0.25f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (walletCovers) {
+                                    "✓ Wallet balance covers this bill • FREE (₹0 convenience fee)"
+                                } else {
+                                    "FREE (₹0 fee) via UPI • Card & NetBanking fees shown next"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = IndGreenDark,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
 
                         Button(
                             onClick = { onPayBill(collectOrderedParams(), amountText, "17.3850", "78.4867") },

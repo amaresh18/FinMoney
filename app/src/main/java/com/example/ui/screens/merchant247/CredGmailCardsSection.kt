@@ -431,6 +431,9 @@ fun CredCreditCardsCarouselSection(
     creditCards: List<GmailDetectedBill>,
     onCardClick: (GmailDetectedBill) -> Unit,
     onPayCard: (GmailDetectedBill) -> Unit,
+    onSyncNow: (() -> Unit)? = null,
+    onDisconnect: (() -> Unit)? = null,
+    isSyncing: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -451,25 +454,74 @@ fun CredCreditCardsCarouselSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Your Credit Cards",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = (-0.3).sp,
-                    color = IndNavyHeader
-                )
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = BentoPillTone.CHAMBER_AMBER.bg
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "${creditCards.size} via Gmail",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = BentoPillTone.CHAMBER_AMBER.fg,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        text = "Your Credit Cards",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = (-0.3).sp,
+                        color = IndNavyHeader
                     )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = BentoPillTone.CHAMBER_AMBER.bg
+                    ) {
+                        Text(
+                            text = "${creditCards.size} via Gmail",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = BentoPillTone.CHAMBER_AMBER.fg,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                if (onSyncNow != null || onDisconnect != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (onSyncNow != null) {
+                            IconButton(
+                                onClick = onSyncNow,
+                                enabled = !isSyncing,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("cred_cards_sync_btn")
+                            ) {
+                                if (isSyncing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = IndNavyHeader
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = "Refresh Gmail card statements",
+                                        tint = IndNavyHeader,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (onDisconnect != null) {
+                            IconButton(
+                                onClick = onDisconnect,
+                                enabled = !isSyncing,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("cred_cards_disconnect_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.LinkOff,
+                                    contentDescription = "Disconnect Gmail",
+                                    tint = IndTextSecondary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -658,7 +710,7 @@ private fun CredMetallicCreditCard(
                         ),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .heightIn(min = 40.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("cred_card_pay_${card.id}")
                     ) {
                         Text(

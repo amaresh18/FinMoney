@@ -168,7 +168,9 @@ object UserActionAuditLogger {
 
     private fun persist(context: Context, logEntry: UserActionAuditLog) {
         val jsonString = toJson(logEntry).toString()
-        Log.i(TAG, "USER ACTION AUDIT [${logEntry.eventType}]: $jsonString")
+        if (com.example.BuildConfig.DEBUG) {
+            Log.i(TAG, "USER ACTION AUDIT [${logEntry.eventType}]: $jsonString")
+        }
 
         scope.launch {
             try {

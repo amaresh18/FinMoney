@@ -28,6 +28,7 @@ object NotificationRawLogger {
         isMonitoredPkg: Boolean,
         isFinancialContent: Boolean
     ) {
+        if (!com.example.BuildConfig.DEBUG) return
         try {
             val notification = sbn.notification
             val pkg = sbn.packageName ?: "unknown"

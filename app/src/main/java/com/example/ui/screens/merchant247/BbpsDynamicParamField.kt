@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -43,7 +44,7 @@ import java.util.TimeZone
 /**
  * Renders a single BBPS input parameter using the right native Android control:
  * - ExposedDropdownMenuBox for discrete choices (e.g., NPS Tier I / Tier II, Ward, Distributor, Mode)
- * - DatePickerDialog for DOB / Date fields formatted to the biller's exact pattern
+ * - DatePickerDialog for DOB / Date fields formatted to the biller's exact pattern (with auto-conversion on blur)
  * - Decimal ₹ Amount input for Contribution / Premium / EMI amount fields
  * - Uppercase alphanumeric input for Vehicle Registration Number (VRN) / PAN
  * - Proper numeric/email/text keyboards & clear placeholders for all other categories
@@ -136,6 +137,15 @@ fun BbpsDynamicParamField(
 
         BbpsFieldControlType.DATE -> {
             var showDatePicker by remember { mutableStateOf(false) }
+            var hadFocus by remember { mutableStateOf(false) }
+            val dateKeyboardType = if (resolved.dateFormatPattern.contains("MMM")) {
+                KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Characters,
+                    keyboardType = KeyboardType.Ascii
+                )
+            } else {
+                KeyboardOptions(keyboardType = KeyboardType.Number)
+            }
             OutlinedTextField(
                 value = value,
                 onValueChange = { raw ->
@@ -167,16 +177,27 @@ fun BbpsDynamicParamField(
                         )
                     }
                 },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                keyboardOptions = dateKeyboardType,
                 singleLine = true,
                 modifier = modifier
                     .fillMaxWidth()
+                    .onFocusChanged { focusState ->
+                        if (focusState.isFocused) {
+                            hadFocus = true
+                        } else if (hadFocus) {
+                            hadFocus = false
+                            val converted = BbpsFieldCatalog.normalizeDateValue(value, resolved)
+                            if (converted.isNotBlank() && converted != value) {
+                                onValueChange(converted)
+                            }
+                        }
+                    }
                     .testTag(testTag)
             )
 
             if (showDatePicker) {
                 val initialMillis = remember(value, resolved.dateFormatPattern) {
-                    parseDateToUtcMillis(value, resolved.dateFormatPattern)
+                    parseDateToUtcMillis(value, resolved)
                 }
                 val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
                 DatePickerDialog(
@@ -192,7 +213,9 @@ fun BbpsDynamicParamField(
                                         year = cal.get(Calendar.YEAR),
                                         month1Based = cal.get(Calendar.MONTH) + 1,
                                         dayOfMonth = cal.get(Calendar.DAY_OF_MONTH),
-                                        pattern = resolved.dateFormatPattern
+                                        pattern = resolved.dateFormatPattern,
+                                        monthCasing = resolved.dateMonthCasing,
+                                        regex = resolved.spec.regex
                                     )
                                     onValueChange(formatted)
                                 }
@@ -290,16 +313,9 @@ fun BbpsDynamicParamField(
     }
 }
 
-private fun parseDateToUtcMillis(raw: String, pattern: String): Long? {
-    val clean = raw.trim()
-    if (clean.isBlank()) return null
-    val parts = clean.split("/", "-").mapNotNull { it.toIntOrNull() }
-    val (year, month1, day) = when {
-        pattern == "yyyy-MM-dd" && parts.size == 3 -> Triple(parts[0], parts[1], parts[2])
-        parts.size == 3 && parts[2] > 1900 -> Triple(parts[2], parts[1], parts[0])
-        else -> return null
-    }
-    if (month1 !in 1..12 || day !in 1..31 || year !in 1900..2100) return null
+private fun parseDateToUtcMillis(raw: String, resolved: BbpsResolvedFieldSpec): Long? {
+    val parsed = BbpsFieldCatalog.parseDateComponents(raw, resolved.dateFormatPattern) ?: return null
+    val (year, month1, day) = parsed
     return Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
         clear()
         set(year, month1 - 1, day)

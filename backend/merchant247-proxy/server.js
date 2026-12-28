@@ -107,6 +107,13 @@ export function createProxyApp(env = process.env, overrides = {}) {
     legacyHeaders: false
   });
 
+  const webhookLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 120,
+    standardHeaders: true,
+    legacyHeaders: false
+  });
+
   // In-memory Merchant247 1-hour Bearer token cache
   let cachedToken = null;
   let cachedExpiresAtMs = 0;
@@ -220,8 +227,7 @@ export function createProxyApp(env = process.env, overrides = {}) {
     const egressIp = await detectEgressIp();
     res.status(200).json({
       ok: Boolean(egressIp),
-      egress_ip: egressIp,
-      upstream_base: UPSTREAM_BASE
+      egress_ip: egressIp
     });
   });
 
@@ -251,7 +257,7 @@ export function createProxyApp(env = process.env, overrides = {}) {
   app.get("/api/v1/external/wallet/upi/status/:orderId", apiLimiter, requireClientAuth, statusHandler);
 
   // Razorpay Payment Gateway Server-to-Server Webhook Receiver (HMAC-SHA256 verified)
-  app.post("/webhooks/razorpay", razorpayWebhookHandler);
+  app.post("/webhooks/razorpay", webhookLimiter, razorpayWebhookHandler);
 
   // Proxy all assigned Merchant247 External APIs v1 endpoints
   app.all("/api/v1/external/*", apiLimiter, requireClientAuth, async (req, res) => {
@@ -326,7 +332,7 @@ export function createProxyApp(env = process.env, overrides = {}) {
   });
 
   // Merchant247 Webhook Receiver (register https://<your-domain>/webhooks/merchant247 in Merchant247 Dashboard)
-  app.post("/webhooks/merchant247", (req, res) => {
+  app.post("/webhooks/merchant247", webhookLimiter, (req, res) => {
     const rawIp = (req.ip || "").replace(/^::ffff:/, "");
     if (ENFORCE_WEBHOOK_IP && !ALLOWED_WEBHOOK_IPS.has(rawIp)) {
       return res.status(403).json({ status: false, message: "Source IP not allowed." });

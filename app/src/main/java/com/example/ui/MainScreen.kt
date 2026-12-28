@@ -268,32 +268,39 @@ fun MainScreen(
                             Box(
                                 modifier = Modifier
                                     .testTag("top_google_profile_button")
-                                    .size(40.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(
-                                        androidx.compose.ui.graphics.Brush.linearGradient(MidnightHeroGradient)
-                                    )
-                                    .border(1.5.dp, IndGreen.copy(alpha = 0.7f), CircleShape)
                                     .clickable {
                                         dismissFullScreenOverlays()
                                         showProfileScreen = true
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (!headerProfilePic.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = headerProfilePic,
-                                        contentDescription = "Profile",
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop
-                                    )
-                                } else {
-                                    Text(
-                                        text = (userProfile?.name?.takeIf { it != "Signed Out" && it.isNotBlank() }?.trim()?.take(1) ?: "F").uppercase(),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White
-                                    )
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            androidx.compose.ui.graphics.Brush.linearGradient(MidnightHeroGradient)
+                                        )
+                                        .border(1.5.dp, IndGreen.copy(alpha = 0.7f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (!headerProfilePic.isNullOrBlank()) {
+                                        AsyncImage(
+                                            model = headerProfilePic,
+                                            contentDescription = "Profile",
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentScale = ContentScale.Crop
+                                        )
+                                    } else {
+                                        Text(
+                                            text = (userProfile?.name?.takeIf { it != "Signed Out" && it.isNotBlank() }?.trim()?.take(1) ?: "F").uppercase(),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White
+                                        )
+                                    }
                                 }
                             }
 
@@ -338,16 +345,22 @@ fun MainScreen(
                                 onClick = { openCommonEntry(CommonEntryType.EXPENSE) },
                                 modifier = Modifier
                                     .testTag("top_quick_add_button")
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(IndNavyHeader)
+                                    .size(48.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = "Add Expense or Income",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(IndNavyHeader),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Add Expense or Income",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
 
                             IconButton(
@@ -363,38 +376,44 @@ fun MainScreen(
                                 },
                                 modifier = Modifier
                                     .testTag("notifications_button")
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            !isAutoExpenseTrackingReady -> IndAmberLight
-                                            pendingAlertsCount > 0 || unreadNotificationCount > 0 -> IndAmberLight
-                                            else -> IndCardSecondary
-                                        }
-                                    )
-                                    .border(1.dp, IndBorder, CircleShape)
+                                    .size(48.dp)
                             ) {
-                                BadgedBox(
-                                    badge = {
-                                        if (unreadNotificationCount > 0) {
-                                            Badge(
-                                                containerColor = IndRed,
-                                                contentColor = Color.White
-                                            ) {
-                                                Text(
-                                                    if (unreadNotificationCount > 99) "99+"
-                                                    else "$unreadNotificationCount"
-                                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                !isAutoExpenseTrackingReady -> IndAmberLight
+                                                pendingAlertsCount > 0 || unreadNotificationCount > 0 -> IndAmberLight
+                                                else -> IndCardSecondary
+                                            }
+                                        )
+                                        .border(1.dp, IndBorder, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BadgedBox(
+                                        badge = {
+                                            if (unreadNotificationCount > 0) {
+                                                Badge(
+                                                    containerColor = IndRed,
+                                                    contentColor = Color.White
+                                                ) {
+                                                    Text(
+                                                        if (unreadNotificationCount > 99) "99+"
+                                                        else "$unreadNotificationCount"
+                                                    )
+                                                }
                                             }
                                         }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (pendingAlertsCount > 0) Icons.Filled.NotificationsActive else if (showPendingTransactions) Icons.Filled.Notifications else Icons.Outlined.Notifications,
+                                            contentDescription = "Notifications & Approvals",
+                                            tint = if (pendingAlertsCount > 0) IndAmber else IndNavyHeader,
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
-                                ) {
-                                    Icon(
-                                        imageVector = if (pendingAlertsCount > 0) Icons.Filled.NotificationsActive else if (showPendingTransactions) Icons.Filled.Notifications else Icons.Outlined.Notifications,
-                                        contentDescription = "Notifications & Approvals",
-                                        tint = if (pendingAlertsCount > 0) IndAmber else IndNavyHeader,
-                                        modifier = Modifier.size(20.dp)
-                                    )
                                 }
                             }
                         }

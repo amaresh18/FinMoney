@@ -3,6 +3,7 @@ package com.example.ui.screens.merchant247
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,7 +24,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreditCard
@@ -55,6 +59,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.merchant247.CheckoutPaymentMethod
+import com.example.merchant247.ConvenienceFeeCatalog
 import com.example.merchant247.PendingProviderPayment
 import com.example.merchant247.UpiCallbackResult
 import com.example.merchant247.UpiCheckoutStage
@@ -81,6 +87,7 @@ private val TOP_UP_EXTRA_PRESETS = listOf(0, 100, 200, 500)
 fun UpiWalletCheckoutSheet(
     session: UpiWalletCheckoutSession,
     onSelectTopUpAmount: (Double) -> Unit,
+    onSelectPaymentMethod: (CheckoutPaymentMethod) -> Unit = {},
     onPayWithRazorpay: () -> Unit,
     onRetryVerification: () -> Unit,
     onDismiss: () -> Unit
@@ -101,6 +108,7 @@ fun UpiWalletCheckoutSheet(
             session = session,
             isBusyStage = isBusyStage,
             onSelectTopUpAmount = onSelectTopUpAmount,
+            onSelectPaymentMethod = onSelectPaymentMethod,
             onPayWithRazorpay = onPayWithRazorpay,
             onRetryVerification = onRetryVerification,
             onDismiss = onDismiss
@@ -113,10 +121,12 @@ fun UpiWalletCheckoutSheetContent(
     session: UpiWalletCheckoutSession,
     isBusyStage: Boolean,
     onSelectTopUpAmount: (Double) -> Unit,
+    onSelectPaymentMethod: (CheckoutPaymentMethod) -> Unit = {},
     onPayWithRazorpay: () -> Unit,
     onRetryVerification: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val breakdown = session.feeBreakdown
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -251,12 +261,12 @@ fun UpiWalletCheckoutSheetContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Top-Up Amount",
-                                style = MaterialTheme.typography.labelLarge,
+                                text = "Wallet Top-Up Amount",
+                                style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Bold,
-                                color = IndNavyHeader
+                                color = IndTextPrimary
                             )
                             Text(
                                 text = if (session.pendingPayment is PendingProviderPayment.WalletTopUpOnly) {
@@ -265,15 +275,96 @@ fun UpiWalletCheckoutSheetContent(
                                     "Funds wallet & completes payment automatically"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = IndGreenDark
+                                color = IndTextSecondary
                             )
                         }
                         Text(
                             text = formatRupees(session.selectedTopUpAmount),
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.ExtraBold,
                             color = IndNavyHeader,
                             modifier = Modifier.testTag("m247_upi_topup_amount_text")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("m247_upi_convenience_fee_row"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Convenience Fee (${session.selectedPaymentMethod.displayName})",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = IndTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (!breakdown.isFree) {
+                                Text(
+                                    text = "Fee ${formatRupees(breakdown.baseFee)} + 18% GST ${formatRupees(breakdown.gstAmount)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = IndTextSecondary
+                                )
+                            }
+                        }
+                        if (breakdown.isFree) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = IndGreenLight
+                            ) {
+                                Text(
+                                    text = "FREE • ₹0",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = IndGreenDark,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "+${formatRupees(breakdown.totalFee)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = IndAmber
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = IndBorder, modifier = Modifier.padding(vertical = 2.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Total Payable",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = IndNavyHeader
+                            )
+                            Text(
+                                text = if (breakdown.isFree) {
+                                    "Zero fee applied • Best value"
+                                } else {
+                                    "Switch to UPI above to save ${formatRupees(breakdown.totalFee)} (FREE)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = IndGreenDark
+                            )
+                        }
+                        Text(
+                            text = formatRupees(breakdown.totalPayable),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = IndNavyHeader,
+                            modifier = Modifier.testTag("m247_upi_total_payable_text")
                         )
                     }
                 }
@@ -481,10 +572,178 @@ fun UpiWalletCheckoutSheetContent(
 
                 UpiCheckoutStage.SELECTING_APP,
                 UpiCheckoutStage.FAILED -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Choose Payment Method",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = IndNavyHeader
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = IndGreenLight
+                        ) {
+                            Text(
+                                text = "UPI IS FREE",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = IndGreenDark,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CheckoutPaymentMethod.entries.forEach { method ->
+                            val blocked = ConvenienceFeeCatalog.isMethodBlockedForPayment(method, session.pendingPayment)
+                            val methodFee = ConvenienceFeeCatalog.calculate(session.selectedTopUpAmount, method)
+                            val selected = session.selectedPaymentMethod == method && !blocked
+                            val cardBg = when {
+                                blocked -> Color(0xFFF5F6F8)
+                                selected && method.isFree -> IndGreenLight.copy(alpha = 0.65f)
+                                selected -> IndBlueLight
+                                else -> Color.White
+                            }
+                            val cardBorder = when {
+                                blocked -> BorderStroke(1.dp, IndBorder)
+                                selected && method.isFree -> BorderStroke(1.8.dp, IndGreen)
+                                selected -> BorderStroke(1.8.dp, IndBlue)
+                                method.isFree -> BorderStroke(1.dp, IndGreen.copy(alpha = 0.45f))
+                                else -> BorderStroke(1.dp, IndBorder)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = cardBg,
+                                border = cardBorder,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(enabled = !blocked && !isBusyStage) {
+                                        onSelectPaymentMethod(method)
+                                    }
+                                    .testTag("m247_pay_method_${method.apiCode}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    val iconVec = when (method) {
+                                        CheckoutPaymentMethod.UPI -> Icons.Default.Bolt
+                                        CheckoutPaymentMethod.DEBIT_CARD,
+                                        CheckoutPaymentMethod.CREDIT_CARD -> Icons.Default.CreditCard
+                                        CheckoutPaymentMethod.NETBANKING -> Icons.Default.AccountBalance
+                                    }
+                                    val iconTint = when {
+                                        blocked -> IndTextSecondary
+                                        method.isFree -> IndGreenDark
+                                        selected -> IndBlue
+                                        else -> IndNavyHeader
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when {
+                                                    blocked -> IndBorder.copy(alpha = 0.5f)
+                                                    method.isFree -> IndGreenLight
+                                                    else -> IndBlueLight
+                                                }
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = iconVec,
+                                            contentDescription = null,
+                                            tint = iconTint,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = method.displayName,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (blocked) IndTextSecondary else IndNavyHeader,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (method.isFree && !blocked) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = IndGreen
+                                                ) {
+                                                    Text(
+                                                        text = "FREE",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = Color.White,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = when {
+                                                blocked -> "Not supported for Credit Card bill payments"
+                                                method.isFree -> "₹0 convenience fee • Instant authorization"
+                                                else -> "${method.rateLabel} • Fee + GST: +${formatRupees(methodFee.totalFee)}"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = when {
+                                                blocked -> IndRed
+                                                method.isFree -> IndGreenDark
+                                                else -> IndTextSecondary
+                                            },
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    Text(
+                                        text = when {
+                                            blocked -> "N/A"
+                                            methodFee.isFree -> "₹0"
+                                            else -> "+${formatRupees(methodFee.totalFee)}"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = when {
+                                            blocked -> IndTextSecondary
+                                            methodFee.isFree -> IndGreenDark
+                                            else -> IndNavyHeader
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = Color.White,
-                        border = BorderStroke(1.2.dp, IndBlue.copy(alpha = 0.30f)),
+                        border = BorderStroke(1.dp, IndBlue.copy(alpha = 0.22f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("m247_razorpay_checkout_card")
@@ -492,71 +751,28 @@ fun UpiWalletCheckoutSheetContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(IndBlueLight)
-                                    .border(1.dp, IndBlue.copy(alpha = 0.25f), CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CreditCard,
-                                    contentDescription = "Razorpay Standard Checkout",
-                                    tint = IndBlue,
-                                    modifier = Modifier.size(22.dp)
+                            Icon(
+                                imageVector = Icons.Default.VerifiedUser,
+                                contentDescription = "Secured by Razorpay",
+                                tint = IndGreenDark,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "SECURED BY RAZORPAY",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = IndGreenDark
                                 )
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = "Razorpay Standard Checkout",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = IndNavyHeader,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
                                 Text(
                                     text = "UPI • Cards • NetBanking • Wallets",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = IndTextSecondary
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = IndGreenLight
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.VerifiedUser,
-                                            contentDescription = null,
-                                            tint = IndGreenDark,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                        Text(
-                                            text = "SECURED BY RAZORPAY",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = IndGreenDark
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
@@ -600,7 +816,9 @@ fun UpiWalletCheckoutSheetContent(
             ) {
                 Button(
                     onClick = onPayWithRazorpay,
-                    colors = ButtonDefaults.buttonColors(containerColor = IndGreen),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (breakdown.isFree) IndGreen else IndBlue
+                    ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -608,10 +826,16 @@ fun UpiWalletCheckoutSheetContent(
                         .testTag("m247_upi_pay_cta_btn")
                 ) {
                     Text(
-                        text = "Pay ${formatRupees(session.selectedTopUpAmount)} via Razorpay",
+                        text = if (breakdown.isFree) {
+                            "Pay ${formatRupees(breakdown.totalPayable)} FREE via UPI"
+                        } else {
+                            "Pay ${formatRupees(breakdown.totalPayable)} via ${session.selectedPaymentMethod.displayName}"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.ExtraBold,
-                        color = Color.White
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -628,9 +852,14 @@ fun UpiWalletCheckoutSheetContent(
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = "Secured by Razorpay • Auto-resumes bill payment",
+                        text = if (breakdown.isFree) {
+                            "₹0 convenience fee • Secured by Razorpay"
+                        } else {
+                            "Includes ${formatRupees(breakdown.totalFee)} convenience fee (incl. GST)"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = IndTextSecondary
+                        color = if (breakdown.isFree) IndGreenDark else IndTextSecondary,
+                        fontWeight = if (breakdown.isFree) FontWeight.SemiBold else FontWeight.Normal
                     )
                 }
             }

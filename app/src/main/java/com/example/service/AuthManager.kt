@@ -29,7 +29,7 @@ class AuthManager(
         _isAuthenticated.value = user != null
         _isLoading.value = false
         if (user != null) {
-            Log.i(TAG, "🔐 [AuthManager] Auth state updated: User signed in (UID=${user.uid}, Email=${user.email})")
+            Log.i(TAG, "Auth state updated: User signed in (UID=${user.uid})")
         } else {
             Log.i(TAG, "🔓 [AuthManager] Auth state updated: User signed out / No session")
         }

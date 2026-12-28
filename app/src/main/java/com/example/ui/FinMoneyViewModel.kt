@@ -3760,7 +3760,11 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 )
 
                 dao.insertOrUpdateUserProfile(updatedProfile)
-                Log.i("FinMoneyViewModel", "FirebaseAuth session listener updated UserProfile: UID=$uid, Name=$finalName, Email=$finalEmail, Phone=$finalPhone")
+                if (com.example.BuildConfig.DEBUG) {
+                    Log.i("FinMoneyViewModel", "FirebaseAuth session listener updated UserProfile: UID=$uid")
+                } else {
+                    Log.i("FinMoneyViewModel", "FirebaseAuth session listener updated UserProfile.")
+                }
             } else {
                 Log.i("FinMoneyViewModel", "FirebaseAuth session listener: User signed out.")
             }

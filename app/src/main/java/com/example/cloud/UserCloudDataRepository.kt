@@ -144,7 +144,7 @@ class UserCloudDataRepository(
                 .await()
             Result.success(Unit)
         } catch (e: Exception) {
-            Log.w(TAG, "Phone inbox delete failed ($phone10/$documentId): ${e.message}")
+            Log.w(TAG, "Phone inbox delete failed (***${phone10.takeLast(4)}/$documentId): ${e.message}")
             Result.failure(e)
         }
     }

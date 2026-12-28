@@ -3,6 +3,7 @@ package com.example.merchant247
 import android.app.Activity
 import com.razorpay.Checkout
 import com.razorpay.PaymentData
+import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 
@@ -52,7 +53,14 @@ object RazorpayCheckoutBridge {
             val amountPaise = if (order.amountPaise > 0) {
                 order.amountPaise
             } else {
-                Math.round(order.amount * 100.0)
+                Math.round(order.effectivePayableRupees * 100.0)
+            }
+
+            val hiddenMethods = when (order.paymentMethod) {
+                CheckoutPaymentMethod.UPI -> listOf("card", "netbanking", "wallet", "emi", "paylater")
+                CheckoutPaymentMethod.DEBIT_CARD,
+                CheckoutPaymentMethod.CREDIT_CARD -> listOf("upi", "netbanking", "wallet", "emi", "paylater")
+                CheckoutPaymentMethod.NETBANKING -> listOf("upi", "card", "emi", "paylater")
             }
 
             val options = JSONObject().apply {
@@ -65,6 +73,30 @@ object RazorpayCheckoutBridge {
                     put("enabled", true)
                     put("max_count", 2)
                 })
+                put(
+                    "config",
+                    JSONObject().apply {
+                        put(
+                            "display",
+                            JSONObject().apply {
+                                put(
+                                    "hide",
+                                    JSONArray().apply {
+                                        hiddenMethods.forEach { methodName ->
+                                            put(JSONObject().apply { put("method", methodName) })
+                                        }
+                                    }
+                                )
+                                put(
+                                    "preferences",
+                                    JSONObject().apply {
+                                        put("show_default_blocks", true)
+                                    }
+                                )
+                            }
+                        )
+                    }
+                )
                 val prefill = JSONObject()
                 val digits = customerPhone.filter { it.isDigit() }.takeLast(10)
                 if (digits.length == 10) prefill.put("contact", "+91$digits")
@@ -73,6 +105,8 @@ object RazorpayCheckoutBridge {
                 if (prefill.length() > 0) put("prefill", prefill)
                 put("notes", JSONObject().apply {
                     put("txn_ref", order.txnRef)
+                    put("payment_method", order.paymentMethod.apiCode)
+                    put("convenience_fee", order.totalFee)
                 })
                 put("theme", JSONObject().apply {
                     put("color", "#0D47A1")

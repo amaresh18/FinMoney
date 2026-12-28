@@ -459,6 +459,8 @@ class Merchant247IntegrationTest {
         composeTestRule.onNodeWithTag("m247_hub_list")
             .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_service_${Merchant247ServiceType.MOBILE_RECHARGE.id}"))
         composeTestRule.onNodeWithTag("m247_service_${Merchant247ServiceType.MOBILE_RECHARGE.id}").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_service_${Merchant247ServiceType.CIBIL_REPORT.id}"))
         composeTestRule.onNodeWithTag("m247_service_${Merchant247ServiceType.CIBIL_REPORT.id}").assertIsDisplayed()
 
         composeTestRule.onNodeWithTag("m247_service_${Merchant247ServiceType.MOBILE_RECHARGE.id}").performClick()
@@ -1470,6 +1472,7 @@ class Merchant247IntegrationTest {
         val billerStore = InMemoryMerchant247SavedBillerStore(listOf(saved))
         val repo = Merchant247Repository(cfg, InMemoryMerchant247TransactionStore(), apiProvider = { Merchant247ApiService.create(it, client) })
         val vm = Merchant247ViewModel(app, repo, billerStore)
+        vm.prefetchSavedBillsIfEligible(force = true)
 
         val deadline = System.currentTimeMillis() + 3000L
         while (vm.uiState.value.prefetchedBills.isEmpty() && System.currentTimeMillis() < deadline) {
@@ -2127,14 +2130,20 @@ class Merchant247IntegrationTest {
         composeTestRule.onNodeWithTag("m247_service_${Merchant247ServiceType.MOBILE_RECHARGE.id}").assertIsDisplayed()
         composeTestRule.onNodeWithTag("m247_recharge_dth").assertIsDisplayed()
         composeTestRule.onNodeWithTag("m247_recharge_fastag").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_service_${Merchant247ServiceType.CIBIL_REPORT.id}"))
         composeTestRule.onNodeWithTag("m247_service_${Merchant247ServiceType.CIBIL_REPORT.id}").assertIsDisplayed()
 
         // Positive 3: Airtel-inspired 3-column Pay Bills animated showcase rows render & scroll cleanly
         composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bill_credit_card"))
+        composeTestRule.onNodeWithTag("m247_bill_credit_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_hub_list")
             .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bill_electricity"))
         composeTestRule.onNodeWithTag("m247_bill_electricity").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_hub_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bill_lpg"))
         composeTestRule.onNodeWithTag("m247_bill_lpg").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("m247_bill_credit_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("m247_hub_list")
             .performScrollToNode(androidx.compose.ui.test.hasTestTag("m247_bill_postpaid"))
         composeTestRule.onNodeWithTag("m247_bill_postpaid").assertIsDisplayed()
@@ -2450,10 +2459,11 @@ class Merchant247IntegrationTest {
     fun billsHub_legacyPrefsAndAllBrandDrawables_doNotCrash() {
         val app = ApplicationProvider.getApplicationContext<Application>()
 
-        // 1. Seed legacy JSON without newly added `logoUrl` field (exact scenario on existing user devices)
+        // 1. Seed legacy JSON without newly added `logoUrl` field under a user-scoped key (exact scenario on existing user devices)
+        val legacyUid = "legacy_test_uid"
         val savedPrefs = app.getSharedPreferences("finmoney_merchant247_saved_billers", android.content.Context.MODE_PRIVATE)
         savedPrefs.edit().putString(
-            "saved_billers_v1",
+            "saved_billers_v2_$legacyUid",
             """[
               {"id":"leg_elec_1","nickname":"Northern Power","categoryLabel":"Electricity","accountNumber":"100234567","brand":"ELECTRICITY","bbpsCategoryHint":"Electricity","billerId":"TGNP00000TELPR","billerName":"Northern Power Distribution Company","verifiedFromApi":true},
               {"id":"leg_fast_1","nickname":"IDFC FASTag","categoryLabel":"FASTag","accountNumber":"MH12AB1234","brand":"FASTAG","billerId":"IDFCFASTAG01","billerName":"IDFC FIRST Bank FASTag","verifiedFromApi":true},
@@ -2463,7 +2473,7 @@ class Merchant247IntegrationTest {
 
         val txPrefs = app.getSharedPreferences("finmoney_merchant247_tx", android.content.Context.MODE_PRIVATE)
         txPrefs.edit().putString(
-            "transactions_v1",
+            "transactions_v2_$legacyUid",
             """[
               {"id":"tx1","serviceType":"BBPS","title":"TGNPDCL Electricity","subtitle":"100234567","amount":1250.0,"status":"SUCCESS","createdAtEpochMs":1700000000000,"lastUpdatedEpochMs":1700000000000}
             ]""".trimIndent()
@@ -2481,8 +2491,8 @@ class Merchant247IntegrationTest {
             )
             .commit()
 
-        val billerStore = com.example.merchant247.SharedPrefsMerchant247SavedBillerStore(app)
-        val txStore = com.example.merchant247.SharedPrefsMerchant247TransactionStore(app)
+        val billerStore = com.example.merchant247.SharedPrefsMerchant247SavedBillerStore(app) { legacyUid }
+        val txStore = com.example.merchant247.SharedPrefsMerchant247TransactionStore(app) { legacyUid }
         val cfg = Merchant247Config(baseUrl = "", proxyToken = "")
         val repo = Merchant247Repository(cfg, txStore)
         val vm = Merchant247ViewModel(app, repo, billerStore)
@@ -2579,7 +2589,7 @@ class Merchant247IntegrationTest {
             when {
                 req.url.encodedPath.endsWith("/bbps/bill/fetch") -> {
                     when {
-                        body.contains("FASTAG_1") -> 200 to """{"status_code":200,"status":true,"message":"OK","data":{"request_id":"REQ_F1","billerId":"IDFC_FT","billerResponse":{"customerName":"Gajawad Srinivas","billAmount":"100","dueDate":"1900-01-01"}}}"""
+                        body.contains("WATER_1") -> 200 to """{"status_code":200,"status":true,"message":"OK","data":{"request_id":"REQ_W1","billerId":"BWSSB_W","billerResponse":{"customerName":"Gajawad Srinivas","billAmount":"100","dueDate":"1900-01-01"}}}"""
                         body.contains("ELEC_2") -> 200 to """{"status_code":200,"status":true,"message":"OK","data":{"request_id":"REQ_E2","billerId":"TGNPDCL","billerResponse":{"customerName":"User","billAmount":"1200","dueDate":"2026-12-30"}}}"""
                         body.contains("CARD_3") -> 200 to """{"status_code":200,"status":true,"message":"OK","data":{"request_id":"REQ_C3","billerId":"HDFC_CC","billerResponse":{"customerName":"User","billAmount":"4500","dueDate":"2026-12-26"}}}"""
                         body.contains("GAS_4") -> 200 to """{"status_code":200,"status":true,"message":"OK","data":{"request_id":"REQ_G4","billerId":"IGL_GAS","billerResponse":{"customerName":"User","billAmount":"850","dueDate":"2026-12-28"}}}"""
@@ -2594,7 +2604,8 @@ class Merchant247IntegrationTest {
         }
         val savedStore = InMemoryMerchant247SavedBillerStore().apply {
             listOf(
-                SavedBillerRecord("s1", "IDFC FASTag", "FASTag", "FASTAG_1", SavedBillerBrand.FASTAG, billerId = "IDFC_FT", billerName = "IDFC FIRST Bank FASTag", paramName = "Vehicle Number", customerMobile = "9876543210", verifiedFromApi = true),
+                SavedBillerRecord("s_ft", "IDFC FASTag", "FASTag", "FASTAG_1", SavedBillerBrand.FASTAG, billerId = "IDFC_FT", billerName = "IDFC FIRST Bank FASTag", paramName = "Vehicle Number", customerMobile = "9876543210", verifiedFromApi = true),
+                SavedBillerRecord("s1", "BWSSB Water", "Water", "WATER_1", SavedBillerBrand.WATER, billerId = "BWSSB_W", billerName = "BWSSB Water", paramName = "RR Number", customerMobile = "9876543210", verifiedFromApi = true),
                 SavedBillerRecord("s2", "TGNPDCL", "Electricity", "ELEC_2", SavedBillerBrand.ELECTRICITY, billerId = "TGNPDCL", billerName = "TGNPDCL", paramName = "USN", customerMobile = "9876543210", verifiedFromApi = true),
                 SavedBillerRecord("s3", "HDFC Card", "Credit Card", "CARD_3", SavedBillerBrand.CREDIT_CARD, billerId = "HDFC_CC", billerName = "HDFC Bank Credit Card", paramName = "Card", customerMobile = "9876543210", verifiedFromApi = true),
                 SavedBillerRecord("s4", "IGL Gas", "Gas", "GAS_4", SavedBillerBrand.GAS, billerId = "IGL_GAS", billerName = "IGL Gas", paramName = "BP", customerMobile = "9876543210", verifiedFromApi = true),
@@ -2613,7 +2624,8 @@ class Merchant247IntegrationTest {
 
         val ordered = vm.uiState.value.prefetchedBills
         assertEquals(5, ordered.size)
-        // Earliest due dates first; sentinel 1900-01-01 bill placed last with empty dueDate
+        // Prepaid FASTag is excluded; earliest due dates first; sentinel 1900-01-01 bill placed last with empty dueDate
+        assertFalse(ordered.any { it.billerRecordId == "s_ft" })
         assertEquals(listOf("s5", "s3", "s4", "s2", "s1"), ordered.map { it.billerRecordId })
         assertEquals("", ordered.last().dueDate)
 

@@ -2,7 +2,9 @@ package com.example.ui.screens.merchant247
 
 import android.app.Application
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -297,6 +299,12 @@ fun Merchant247HubScreen(
     var pendingOneClickBill by remember { mutableStateOf<PrefetchedBillItem?>(null) }
     var pendingOneClickRecharge by remember { mutableStateOf<SavedBillerRecord?>(null) }
     var inspectedGmailBill by remember { mutableStateOf<GmailDetectedBill?>(null) }
+
+    val gmailConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        gmailViewModel.handleAuthorizationResult(context, result.resultCode, result.data)
+    }
 
     fun openPaymentForGmailBill(bill: GmailDetectedBill, amountOverride: Double = bill.totalAmountDue) {
         val amtText = amountOverride.takeIf { it > 0.0 }
@@ -670,7 +678,14 @@ fun Merchant247HubScreen(
                             CredCreditCardsCarouselSection(
                                 creditCards = gmailState.creditCards,
                                 onCardClick = { card -> inspectedGmailBill = card },
-                                onPayCard = { card -> openPaymentForGmailBill(card) }
+                                onPayCard = { card -> openPaymentForGmailBill(card) },
+                                onSyncNow = {
+                                    gmailViewModel.requestOneTapGmailConsentAndSync(context) { sender ->
+                                        gmailConsentLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                                    }
+                                },
+                                onDisconnect = { gmailViewModel.disconnectGmail() },
+                                isSyncing = gmailState.isSyncing
                             )
                         }
                     }
@@ -901,6 +916,7 @@ fun Merchant247HubScreen(
             UpiWalletCheckoutSheet(
                 session = session,
                 onSelectTopUpAmount = { viewModel.selectUpiTopUpAmount(it) },
+                onSelectPaymentMethod = { viewModel.selectCheckoutPaymentMethod(it) },
                 onPayWithRazorpay = { viewModel.launchUpiWalletPayment() },
                 onRetryVerification = { viewModel.retryPendingProviderPayment() },
                 onDismiss = { viewModel.dismissUpiCheckoutSession() }
@@ -968,21 +984,26 @@ private fun HubFloatingSearchPill(
                 )
             }
             if (query.isNotEmpty()) {
-                Box(
+                IconButton(
+                    onClick = onClear,
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(HubSheetCanvas)
-                        .clickable(onClick = onClear)
-                        .testTag("m247_hub_search_clear_btn"),
-                    contentAlignment = Alignment.Center
+                        .size(48.dp)
+                        .testTag("m247_hub_search_clear_btn")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Clear search",
-                        tint = IndTextSecondary,
-                        modifier = Modifier.size(15.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(HubSheetCanvas),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear search",
+                            tint = IndTextSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1079,8 +1100,9 @@ private fun OneClickBillConfirmDialog(
                     )
                 }
                 Text(
-                    text = "Zero convenience fee • Instant Bharat Connect confirmation",
+                    text = "FREE (₹0 fee) via Wallet & UPI • Card fees apply",
                     style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
                     color = IndGreenDark
                 )
             }
@@ -1176,8 +1198,9 @@ private fun OneClickRechargeConfirmDialog(
                     }
                 }
                 Text(
-                    text = "Zero convenience fee • Instant prepaid recharge",
+                    text = "FREE (₹0 fee) via Wallet & UPI • Card fees apply",
                     style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
                     color = IndGreenDark
                 )
             }
@@ -1465,9 +1488,9 @@ private fun UpcomingPaymentsSection(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = bill.customerName.ifBlank { "Zero convenience fee" },
+                                text = bill.customerName.ifBlank { "FREE via Wallet & UPI" },
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 color = IndGreenDark,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis

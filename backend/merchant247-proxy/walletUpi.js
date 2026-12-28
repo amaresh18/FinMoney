@@ -18,6 +18,52 @@ export function isSafeHttpsUrl(rawUrl) {
   }
 }
 
+const PAYMENT_METHOD_RATES = {
+  UPI: { ratePercent: 0.0, gstPercent: 0.0 },
+  DEBIT_CARD: { ratePercent: 0.9, gstPercent: 18.0 },
+  CREDIT_CARD: { ratePercent: 2.0, gstPercent: 18.0 },
+  NETBANKING: { ratePercent: 1.5, gstPercent: 18.0 }
+};
+
+export function round2(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100) / 100;
+}
+
+export function calculateConvenienceFee(baseAmount, rawPaymentMethod = "UPI") {
+  const cleanBase = round2(Math.max(0, Number(baseAmount) || 0));
+  const cleanMethod = String(rawPaymentMethod || "UPI").trim().toUpperCase();
+  const method = Object.prototype.hasOwnProperty.call(PAYMENT_METHOD_RATES, cleanMethod)
+    ? cleanMethod
+    : "UPI";
+  const cfg = PAYMENT_METHOD_RATES[method];
+  if (cfg.ratePercent <= 0 || cleanBase <= 0) {
+    return {
+      payment_method: method,
+      base_amount: cleanBase,
+      convenience_fee: 0,
+      fee_gst: 0,
+      total_fee: 0,
+      total_payable_amount: cleanBase,
+      is_free: true
+    };
+  }
+  const convenienceFee = round2(cleanBase * (cfg.ratePercent / 100));
+  const feeGst = round2(convenienceFee * (cfg.gstPercent / 100));
+  const totalFee = round2(convenienceFee + feeGst);
+  const totalPayable = round2(cleanBase + totalFee);
+  return {
+    payment_method: method,
+    base_amount: cleanBase,
+    convenience_fee: convenienceFee,
+    fee_gst: feeGst,
+    total_fee: totalFee,
+    total_payable_amount: totalPayable,
+    is_free: totalFee <= 0
+  };
+}
+
 /**
  * Pure route handlers for Razorpay Standard Checkout wallet funding initiation,
  * server-side HMAC-SHA256 signature verification, authoritative order status polling,
@@ -75,6 +121,11 @@ export function createWalletUpiHandlers({
           approval_ref: order.utr || order.razorpay_payment_id || "",
           response_code: "00",
           amount: order.amount,
+          payment_method: order.payment_method || "UPI",
+          convenience_fee: order.convenience_fee || 0,
+          fee_gst: order.fee_gst || 0,
+          total_fee: order.total_fee || 0,
+          total_payable_amount: order.total_payable_amount || order.amount,
           app_package: appPackage,
           uid: callerUid || order.uid
         })
@@ -126,19 +177,34 @@ export function createWalletUpiHandlers({
       });
     }
 
-    const amount = Math.round(rawAmount * 100) / 100;
+    const amount = round2(rawAmount);
     const txnRef = `FMRZP${Date.now()}${Math.floor(1000 + Math.random() * 9000)}`;
     const serviceLabel = String(req.body?.service_type || "wallet_topup").slice(0, 48);
     const note = String(req.body?.note || "FinMoney Wallet Top-Up").trim().slice(0, 80);
+    const fee = calculateConvenienceFee(amount, req.body?.payment_method);
+    if (
+      fee.payment_method === "CREDIT_CARD" &&
+      /credit\s*card|cc\s*bill/i.test(`${serviceLabel} ${note} ${req.body?.category_hint || ""}`)
+    ) {
+      return res.status(422).json({
+        status_code: 422,
+        status: false,
+        message: "Credit Card bill payments cannot be paid using another Credit Card. Choose UPI (FREE) or Debit Card.",
+        data: null
+      });
+    }
     const ownerUid = req.authContext?.uid || "shared_secret_client";
 
     try {
       const rzpOrder = await razorpay.createOrder({
         receipt: txnRef,
-        amount,
+        amount: fee.total_payable_amount,
         notes: {
           txn_ref: txnRef,
           service_type: serviceLabel,
+          payment_method: fee.payment_method,
+          wallet_credit_amount: String(amount),
+          total_fee: String(fee.total_fee),
           uid: ownerUid
         }
       });
@@ -155,6 +221,11 @@ export function createWalletUpiHandlers({
         uid: ownerUid,
         payee_name: cleanPayeeName,
         amount,
+        payment_method: fee.payment_method,
+        convenience_fee: fee.convenience_fee,
+        fee_gst: fee.fee_gst,
+        total_fee: fee.total_fee,
+        total_payable_amount: fee.total_payable_amount,
         service_type: serviceLabel,
         note,
         status: rzpOrder.status,
@@ -227,6 +298,11 @@ export function createWalletUpiHandlers({
             approval_ref: existing.utr || existing.razorpay_payment_id || paymentId,
             order_status: "PAID",
             amount: existing.amount,
+            payment_method: existing.payment_method || "UPI",
+            convenience_fee: existing.convenience_fee || 0,
+            fee_gst: existing.fee_gst || 0,
+            total_fee: existing.total_fee || 0,
+            total_payable_amount: existing.total_payable_amount || existing.amount,
             payment_verified: true,
             gateway_paid: true,
             webhook_forwarded: existing.webhook_forwarded,
@@ -321,6 +397,11 @@ export function createWalletUpiHandlers({
           approval_ref: rzpState.utr || effectivePaymentId,
           order_status: isPaid ? "PAID" : rzpState.order_status,
           amount: effectiveAmount,
+          payment_method: existing?.payment_method || "UPI",
+          convenience_fee: existing?.convenience_fee || 0,
+          fee_gst: existing?.fee_gst || 0,
+          total_fee: existing?.total_fee || 0,
+          total_payable_amount: existing?.total_payable_amount || effectiveAmount,
           payment_verified: isPaid,
           gateway_paid: isPaid,
           webhook_forwarded: webhookForwarded,

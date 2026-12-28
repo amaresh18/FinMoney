@@ -490,7 +490,7 @@ object LoanInviteService {
                     }
                 }
             } catch (e: Exception) {
-                android.util.Log.w("LoanInviteService", "Failed to clean up inbox invite for phone $phone: ${e.message}")
+                android.util.Log.w("LoanInviteService", "Failed to clean up inbox invite for ***${phone.takeLast(4)}: ${e.message}")
             }
         }
     }

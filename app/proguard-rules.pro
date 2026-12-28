@@ -16,6 +16,14 @@
 -keep class com.example.ui.**UiState* { *; }
 -keep class com.example.ui.CategorySummary { *; }
 -keep class com.example.service.** { *; }
+-keep class com.example.merchant247.** { *; }
+-keep class com.example.banksathi.** { *; }
+-keep class com.example.gmail.** { *; }
+-keep class com.example.cloud.** { *; }
+-keep class com.example.identity.** { *; }
+-keep class com.example.ai.** { *; }
+-keep class com.example.learning.** { *; }
+-keep class com.example.audit.** { *; }
 
 # Firebase Firestore & Auth
 -keepattributes *Annotation*

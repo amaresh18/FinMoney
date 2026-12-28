@@ -254,6 +254,7 @@ class Merchant247ViewModel(
         }
 
         if (repository.config.isConfigured) {
+            preloadBbpsCategoriesIfNeeded()
             prefetchSavedBillsIfEligible(force = mobileChanged)
         }
     }
@@ -1178,27 +1179,34 @@ class Merchant247ViewModel(
             return
         }
         val specs = billerInfo?.inputParams.orEmpty()
-        Merchant247Validators.validateBbpsInputParams(specs, params)?.let { validationError ->
+        val categoryHint = biller.categoryName.ifBlank { _uiState.value.selectedBbpsCategory?.name.orEmpty() }
+        val normalizedParams = BbpsFieldCatalog.normalizeParams(specs, params, categoryHint, biller.billerName)
+        Merchant247Validators.validateBbpsInputParams(
+            specs = specs,
+            params = normalizedParams,
+            categoryHint = categoryHint,
+            billerName = biller.billerName
+        )?.let { validationError ->
             _uiState.update { it.copy(errorMessage = validationError) }
             return
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, bannerMessage = null) }
-            when (val res = repository.fetchBbpsBill(biller.billerId, mobileNumber, params)) {
+            when (val res = repository.fetchBbpsBill(biller.billerId, mobileNumber, normalizedParams)) {
                 is Merchant247Result.Success -> {
                     val fetched = res.data
                     // Persist verified BBPS biller from real API response so it appears under Your Billers
                     val savedRecord = rememberBbpsBillerFromParams(
                         biller = biller,
                         mobileNumber = mobileNumber,
-                        params = params,
+                        params = normalizedParams,
                         customerName = fetched.customerName,
                         amount = fetched.billAmount,
                         dueDate = fetched.dueDate
                     )
                     val dueAmount = fetched.billAmount ?: 0.0
-                    val primaryAccount = params.entries.firstOrNull { it.value.isNotBlank() }?.value?.trim().orEmpty()
-                    val primaryParamName = params.entries.firstOrNull { it.value.isNotBlank() }?.key ?: "Consumer Number"
+                    val primaryAccount = normalizedParams.entries.firstOrNull { it.value.isNotBlank() }?.value?.trim().orEmpty()
+                    val primaryParamName = normalizedParams.entries.firstOrNull { it.value.isNotBlank() }?.key ?: "Consumer Number"
                     val normalizedMobile = HistoricalBillerExtractor.normalizeIndianMobile(mobileNumber)
                     val banner = if (fetched.billAmount != null && fetched.billAmount <= 0.0) {
                         "No outstanding bill amount is due right now."
@@ -1226,7 +1234,7 @@ class Merchant247ViewModel(
                                     categoryLabel = savedRecord.categoryLabel,
                                     accountNumber = primaryAccount,
                                     paramName = primaryParamName,
-                                    allParams = params.filterValues { it.isNotBlank() },
+                                    allParams = normalizedParams.filterValues { it.isNotBlank() },
                                     mobileNumber = normalizedMobile,
                                     customerName = fetched.customerName,
                                     billAmount = dueAmount,
@@ -1279,7 +1287,14 @@ class Merchant247ViewModel(
         }
         val billerInfo = _uiState.value.bbpsBillerInfo
         val specs = billerInfo?.inputParams.orEmpty()
-        Merchant247Validators.validateBbpsInputParams(specs, params)?.let { validationError ->
+        val categoryHint = _uiState.value.selectedBbpsCategory?.name ?: biller.categoryName
+        val normalizedParams = BbpsFieldCatalog.normalizeParams(specs, params, categoryHint, biller.billerName)
+        Merchant247Validators.validateBbpsInputParams(
+            specs = specs,
+            params = normalizedParams,
+            categoryHint = categoryHint,
+            billerName = biller.billerName
+        )?.let { validationError ->
             _uiState.update { it.copy(errorMessage = validationError) }
             return
         }
@@ -1314,13 +1329,13 @@ class Merchant247ViewModel(
             billerAdhoc = isAdhoc,
             billerId = biller.billerId,
             billerName = biller.billerName,
-            categoryHintName = _uiState.value.selectedBbpsCategory?.name ?: biller.categoryName,
+            categoryHintName = categoryHint,
             billerLogoUrl = biller.logoUrl,
             mobileNumber = mobileNumber.trim(),
             requestId = requestId,
             amount = amount,
             customerPan = customerPan,
-            params = params,
+            params = normalizedParams,
             customerName = fetch?.customerName.orEmpty(),
             dueDate = fetch?.dueDate.orEmpty(),
             rawBillerResponseJson = fetch?.rawBillerResponseJson,
@@ -1467,15 +1482,60 @@ class Merchant247ViewModel(
         }
     }
 
+    private fun normalizeAndValidateOfflineParams(
+        provider: OfflineBbpsProvider,
+        customerParams: List<Pair<String, String>>
+    ): Pair<List<Pair<String, String>>, String?> {
+        val rawSpecs = _uiState.value.offlineProviderParams?.customerParams.orEmpty()
+        if (rawSpecs.isEmpty()) {
+            val cleaned = customerParams.map { it.first.trim() to it.second.trim() }.filter { it.first.isNotBlank() && it.second.isNotBlank() }
+            val err = if (cleaned.isEmpty()) "Enter the required consumer / service number." else null
+            return cleaned to err
+        }
+        val catHint = provider.categoryName.ifBlank { _uiState.value.selectedOfflineCategory?.name.orEmpty() }
+        val byName = customerParams.associate { it.first.trim() to it.second.trim() }
+        val normalizedList = mutableListOf<Pair<String, String>>()
+        val mappedByDisplayName = linkedMapOf<String, String>()
+        val inputSpecs = rawSpecs.map { it.toBbpsInputParamSpec() }
+        for (rawSpec in rawSpecs) {
+            val spec = rawSpec.toBbpsInputParamSpec()
+            val resolved = BbpsFieldCatalog.resolveField(spec, catHint, provider.name)
+            val rawVal = (byName[rawSpec.name] ?: byName[spec.paramName]).orEmpty()
+            val normVal = if (rawVal.isBlank()) {
+                ""
+            } else if (resolved.controlType == BbpsFieldControlType.DATE) {
+                BbpsFieldCatalog.normalizeDateValue(rawVal, resolved)
+            } else {
+                BbpsFieldCatalog.sanitizeInput(rawVal, resolved)
+            }
+            if (normVal.isNotBlank()) {
+                normalizedList.add(rawSpec.name to normVal)
+                mappedByDisplayName[spec.paramName] = normVal
+            }
+        }
+        val err = Merchant247Validators.validateBbpsInputParams(
+            specs = inputSpecs,
+            params = mappedByDisplayName,
+            categoryHint = catHint,
+            billerName = provider.name
+        )
+        return normalizedList to err
+    }
+
     fun fetchOfflineBill(customerParams: List<Pair<String, String>>) {
         val provider = _uiState.value.selectedOfflineProvider
         if (provider == null) {
             _uiState.update { it.copy(errorMessage = "Select a biller first.") }
             return
         }
+        val (normalizedParams, validationError) = normalizeAndValidateOfflineParams(provider, customerParams)
+        if (validationError != null) {
+            _uiState.update { it.copy(errorMessage = validationError) }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, bannerMessage = null) }
-            when (val res = repository.fetchOfflineBbpsBill(provider.id, customerParams)) {
+            when (val res = repository.fetchOfflineBbpsBill(provider.id, normalizedParams)) {
                 is Merchant247Result.Success -> _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -1501,6 +1561,11 @@ class Merchant247ViewModel(
             _uiState.update { it.copy(errorMessage = "Select a biller first.") }
             return
         }
+        val (normalizedParams, validationError) = normalizeAndValidateOfflineParams(provider, customerParams)
+        if (validationError != null) {
+            _uiState.update { it.copy(errorMessage = validationError) }
+            return
+        }
         val amount = amountText.trim().toDoubleOrNull()
         if (amount == null || amount <= 0.0) {
             _uiState.update { it.copy(errorMessage = "Enter a valid bill amount.") }
@@ -1512,7 +1577,7 @@ class Merchant247ViewModel(
             providerName = provider.name,
             providerLogoUrl = provider.logoUrl,
             categoryHintName = _uiState.value.selectedOfflineCategory?.name ?: provider.categoryName,
-            customerParams = customerParams,
+            customerParams = normalizedParams,
             amount = amount,
             referenceId = referenceId,
             latitude = latitude.ifBlank { DEFAULT_LATITUDE },
@@ -1589,6 +1654,28 @@ class Merchant247ViewModel(
         }
     }
 
+    fun selectCheckoutPaymentMethod(method: CheckoutPaymentMethod) {
+        val session = _uiState.value.upiCheckoutSession ?: return
+        if (ConvenienceFeeCatalog.isMethodBlockedForPayment(method, session.pendingPayment)) {
+            _uiState.update {
+                it.copy(
+                    upiCheckoutSession = session.copy(
+                        errorMessage = "Credit Card bill payments cannot be funded via another Credit Card. Choose UPI (FREE) or Debit Card."
+                    )
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                upiCheckoutSession = session.copy(
+                    selectedPaymentMethod = method,
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
     fun dismissUpiCheckoutSession() {
         _uiState.update {
             it.copy(
@@ -1601,7 +1688,18 @@ class Merchant247ViewModel(
 
     fun launchUpiWalletPayment() {
         val session = _uiState.value.upiCheckoutSession ?: return
+        if (ConvenienceFeeCatalog.isMethodBlockedForPayment(session.selectedPaymentMethod, session.pendingPayment)) {
+            _uiState.update { state ->
+                state.copy(
+                    upiCheckoutSession = state.upiCheckoutSession?.copy(
+                        errorMessage = "Credit Card bill payments cannot be funded via another Credit Card. Choose UPI (FREE) or Debit Card."
+                    )
+                )
+            }
+            return
+        }
         val topUpAmount = session.selectedTopUpAmount.coerceAtLeast(1.0)
+        val selectedMethod = session.selectedPaymentMethod
         val serviceType = when (session.pendingPayment) {
             is PendingProviderPayment.MobileRecharge,
             is PendingProviderPayment.QuickRepeatRecharge -> "mobile_recharge"
@@ -1638,7 +1736,8 @@ class Merchant247ViewModel(
                     note = note,
                     customerPhone = customerPhone,
                     customerName = customerName,
-                    customerEmail = customerEmail
+                    customerEmail = customerEmail,
+                    paymentMethod = selectedMethod
                 )
             ) {
                 is Merchant247Result.Success -> {

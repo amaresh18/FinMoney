@@ -37,7 +37,7 @@ class UserIdentityRegistry(
             val isVerified = snap.getBoolean("phoneVerified") ?: true
             PhoneRegistryEntry(uid = uid, email = snap.getString("email") ?: "", phoneVerified = isVerified)
         } catch (e: Exception) {
-            Log.w(TAG, "lookupPhone failed for $phone10: ${e.message}")
+            Log.w(TAG, "lookupPhone failed for ***${phone10.takeLast(4)}: ${e.message}")
             null
         }
     }
@@ -51,7 +51,7 @@ class UserIdentityRegistry(
             val uid = snap.getString("uid") ?: return null
             EmailRegistryEntry(uid = uid, phone = snap.getString("phone") ?: "")
         } catch (e: Exception) {
-            Log.w(TAG, "lookupEmail failed for $clean: ${e.message}")
+            Log.w(TAG, "lookupEmail failed: ${e.message}")
             null
         }
     }

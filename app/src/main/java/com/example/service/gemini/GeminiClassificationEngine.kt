@@ -144,8 +144,8 @@ class GeminiClassificationEngine(
             val response = httpClient.newCall(request).execute()
             if (!response.isSuccessful) {
                 val code = response.code
-                val errBody = response.body?.string()
-                Log.w(TAG, "Gemini API call failed (HTTP $code): $errBody. Falling back to heuristic parse.")
+                val errBody = if (com.example.BuildConfig.DEBUG) response.body?.string() else null
+                Log.w(TAG, "Gemini API call failed (HTTP $code)${if (errBody != null) ": $errBody" else ""}. Falling back to heuristic parse.")
                 return@withContext fallbackLocalParse(rawText, senderOrTitle, timestamp)
             }
 

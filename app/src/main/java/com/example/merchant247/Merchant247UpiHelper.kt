@@ -14,12 +14,24 @@ data class UpiPaymentOrder(
     val razorpayOrderId: String = "",
     val razorpayKeyId: String = "",
     val amountPaise: Long = 0L,
-    val currency: String = "INR"
+    val currency: String = "INR",
+    val paymentMethod: CheckoutPaymentMethod = CheckoutPaymentMethod.UPI,
+    val convenienceFee: Double = 0.0,
+    val feeGst: Double = 0.0,
+    val totalFee: Double = 0.0,
+    val totalPayableAmount: Double = amount
 ) {
     val isRazorpayBacked: Boolean
         get() = gatewayProvider.equals("razorpay", ignoreCase = true) &&
             razorpayOrderId.isNotBlank() &&
             razorpayKeyId.isNotBlank()
+
+    val effectivePayableRupees: Double
+        get() = when {
+            totalPayableAmount > 0.0 -> totalPayableAmount
+            amountPaise > 0L -> amountPaise / 100.0
+            else -> amount
+        }
 }
 
 sealed class UpiCallbackResult {

@@ -31,7 +31,7 @@
 
     <application
         android:name=".FinMoneyApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
@@ -96,10 +96,8 @@
         <receiver
             android:name=".service.DailyReminderReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="com.example.finmoney.ACTION_TRIGGER_DAILY_REVIEW" />
                 <action android:name="com.example.finmoney.ACTION_TEST_NOTIFICATION" />
                 <action android:name="com.example.finmoney.ACTION_SCHEDULE_DAILY" />

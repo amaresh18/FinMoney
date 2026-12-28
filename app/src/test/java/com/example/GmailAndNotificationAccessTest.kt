@@ -5,6 +5,8 @@ import android.app.Application
 import android.os.Build
 import android.provider.Settings
 import android.util.Base64
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -31,6 +33,7 @@ import com.example.merchant247.Merchant247ViewModel
 import com.example.service.BankNotificationListenerService
 import com.example.service.BankSyncManager
 import com.example.ui.components.NotificationAccessRequestDialog
+import com.example.ui.screens.merchant247.GmailOneTapConsentBannerCard
 import com.example.ui.screens.merchant247.Merchant247HubScreen
 import com.example.ui.theme.FinMoneyTheme
 import com.example.util.NotificationAccessIntentBuilder
@@ -394,10 +397,8 @@ class GmailAndNotificationAccessTest {
         }
         composeTestRule.waitForIdle()
 
-        // Before Gmail sync: 1-tap connect card is visible; Upcoming Payments & Credit Cards stay hidden
-        composeTestRule.onNodeWithTag("m247_hub_list")
-            .performScrollToNode(hasTestTag("gmail_connect_one_tap_btn"))
-        composeTestRule.onNodeWithTag("gmail_connect_one_tap_btn").assertIsDisplayed()
+        // Before Gmail sync: 1-tap connect card is NOT cluttering Bills Hub; Upcoming Payments & Credit Cards stay hidden
+        composeTestRule.onNodeWithTag("gmail_connect_one_tap_btn").assertDoesNotExist()
         composeTestRule.onNodeWithTag("cred_credit_cards_section").assertDoesNotExist()
         composeTestRule.onNodeWithTag("m247_upcoming_payments_section").assertDoesNotExist()
 
@@ -416,11 +417,7 @@ class GmailAndNotificationAccessTest {
         assertEquals(2, gmailVm.uiState.value.creditCards.size)
         assertEquals(1, gmailVm.uiState.value.upcomingDueBills.size)
 
-        // Connected status bar, Upcoming Payment (unpaid HDFC only!), and CRED Credit Card Carousel all render!
-        composeTestRule.onNodeWithTag("m247_hub_list")
-            .performScrollToNode(hasTestTag("gmail_connected_status_card"))
-        composeTestRule.onNodeWithTag("gmail_connected_status_card").assertIsDisplayed()
-
+        // Upcoming Payment (unpaid HDFC only!) and CRED Credit Card Carousel render!
         composeTestRule.onNodeWithTag("m247_hub_list")
             .performScrollToNode(hasTestTag("m247_gmail_due_gmail_cc_hdfc_1407"))
         composeTestRule.onNodeWithTag("m247_gmail_due_gmail_cc_hdfc_1407").assertIsDisplayed()
@@ -453,15 +450,91 @@ class GmailAndNotificationAccessTest {
             .performScrollToNode(hasTestTag("cred_credit_cards_section"))
         composeTestRule.onNodeWithTag("cred_credit_cards_section").assertIsDisplayed()
 
-        // Disconnect Gmail -> wipes all synced statements and restores 1-tap connect card
+        // Disconnect Gmail from carousel header -> wipes all synced statements
         composeTestRule.onNodeWithTag("m247_hub_list")
-            .performScrollToNode(hasTestTag("gmail_disconnect_btn"))
-        composeTestRule.onNodeWithTag("gmail_disconnect_btn").performClick()
+            .performScrollToNode(hasTestTag("cred_cards_disconnect_btn"))
+        composeTestRule.onNodeWithTag("cred_cards_disconnect_btn").performClick()
         composeTestRule.waitForIdle()
 
         assertFalse(gmailVm.uiState.value.isConnected)
         assertTrue(gmailVm.uiState.value.bills.isEmpty())
         assertNull(gmailVm.uiState.value.errorMessage)
         composeTestRule.onNodeWithTag("cred_credit_cards_section").assertDoesNotExist()
+    }
+
+    @Test
+    fun gmailOneTapBannerCard_rendersConsentConnectedAndDisconnectStates() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val hdfcBody = Base64.encodeToString(
+            "HDFC Bank Regalia Gold Credit Card XX1407 Statement: Total Amount Due Rs. 42,850.50. Min Due Rs. 2,145.00. Payment Due Date 10-01-2027.".toByteArray(),
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+        )
+        val mockGmailClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                val json = when {
+                    url.endsWith("/gmail/v1/users/me/profile") -> """{"emailAddress":"user@example.com"}"""
+                    url.contains("/gmail/v1/users/me/messages?") -> """{"messages":[{"id":"msg_1"}]}"""
+                    url.endsWith("/gmail/v1/users/me/messages/msg_1?format=full") -> """
+                        {
+                          "id": "msg_1",
+                          "internalDate": "${System.currentTimeMillis()}",
+                          "snippet": "HDFC Credit Card Statement XX1407",
+                          "payload": {
+                            "headers": [
+                              {"name": "From", "value": "HDFC Bank <alerts@hdfcbank.net>"},
+                              {"name": "Subject", "value": "HDFC Bank Regalia Gold Credit Card Statement XX1407"}
+                            ],
+                            "body": { "data": "$hdfcBody" }
+                          }
+                        }
+                    """.trimIndent()
+                    else -> """{}"""
+                }
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(json.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val gmailVm = GmailSyncViewModel(
+            app,
+            GmailStatementRepository(InMemoryGmailStatementStore(), GmailApiService.create(okHttpClient = mockGmailClient))
+        )
+
+        ShadowLooper.idleMainLooper()
+        composeTestRule.setContent {
+            val state by gmailVm.uiState.collectAsState()
+            FinMoneyTheme {
+                GmailOneTapConsentBannerCard(
+                    gmailState = state,
+                    onConnectOneTap = {},
+                    onSyncNow = {},
+                    onDisconnect = { gmailVm.disconnectGmail() },
+                    onDismissAlert = { gmailVm.clearAlerts() }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gmail_connect_one_tap_btn").assertIsDisplayed()
+
+        gmailVm.syncWithAccessToken("live_banner_token")
+        val deadline = System.currentTimeMillis() + 3000L
+        while (!gmailVm.uiState.value.isConnected && System.currentTimeMillis() < deadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+        }
+        ShadowLooper.idleMainLooper()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("gmail_connected_status_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("gmail_disconnect_btn").performClick()
+        composeTestRule.waitForIdle()
+
+        assertFalse(gmailVm.uiState.value.isConnected)
+        composeTestRule.onNodeWithTag("gmail_connect_one_tap_btn").assertIsDisplayed()
     }
 }

@@ -200,13 +200,15 @@ class Merchant247Repository(
         note: String,
         customerPhone: String = "",
         customerName: String = "",
-        customerEmail: String = ""
+        customerEmail: String = "",
+        paymentMethod: CheckoutPaymentMethod = CheckoutPaymentMethod.UPI
     ): Merchant247Result<UpiPaymentOrder> {
         if (amount.isNaN() || amount.isInfinite() || amount < 1.0 || amount > 1_000_000.0) {
             return Merchant247Result.Error("Top-up amount must be between ₹1 and ₹10,00,000.")
         }
         val cleanAmount = Math.round(amount * 100.0) / 100.0
         val cleanNote = note.trim().ifBlank { "FinMoney Wallet Top-Up" }.take(80)
+        val feeBreakdown = ConvenienceFeeCatalog.calculate(cleanAmount, paymentMethod)
 
         if (!config.isBackendProxyMode) {
             return Merchant247Result.Error(
@@ -219,6 +221,11 @@ class Merchant247Repository(
             addProperty("amount", cleanAmount)
             addProperty("service_type", serviceType.take(48))
             addProperty("note", cleanNote)
+            addProperty("payment_method", paymentMethod.apiCode)
+            addProperty("convenience_fee", feeBreakdown.baseFee)
+            addProperty("fee_gst", feeBreakdown.gstAmount)
+            addProperty("total_fee", feeBreakdown.totalFee)
+            addProperty("payable_amount", feeBreakdown.totalPayable)
             customerPhone.trim().takeIf { it.isNotBlank() }?.let { addProperty("customer_phone", it) }
             customerName.trim().takeIf { it.isNotBlank() }?.let { addProperty("customer_name", it) }
             customerEmail.trim().takeIf { it.isNotBlank() }?.let { addProperty("customer_email", it) }
@@ -243,18 +250,33 @@ class Merchant247Repository(
                     razorpayKeyId.isNotBlank()
 
                 if (isRazorpayReady) {
+                    val serverBaseAmount = obj?.doubleOrNull("amount") ?: cleanAmount
+                    val resolvedMethod = obj?.stringOrEmpty("payment_method")
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { CheckoutPaymentMethod.fromApiCode(it) }
+                        ?: paymentMethod
+                    val serverFee = obj?.doubleOrNull("convenience_fee") ?: feeBreakdown.baseFee
+                    val serverGst = obj?.doubleOrNull("fee_gst") ?: feeBreakdown.gstAmount
+                    val serverTotalFee = obj?.doubleOrNull("total_fee") ?: feeBreakdown.totalFee
+                    val serverTotalPayable = obj?.doubleOrNull("total_payable_amount")
+                        ?: if (amountPaise > 0L) amountPaise / 100.0 else feeBreakdown.totalPayable
                     Merchant247Result.Success(
                         UpiPaymentOrder(
                             txnRef = txnRef,
                             payeeName = obj?.stringOrEmpty("payee_name")?.ifBlank { "FinMoney Pay" } ?: "FinMoney Pay",
-                            amount = obj?.doubleOrNull("amount") ?: cleanAmount,
+                            amount = serverBaseAmount,
                             note = obj?.stringOrEmpty("note")?.ifBlank { cleanNote } ?: cleanNote,
                             createdOnServer = true,
                             gatewayProvider = "razorpay",
                             razorpayOrderId = razorpayOrderId,
                             razorpayKeyId = razorpayKeyId,
                             amountPaise = amountPaise,
-                            currency = currency
+                            currency = currency,
+                            paymentMethod = resolvedMethod,
+                            convenienceFee = serverFee,
+                            feeGst = serverGst,
+                            totalFee = serverTotalFee,
+                            totalPayableAmount = serverTotalPayable
                         ),
                         message = res.data.message,
                         httpCode = res.httpCode
@@ -1176,12 +1198,19 @@ class Merchant247Repository(
                     if (name.isBlank()) null else OfflineBbpsParamSpec(
                         name = name,
                         displayName = p.stringOrEmpty("display_name")
+                            .ifBlank { p.stringOrEmpty("displayName") }
                             .ifBlank { p.stringOrEmpty("label") }
                             .ifBlank { name },
                         required = p.booleanOrDefault("required", true),
-                        regex = p.stringOrEmpty("regex").takeIf { it.isNotBlank() },
-                        minLength = p.intOrNull("min_length"),
-                        maxLength = p.intOrNull("max_length")
+                        regex = p.stringOrEmpty("regex").ifBlank { p.stringOrEmpty("regEx") }.takeIf { it.isNotBlank() },
+                        minLength = (p.intOrNull("min_length") ?: p.intOrNull("minLength"))?.takeIf { it > 0 },
+                        maxLength = (p.intOrNull("max_length") ?: p.intOrNull("maxLength"))?.takeIf { it > 0 },
+                        dataType = p.stringOrEmpty("data_type")
+                            .ifBlank { p.stringOrEmpty("dataType") }
+                            .ifBlank { p.stringOrEmpty("type") }
+                            .ifBlank { "ALPHANUMERIC" }
+                            .uppercase(),
+                        options = extractParamOptionsList(p)
                     )
                 }
                 Merchant247Result.Success(
@@ -2130,54 +2159,56 @@ class Merchant247Repository(
         return fallbackRaw.toDoubleOrNull()
     }
 
+    private fun extractParamOptionsList(obj: JsonObject): List<String> {
+        val optionKeys = listOf(
+            "values", "possibleValues", "possible_values", "options",
+            "dropdown", "dropdownValues", "dropdown_values", "enum",
+            "enumValues", "enum_values", "allowedValues", "allowed_values",
+            "valueList", "value_list", "listValues", "list_values",
+            "defaultValues", "selectOptions", "select_options",
+            "paramValues", "param_values", "optionList", "option_list"
+        )
+        val found = linkedSetOf<String>()
+        fun collectOptionElement(el: JsonElement?) {
+            if (el == null || el.isJsonNull) return
+            when {
+                el.isJsonArray -> el.asJsonArray.forEach { collectOptionElement(it) }
+                el.isJsonObject -> {
+                    val item = el.asJsonObject
+                    val v = item.stringOrEmpty("value")
+                        .ifBlank { item.stringOrEmpty("key") }
+                        .ifBlank { item.stringOrEmpty("label") }
+                        .ifBlank { item.stringOrEmpty("name") }
+                        .ifBlank { item.stringOrEmpty("text") }
+                        .ifBlank { item.stringOrEmpty("displayName") }
+                        .trim()
+                    if (v.isNotBlank()) found.add(v)
+                }
+                el.isJsonPrimitive && el.asJsonPrimitive.isString -> {
+                    val raw = el.asString.trim()
+                    if (raw.isBlank()) return
+                    when {
+                        raw.startsWith("[") -> {
+                            parseJsonElementResilient(raw)?.let { if (it !== el) collectOptionElement(it) }
+                        }
+                        raw.contains("|") -> raw.split("|").map { it.trim() }.filter { it.isNotBlank() }.forEach { found.add(it) }
+                        raw.contains(",") -> raw.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { found.add(it) }
+                        else -> found.add(raw)
+                    }
+                }
+            }
+        }
+        for (k in optionKeys) {
+            if (obj.has(k)) {
+                collectOptionElement(obj.get(k))
+                if (found.isNotEmpty()) break
+            }
+        }
+        return found.toList()
+    }
+
     private fun extractBbpsInputParams(source: JsonObject): List<BbpsInputParamSpec> {
         val collected = linkedMapOf<String, BbpsInputParamSpec>()
-
-        fun extractParamOptions(obj: JsonObject): List<String> {
-            val optionKeys = listOf(
-                "values", "possibleValues", "possible_values", "options",
-                "dropdown", "dropdownValues", "dropdown_values", "enum",
-                "enumValues", "allowedValues", "allowed_values", "valueList",
-                "listValues", "defaultValues", "selectOptions", "paramValues"
-            )
-            val found = linkedSetOf<String>()
-            fun collectOptionElement(el: JsonElement?) {
-                if (el == null || el.isJsonNull) return
-                when {
-                    el.isJsonArray -> el.asJsonArray.forEach { collectOptionElement(it) }
-                    el.isJsonObject -> {
-                        val item = el.asJsonObject
-                        val v = item.stringOrEmpty("value")
-                            .ifBlank { item.stringOrEmpty("key") }
-                            .ifBlank { item.stringOrEmpty("label") }
-                            .ifBlank { item.stringOrEmpty("name") }
-                            .ifBlank { item.stringOrEmpty("text") }
-                            .ifBlank { item.stringOrEmpty("displayName") }
-                            .trim()
-                        if (v.isNotBlank()) found.add(v)
-                    }
-                    el.isJsonPrimitive && el.asJsonPrimitive.isString -> {
-                        val raw = el.asString.trim()
-                        if (raw.isBlank()) return
-                        when {
-                            raw.startsWith("[") -> {
-                                parseJsonElementResilient(raw)?.let { if (it !== el) collectOptionElement(it) }
-                            }
-                            raw.contains("|") -> raw.split("|").map { it.trim() }.filter { it.isNotBlank() }.forEach { found.add(it) }
-                            raw.contains(",") -> raw.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { found.add(it) }
-                            else -> found.add(raw)
-                        }
-                    }
-                }
-            }
-            for (k in optionKeys) {
-                if (obj.has(k)) {
-                    collectOptionElement(obj.get(k))
-                    if (found.isNotEmpty()) break
-                }
-            }
-            return found.toList()
-        }
 
         fun parseSpecObject(obj: JsonObject) {
             val name = obj.stringOrEmpty("paramName")
@@ -2187,7 +2218,7 @@ class Merchant247Repository(
                 .ifBlank { obj.stringOrEmpty("display_name") }
                 .trim()
             if (name.isNotBlank() && !collected.containsKey(name)) {
-                val parsedOptions = extractParamOptions(obj)
+                val parsedOptions = extractParamOptionsList(obj)
                 val regexStr = obj.stringOrEmpty("regEx")
                     .ifBlank { obj.stringOrEmpty("regex") }
                     .takeIf { it.isNotBlank() }
@@ -2358,7 +2389,7 @@ class Merchant247Repository(
         }
         return when {
             raw.startsWith("https://", ignoreCase = true) -> raw
-            raw.startsWith("http://", ignoreCase = true) -> raw
+            raw.startsWith("http://", ignoreCase = true) -> "https://" + raw.substring(7)
             raw.startsWith("//") -> "https:$raw"
             else -> ""
         }

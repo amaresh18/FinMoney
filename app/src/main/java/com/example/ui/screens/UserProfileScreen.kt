@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
+import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -35,8 +37,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.gmail.GmailSyncViewModel
 import com.example.service.BankSyncManager
 import com.example.ui.FinMoneyViewModel
+import com.example.ui.screens.merchant247.GmailOneTapConsentBannerCard
 import com.example.data.model.CustomCategory
 import com.example.ui.components.AddCustomCategoryDialog
 import com.example.ui.components.IndCard
@@ -58,13 +63,22 @@ fun UserProfileScreen(
     viewModel: FinMoneyViewModel,
     onBack: () -> Unit = {},
     /** When true, shows back + "Profile & Settings" + top Sign Out (standalone). Main tab uses false. */
-    showShellHeader: Boolean = true
+    showShellHeader: Boolean = true,
+    gmailViewModel: GmailSyncViewModel = viewModel(
+        factory = GmailSyncViewModel.Factory(LocalContext.current.applicationContext as Application)
+    )
 ) {
     if (showShellHeader) {
         BackHandler { onBack() }
     }
 
     val context = LocalContext.current
+    val gmailState by gmailViewModel.uiState.collectAsStateWithLifecycle()
+    val gmailConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        gmailViewModel.handleAuthorizationResult(context, result.resultCode, result.data)
+    }
     val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
     val firebaseUser = remember {
         try {
@@ -348,7 +362,7 @@ fun UserProfileScreen(
                                     },
                                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = IndGreen),
                                     modifier = Modifier
-                                        .size(44.dp)
+                                        .size(48.dp)
                                         .testTag("inline_save_name_button")
                                 ) {
                                     Icon(Icons.Filled.Check, contentDescription = "Save", tint = Color.White, modifier = Modifier.size(20.dp))
@@ -360,7 +374,7 @@ fun UserProfileScreen(
                                     },
                                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White.copy(alpha = 0.25f)),
                                     modifier = Modifier
-                                        .size(44.dp)
+                                        .size(48.dp)
                                         .testTag("inline_cancel_name_button")
                                 ) {
                                     Icon(Icons.Filled.Close, contentDescription = "Cancel", tint = Color.White, modifier = Modifier.size(20.dp))
@@ -629,6 +643,24 @@ fun UserProfileScreen(
                     }
                 }
             }
+
+            // Optional Read-Only Gmail Credit Card Statement Sync
+            GmailOneTapConsentBannerCard(
+                gmailState = gmailState,
+                onConnectOneTap = {
+                    gmailViewModel.requestOneTapGmailConsentAndSync(context) { sender ->
+                        gmailConsentLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                    }
+                },
+                onSyncNow = {
+                    gmailViewModel.requestOneTapGmailConsentAndSync(context) { sender ->
+                        gmailConsentLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                    }
+                },
+                onDisconnect = { gmailViewModel.disconnectGmail() },
+                onDismissAlert = { gmailViewModel.clearAlerts() },
+                modifier = Modifier.testTag("profile_gmail_statement_sync_section")
+            )
 
             // Daily System Reminders Card
             var is1030PmReminderEnabled by remember {
@@ -952,22 +984,27 @@ private fun ProfileAvatarPicker(
                 )
             }
         }
-        Surface(
+        IconButton(
             onClick = onChangePhoto,
-            shape = CircleShape,
-            color = Color.White,
-            shadowElevation = 4.dp,
             modifier = Modifier
-                .size(32.dp)
-                .offset(x = 4.dp, y = 4.dp)
+                .size(48.dp)
+                .offset(x = 8.dp, y = 8.dp)
+                .testTag("profile_change_photo_button")
         ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                Icon(
-                    imageVector = Icons.Filled.PhotoCamera,
-                    contentDescription = "Change photo",
-                    tint = IndNavyHeader,
-                    modifier = Modifier.size(17.dp)
-                )
+            Surface(
+                shape = CircleShape,
+                color = Color.White,
+                shadowElevation = 4.dp,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    Icon(
+                        imageVector = Icons.Filled.PhotoCamera,
+                        contentDescription = "Change photo",
+                        tint = IndNavyHeader,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
             }
         }
     }

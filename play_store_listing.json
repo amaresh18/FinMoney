@@ -1,34 +1,42 @@
 {
   "listing": {
-    "title": "FinMoney - Salary & Chit Sync",
-    "title_length": 29,
-    "short_description": "Monthly salary budget calculator, chit fund manager sync, and loan ledger.",
-    "short_description_length": 74,
-    "full_description": "FinMoney is a monthly financial utility designed to calculate your net flexible spending, manage committed outflows, sync chit funds between managers and members, and track borrowed or lent money with mutual approvals.\n\nKey Features:\n\n1. Monthly Salary & Outflow Utility\n- Calculate net available flexible cash: Income minus committed debits.\n- Track Chit Fund installments, Loan EMIs, Investment SIPs, Savings RDs/FDs, and custom expense categories.\n- Automatic prefilling of recurring debits from previous months.\n- Daily safe spend allowance indicator.\n\n2. Chit Fund Manager & Member Sync\n- Fund Managers: Create chit groups, share join codes (CHIT-XXXX), track live collection progress, conduct monthly auctions, and mark winning lifted bids.\n- Automatic dividend calculation and discount distribution across all members.\n- Member View: Check exact monthly dues after dividend deductions and track completed payment months.\n\n3. Lent & Borrowed Khaata with Mutual Approvals\n- Record money given (lent) and money taken (borrowed) with interest rates.\n- Multi-person group expense split calculator with equal share distribution.\n- Dual-party approval workflow: mark transactions as Pending, Mutual Approved, or Settled.\n\n4. Audio Voice Assistant\n- Tap the speaker icon to hear audio summaries of your monthly budget and dues.\n\n5. Secure Google Sign-In\n- Single-tap Google Authentication to sync records safely across devices.",
-    "full_description_length": 1500
+    "title": "FinMoney: Budget & Bills",
+    "title_length": 24,
+    "short_description": "Salary budget tracker, Bharat Connect bill pay, credit card tracking & loans.",
+    "short_description_length": 78,
+    "full_description": "FinMoney helps you manage your monthly salary, track recurring commitments, pay utility bills through Bharat Connect (BBPS), monitor credit card dues, check your CIBIL report, and keep shared loan records accurate.\n\nKey Features:\n\n1. Monthly Salary & Outflow Planner\n- Track income alongside committed outflows such as EMIs, SIPs, RDs, chit installments, and custom categories.\n- Automatic prefill of recurring monthly commitments and daily safe-spend guidance.\n\n2. Bharat Connect Bills & Mobile Recharges\n- Pay Electricity, Water, Piped Gas, LPG, Broadband, Postpaid, FASTag, Insurance, Education, and Credit Card bills with transparent payment-mode convenience fee disclosure (UPI carries zero convenience fee).\n- Quick mobile recharge plans across major Indian telecom operators.\n- Fetch your CIBIL credit score report with explicit consent.\n\n3. Optional Read-Only Credit Card Statement Sync\n- Optionally connect Gmail with read-only access to detect credit card statements, total/minimum dues, and due dates—never storing OTPs and revocable anytime.\n\n4. Lent & Borrowed Peer Ledger\n- Track money lent or borrowed with interest tracking, multi-party group splits, and verified settlement records.\n\n5. Optional Notification Transaction Helper\n- Opt-in notification listener parses bank/UPI alerts locally for quick 1-tap expense approval.\n\n6. Secure Cloud Sync\n- Sign in with Google via Firebase Authentication to back up and restore your ledger across devices.",
+    "full_description_length": 1564
   },
   "capability_inventory": [
     {
-      "capability": "Monthly Salary & Flexible Cash Computation",
+      "capability": "Monthly Salary & Outflow Computation",
       "evidence": "app/src/main/java/com/example/ui/FinMoneyViewModel.kt (calculateMonthlySummary)"
     },
     {
-      "capability": "Chit Fund Manager & Member Cloud Sync",
-      "evidence": "app/src/main/java/com/example/data/remote/ChitFirestoreRepository.kt (observeUserChits, createChitGroup, joinChitByCode, markChitLifted)"
+      "capability": "Bharat Connect (BBPS) Bill Pay, Recharges & CIBIL Report",
+      "evidence": "app/src/main/java/com/example/merchant247/Merchant247ViewModel.kt, app/src/main/java/com/example/ui/screens/merchant247/Merchant247HubScreen.kt"
     },
     {
-      "capability": "Lent & Borrowed Khaata with Mutual Verification",
-      "evidence": "app/src/main/java/com/example/data/local/LoanDao.kt, app/src/main/java/com/example/ui/screens/LentBorrowedScreen.kt"
+      "capability": "Optional Read-Only Gmail Credit Card Statement Sync",
+      "evidence": "app/src/main/java/com/example/gmail/GmailSyncViewModel.kt, app/src/main/java/com/example/gmail/GmailStatementRepository.kt"
     },
     {
-      "capability": "Google Sign-In Authentication",
-      "evidence": "app/src/main/java/com/example/data/auth/AuthManager.kt, app/src/main/java/com/example/ui/screens/AuthScreen.kt"
+      "capability": "Lent & Borrowed Khaata with Peer Invites",
+      "evidence": "app/src/main/java/com/example/data/local/LoanDao.kt, app/src/main/java/com/example/service/LoanInviteService.kt"
     },
     {
-      "capability": "Voice Audio Financial Readout",
-      "evidence": "app/src/main/java/com/example/service/VoiceTtsManager.kt"
+      "capability": "Optional Bank/UPI Notification Listener Transaction Sync",
+      "evidence": "app/src/main/java/com/example/service/BankNotificationListenerService.kt"
+    },
+    {
+      "capability": "Google Sign-In & Firebase Cloud Backup",
+      "evidence": "app/src/main/java/com/example/service/AuthManager.kt, app/src/main/java/com/example/cloud/UserCloudDataRepository.kt"
     }
   ],
-  "disclosures_applied": [],
+  "disclosures_applied": [
+    "Optional Notification Listener permission is used locally only to detect bank and UPI transaction alerts when explicitly enabled by the user.",
+    "Optional Google Gmail read-only OAuth scope (gmail.readonly) is requested only when the user opts in to scan credit card and utility bill statements, with immediate disconnect and local wipe available.",
+    "UPI payments carry zero convenience fee; Credit Card and Debit Card convenience fees plus GST are clearly shown prior to checkout."
+  ],
   "omitted_for_lack_of_evidence": []
 }

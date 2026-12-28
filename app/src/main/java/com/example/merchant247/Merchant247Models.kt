@@ -247,13 +247,17 @@ data class UpiWalletCheckoutSession(
     val currentWalletBalance: Double,
     val shortfallAmount: Double,
     val selectedTopUpAmount: Double,
+    val selectedPaymentMethod: CheckoutPaymentMethod = CheckoutPaymentMethod.UPI,
     val stage: UpiCheckoutStage = UpiCheckoutStage.SELECTING_APP,
     val activeOrder: UpiPaymentOrder? = null,
     val lastCallback: UpiCallbackResult? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
     val isUpiConfigMissing: Boolean = false
-)
+) {
+    val feeBreakdown: ConvenienceFeeBreakdown
+        get() = ConvenienceFeeCatalog.calculate(selectedTopUpAmount, selectedPaymentMethod)
+}
 
 // --- Mobile Recharge ---
 
@@ -400,8 +404,20 @@ data class OfflineBbpsParamSpec(
     val required: Boolean = true,
     val regex: String? = null,
     val minLength: Int? = null,
-    val maxLength: Int? = null
-)
+    val maxLength: Int? = null,
+    val dataType: String = "ALPHANUMERIC",
+    val options: List<String> = emptyList()
+) {
+    fun toBbpsInputParamSpec(): BbpsInputParamSpec = BbpsInputParamSpec(
+        paramName = displayName.ifBlank { name },
+        dataType = dataType,
+        isOptional = !required,
+        minLength = minLength?.takeIf { it > 0 },
+        maxLength = maxLength?.takeIf { it > 0 },
+        regex = regex,
+        options = options
+    )
+}
 
 data class OfflineBbpsProviderParams(
     val providerId: Int,
@@ -535,26 +551,96 @@ object Merchant247Validators {
 
     fun validateBbpsInputParams(
         specs: List<BbpsInputParamSpec>,
-        params: Map<String, String>
+        params: Map<String, String>,
+        categoryHint: String = "",
+        billerName: String = ""
     ): String? {
         if (specs.isEmpty()) {
             val hasAny = params.values.any { it.trim().isNotBlank() }
             return if (hasAny) null else "Enter the required consumer / service number."
         }
         for (spec in specs) {
-            val value = params[spec.paramName]?.trim().orEmpty()
+            val resolved = BbpsFieldCatalog.resolveField(spec, categoryHint, billerName)
+            val rawValue = params[spec.paramName]?.trim().orEmpty()
+            val value = if (rawValue.isNotBlank() && resolved.controlType == BbpsFieldControlType.DATE) {
+                BbpsFieldCatalog.normalizeDateValue(rawValue, resolved)
+            } else {
+                rawValue
+            }
             if (value.isBlank()) {
                 if (!spec.isOptional) {
-                    return "Enter ${spec.paramName}."
+                    val verb = if (resolved.controlType == BbpsFieldControlType.DROPDOWN) "Select" else "Enter"
+                    return "$verb ${spec.paramName}."
                 }
                 continue
             }
-            if (spec.dataType.equals("NUMERIC", ignoreCase = true) && !value.all { it.isDigit() }) {
-                return "${spec.paramName} must contain only digits."
+
+            when (resolved.controlType) {
+                BbpsFieldControlType.AMOUNT -> {
+                    val parsed = value.toDoubleOrNull()
+                    if (parsed == null || parsed <= 0.0 || !hasAtMostTwoDecimals(parsed)) {
+                        return "Enter a valid amount in ₹ for ${spec.paramName} (up to 2 decimal places)."
+                    }
+                }
+                BbpsFieldControlType.DATE -> {
+                    if (BbpsFieldCatalog.parseDateComponents(value, resolved.dateFormatPattern) == null) {
+                        val sample = BbpsFieldCatalog.formatDateForPattern(
+                            year = 1992,
+                            month1Based = 8,
+                            dayOfMonth = 18,
+                            pattern = resolved.dateFormatPattern,
+                            monthCasing = resolved.dateMonthCasing,
+                            regex = spec.regex
+                        )
+                        return "Enter ${spec.paramName} in ${resolved.dateFormatPattern.uppercase(Locale.US)} format (e.g. $sample)."
+                    }
+                }
+                BbpsFieldControlType.EMAIL -> {
+                    if (!value.contains("@") || !value.substringAfter("@").contains(".")) {
+                        return "Enter a valid email address for ${spec.paramName}."
+                    }
+                }
+                BbpsFieldControlType.PAN -> {
+                    if (!isValidPan(value)) {
+                        return "Enter a valid 10-character PAN (e.g. ABCDE1234F)."
+                    }
+                }
+                BbpsFieldControlType.MOBILE,
+                BbpsFieldControlType.CARD_LAST4,
+                BbpsFieldControlType.CARD_NUMBER,
+                BbpsFieldControlType.PRAN_OR_MOBILE,
+                BbpsFieldControlType.NUMERIC_ID -> {
+                    if (spec.dataType.equals("NUMERIC", ignoreCase = true) && !value.all { it.isDigit() }) {
+                        return "${spec.paramName} must contain only digits."
+                    }
+                }
+                BbpsFieldControlType.DROPDOWN,
+                BbpsFieldControlType.VEHICLE_NUMBER,
+                BbpsFieldControlType.ALPHANUMERIC_ID -> {
+                    if (resolved.controlType != BbpsFieldControlType.DROPDOWN &&
+                        spec.dataType.equals("NUMERIC", ignoreCase = true) &&
+                        !value.all { it.isDigit() }
+                    ) {
+                        return "${spec.paramName} must contain only digits."
+                    }
+                }
             }
+
             spec.minLength?.takeIf { it > 0 }?.let { minLen ->
                 if (value.length < minLen) {
-                    return "${spec.paramName} must be at least $minLen characters."
+                    return if (resolved.controlType == BbpsFieldControlType.DATE) {
+                        val sample = BbpsFieldCatalog.formatDateForPattern(
+                            year = 1992,
+                            month1Based = 8,
+                            dayOfMonth = 18,
+                            pattern = resolved.dateFormatPattern,
+                            monthCasing = resolved.dateMonthCasing,
+                            regex = spec.regex
+                        )
+                        "${spec.paramName} must be in ${resolved.dateFormatPattern.uppercase(Locale.US)} format (e.g. $sample, $minLen characters)."
+                    } else {
+                        "${spec.paramName} must be at least $minLen characters."
+                    }
                 }
             }
             spec.maxLength?.takeIf { it > 0 }?.let { maxLen ->
@@ -565,7 +651,19 @@ object Merchant247Validators {
             spec.regex?.takeIf { it.isNotBlank() }?.let { pattern ->
                 val matched = runCatching { Regex(pattern).matches(value) }.getOrDefault(true)
                 if (!matched) {
-                    return "Invalid format for ${spec.paramName}."
+                    return if (resolved.controlType == BbpsFieldControlType.DATE) {
+                        val sample = BbpsFieldCatalog.formatDateForPattern(
+                            year = 1992,
+                            month1Based = 8,
+                            dayOfMonth = 18,
+                            pattern = resolved.dateFormatPattern,
+                            monthCasing = resolved.dateMonthCasing,
+                            regex = spec.regex
+                        )
+                        "Enter ${spec.paramName} in ${resolved.dateFormatPattern.uppercase(Locale.US)} format (e.g. $sample)."
+                    } else {
+                        "Invalid format for ${spec.paramName}."
+                    }
                 }
             }
         }

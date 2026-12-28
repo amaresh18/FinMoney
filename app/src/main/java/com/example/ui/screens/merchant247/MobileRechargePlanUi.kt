@@ -949,7 +949,7 @@ internal fun RechargePlanDetailSheet(
                     .testTag("m247_plan_detail_pay_btn")
             ) {
                 Text(
-                    text = "Pay ₹${plan.amountDisplay} via UPI",
+                    text = "Pay ₹${plan.amountDisplay} • FREE via UPI",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White

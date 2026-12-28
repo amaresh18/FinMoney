@@ -16,8 +16,9 @@ workflows:
           echo "JAVA_HOME is $JAVA_HOME"
       - name: Decode Keystore
         script: |
-          if [ -n "$CM_KEYSTORE_BASE64" ]; then
-            echo "$CM_KEYSTORE_BASE64" | base64 --decode > $CM_BUILD_DIR/my-upload-key.jks
+          KEYSTORE_B64="${CM_KEYSTORE_BASE64:-$RELEASE_KEYSTORE_BASE64}"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > $CM_BUILD_DIR/my-upload-key.jks
             export KEYSTORE_PATH="$CM_BUILD_DIR/my-upload-key.jks"
             echo "Release key decoded successfully."
           else

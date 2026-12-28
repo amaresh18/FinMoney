@@ -399,6 +399,173 @@ class BillsUsabilityAndBbpsTest {
         assertTrue(timeoutMsg.contains("timed out", ignoreCase = true))
     }
 
+    @Test
+    fun iciciPrudentialDobDdMmmYyyy_detectsPatternAllowsLettersAndConvertsCommonFormats() {
+        val dobSpec = BbpsInputParamSpec(
+            paramName = "DOB (DD-MMM-YYYY)",
+            dataType = "ALPHANUMERIC",
+            isOptional = false,
+            minLength = 11,
+            maxLength = 11
+        )
+        val policySpec = BbpsInputParamSpec(
+            paramName = "Policy Number",
+            dataType = "ALPHANUMERIC",
+            isOptional = false,
+            minLength = 8,
+            maxLength = 16
+        )
+
+        val resolvedDob = com.example.merchant247.BbpsFieldCatalog.resolveField(
+            spec = dobSpec,
+            categoryHint = "Insurance",
+            billerName = "ICICI Prudential Life Insurance Renewal"
+        )
+        assertEquals(com.example.merchant247.BbpsFieldControlType.DATE, resolvedDob.controlType)
+        assertEquals("dd-MMM-yyyy", resolvedDob.dateFormatPattern)
+        assertTrue(resolvedDob.helperText.contains("DD-MMM-YYYY"))
+        assertFalse(resolvedDob.helperText.contains("DD/MM/YYYY"))
+
+        // Letters must NOT be stripped when typing DD-MMM-YYYY manually
+        assertEquals("18-Aug-1992", com.example.merchant247.BbpsFieldCatalog.sanitizeInput("18-Aug-1992", resolvedDob))
+        assertEquals("18-AUG-1992", com.example.merchant247.BbpsFieldCatalog.sanitizeInput("18-AUG-1992", resolvedDob))
+
+        // Typing or pasting 18/08/1992 or 18-08-1992 or 1992-08-18 or 18081992 auto-converts to 18-Aug-1992
+        assertEquals("18-Aug-1992", com.example.merchant247.BbpsFieldCatalog.normalizeDateValue("18/08/1992", resolvedDob))
+        assertEquals("18-Aug-1992", com.example.merchant247.BbpsFieldCatalog.normalizeDateValue("18-08-1992", resolvedDob))
+        assertEquals("18-Aug-1992", com.example.merchant247.BbpsFieldCatalog.normalizeDateValue("1992-08-18", resolvedDob))
+        assertEquals("18-Aug-1992", com.example.merchant247.BbpsFieldCatalog.normalizeDateValue("18081992", resolvedDob))
+
+        // Calendar formatter outputs exact 11-char DD-MMM-YYYY
+        assertEquals(
+            "18-Aug-1992",
+            com.example.merchant247.BbpsFieldCatalog.formatDateForPattern(1992, 8, 18, resolvedDob.dateFormatPattern)
+        )
+
+        // Validation accepts auto-converted 18/08/1992 + 8-char Policy Number F4500739 with zero errors
+        val validationError = Merchant247Validators.validateBbpsInputParams(
+            specs = listOf(dobSpec, policySpec),
+            params = mapOf(
+                "DOB (DD-MMM-YYYY)" to "18/08/1992",
+                "Policy Number" to "F4500739"
+            ),
+            categoryHint = "Insurance",
+            billerName = "ICICI Prudential Life Insurance Renewal"
+        )
+        assertEquals(null, validationError)
+    }
+
+    @Test
+    fun allDateFormatsAndRegexCasing_detectFormatAndConvertAccurately() {
+        // Uppercase month regex like ICICI/LIC strict regexes
+        val upperMonthSpec = BbpsInputParamSpec(
+            paramName = "DOB (DD-MMM-YYYY)",
+            regex = "^(0[1-9]|[12][0-9]|3[01])-(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)-(19|20)\\d{2}$",
+            minLength = 11,
+            maxLength = 11
+        )
+        val rUpper = com.example.merchant247.BbpsFieldCatalog.resolveField(upperMonthSpec, "Insurance", "LIC")
+        assertEquals("18-AUG-1992", com.example.merchant247.BbpsFieldCatalog.normalizeDateValue("18/08/1992", rUpper))
+        assertEquals(
+            null,
+            Merchant247Validators.validateBbpsInputParams(listOf(upperMonthSpec), mapOf("DOB (DD-MMM-YYYY)" to "18/08/1992"))
+        )
+
+        // Regex-only DOB without pattern in paramName
+        val isoDobSpec = BbpsInputParamSpec(
+            paramName = "DOB",
+            regex = "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
+            minLength = 10,
+            maxLength = 10
+        )
+        val rIso = com.example.merchant247.BbpsFieldCatalog.resolveField(isoDobSpec, "Loan", "Bajaj")
+        assertEquals("yyyy-MM-dd", rIso.dateFormatPattern)
+        assertEquals("1992-08-18", com.example.merchant247.BbpsFieldCatalog.normalizeDateValue("18/08/1992", rIso))
+
+        // Compact 8-digit ddmmyyyy DOB converts pasted 18/08/1992 instead of truncating to "18/08/19"
+        val compactSpec = BbpsInputParamSpec(
+            paramName = "Date of Birth (DDMMYYYY)",
+            dataType = "NUMERIC",
+            minLength = 8,
+            maxLength = 8
+        )
+        val rCompact = com.example.merchant247.BbpsFieldCatalog.resolveField(compactSpec, "Insurance", "SBI Life")
+        assertEquals("ddMMyyyy", rCompact.dateFormatPattern)
+        assertEquals("18081992", com.example.merchant247.BbpsFieldCatalog.sanitizeInput("18/08/1992", rCompact))
+        assertEquals(
+            null,
+            Merchant247Validators.validateBbpsInputParams(listOf(compactSpec), mapOf("Date of Birth (DDMMYYYY)" to "18/08/1992"))
+        )
+
+        // Month-Year MMM-YYYY format
+        val monthYearSpec = BbpsInputParamSpec(paramName = "Bill Month (MMM-YYYY)", minLength = 8, maxLength = 8)
+        val rMonthYear = com.example.merchant247.BbpsFieldCatalog.resolveField(monthYearSpec)
+        assertEquals("MMM-yyyy", rMonthYear.dateFormatPattern)
+        assertEquals("Aug-2026", com.example.merchant247.BbpsFieldCatalog.normalizeDateValue("08/2026", rMonthYear))
+
+        // Invalid calendar date (31 Feb) is rejected with clear date format guidance
+        val invalidDateErr = Merchant247Validators.validateBbpsInputParams(
+            listOf(upperMonthSpec),
+            mapOf("DOB (DD-MMM-YYYY)" to "31/02/1992")
+        )
+        assertTrue(invalidDateErr != null && invalidDateErr.contains("DD-MMM-YYYY"))
+    }
+
+    @Test
+    fun allCategoriesAudit_preventsCrossCategoryMisclassificationAndValidatesAmountsAndNames() {
+        // 1. NPS Contribution Amount with NUMERIC dataType allows decimal rupees like "100.50"
+        val npsAmount = BbpsInputParamSpec("Contribution Amount (Rs.)", dataType = "NUMERIC", minLength = 3, maxLength = 12)
+        assertEquals(
+            null,
+            Merchant247Validators.validateBbpsInputParams(
+                listOf(npsAmount),
+                mapOf("Contribution Amount (Rs.)" to "100.50"),
+                categoryHint = "National Pension System"
+            )
+        )
+
+        // 2. Education "Registration Number" must NOT resolve to Vehicle Number ("TS09AB1234")
+        val eduReg = BbpsInputParamSpec("Registration Number", dataType = "ALPHANUMERIC", minLength = 6, maxLength = 20)
+        val rEdu = com.example.merchant247.BbpsFieldCatalog.resolveField(eduReg, "Education Fees", "Delhi University")
+        assertEquals(com.example.merchant247.BbpsFieldControlType.ALPHANUMERIC_ID, rEdu.controlType)
+        assertFalse(rEdu.helperText.contains("TS09AB1234"))
+
+        // 3. Landline "Telephone Number (with STD Code)" must NOT resolve as 10-digit mobile or prefill mobile
+        val landline = BbpsInputParamSpec("Telephone Number (with STD Code)", dataType = "NUMERIC", minLength = 10, maxLength = 11)
+        assertFalse(BbpsBillHelpers.isMobileParamSpec(landline))
+        val rLandline = com.example.merchant247.BbpsFieldCatalog.resolveField(landline, "Landline Postpaid", "BSNL Landline")
+        assertEquals(com.example.merchant247.BbpsFieldControlType.NUMERIC_ID, rLandline.controlType)
+        assertFalse(rLandline.allowPrefillMobile)
+
+        // 4. Credit Card Holder Name stays text (not forced to Credit Card numeric input)
+        val cardHolderName = BbpsInputParamSpec("Credit Card Holder Name", dataType = "ALPHANUMERIC", minLength = 2, maxLength = 50)
+        val rCardName = com.example.merchant247.BbpsFieldCatalog.resolveField(cardHolderName, "Credit Card", "Axis Bank")
+        assertEquals(com.example.merchant247.BbpsFieldControlType.ALPHANUMERIC_ID, rCardName.controlType)
+        assertFalse(rCardName.allowPrefillPrimaryAccount)
+
+        // 5. DTH Viewing Card Number is NOT labeled as 15-16 digit Credit Card
+        val vcSpec = BbpsInputParamSpec("Viewing Card Number", dataType = "NUMERIC", minLength = 11, maxLength = 11)
+        val rVc = com.example.merchant247.BbpsFieldCatalog.resolveField(vcSpec, "DTH", "Dish TV")
+        assertEquals(com.example.merchant247.BbpsFieldControlType.NUMERIC_ID, rVc.controlType)
+
+        // 6. Non-capturing regex dropdown ^(?:Tier I|Tier II)$ and OfflineBbpsParamSpec zero-length sanitization
+        val nonCapturing = BbpsInputParamSpec("Tier", regex = "^(?:Tier I|Tier II)$", minLength = 0, maxLength = 0)
+        val rNonCap = com.example.merchant247.BbpsFieldCatalog.resolveField(nonCapturing, "NPS", "NPS")
+        assertEquals(com.example.merchant247.BbpsFieldControlType.DROPDOWN, rNonCap.controlType)
+        assertEquals(listOf("Tier I", "Tier II"), rNonCap.dropdownOptions)
+
+        val offlineSpec = com.example.merchant247.OfflineBbpsParamSpec(
+            name = "dob",
+            displayName = "DOB (DD-MMM-YYYY)",
+            required = true,
+            minLength = 0,
+            maxLength = 0,
+            dataType = "DATE"
+        ).toBbpsInputParamSpec()
+        assertEquals(null, offlineSpec.maxLength)
+        assertEquals("dd-MMM-yyyy", com.example.merchant247.BbpsFieldCatalog.resolveField(offlineSpec).dateFormatPattern)
+    }
+
     private fun sampleBill(
         recordId: String,
         billerId: String,

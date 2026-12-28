@@ -259,16 +259,19 @@ class BankNotificationListenerService : NotificationListenerService() {
                 packageName.contains("finance", ignoreCase = true)
 
             if (!isMonitoredPkg && !isFinancialContent) {
-                if (packageName.contains("message") || packageName.contains("sms") || packageName.contains("bank") || packageName.contains("pay")) {
+                if (com.example.BuildConfig.DEBUG &&
+                    (packageName.contains("message") || packageName.contains("sms") || packageName.contains("bank") || packageName.contains("pay"))
+                ) {
                     NotificationRawLogger.logRawNotification(sbn, title, fullBody, isMonitoredPkg, isFinancialContent)
                 }
                 return
             }
 
-            // Print full raw dump to Logcat for inspection
-            NotificationRawLogger.logRawNotification(sbn, title, fullBody, isMonitoredPkg, isFinancialContent)
-
-            Log.d(TAG, "Intercepted notification from $packageName ($title):\n$fullBody")
+            if (com.example.BuildConfig.DEBUG) {
+                // Print full raw dump to Logcat in debug builds only
+                NotificationRawLogger.logRawNotification(sbn, title, fullBody, isMonitoredPkg, isFinancialContent)
+                Log.d(TAG, "Intercepted notification from $packageName ($title):\n$fullBody")
+            }
 
             BankSyncManager.processNotification(
                 context = context,

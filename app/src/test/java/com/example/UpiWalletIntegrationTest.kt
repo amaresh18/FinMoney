@@ -2,14 +2,22 @@ package com.example
 
 import android.app.Application
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.example.merchant247.BbpsBiller
+import com.example.merchant247.CheckoutPaymentMethod
+import com.example.merchant247.ConvenienceFeeCatalog
 import com.example.merchant247.InMemoryMerchant247SavedBillerStore
 import com.example.merchant247.InMemoryMerchant247TransactionStore
 import com.example.merchant247.Merchant247ApiService
@@ -438,10 +446,171 @@ class UpiWalletIntegrationTest {
         composeTestRule.onNodeWithTag("m247_razorpay_checkout_card").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("UPI • Cards • NetBanking • Wallets").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("SECURED BY RAZORPAY").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("Pay ₹299 via Razorpay").assertIsDisplayed()
+        composeTestRule.onNodeWithText("UPI IS FREE").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Pay ₹299 FREE via UPI").assertIsDisplayed()
         composeTestRule.onNodeWithTag("m247_upi_pay_cta_btn").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
 
         assertTrue(payClicked)
+    }
+
+    @Test
+    fun convenienceFeeCatalog_calculatesExactFeesAndBlocksCreditCardOnCreditCardBill() {
+        val upi = ConvenienceFeeCatalog.calculate(1000.0, CheckoutPaymentMethod.UPI)
+        assertTrue(upi.isFree)
+        assertEquals(0.0, upi.totalFee, 0.001)
+        assertEquals(1000.0, upi.totalPayable, 0.001)
+
+        val debit = ConvenienceFeeCatalog.calculate(1000.0, CheckoutPaymentMethod.DEBIT_CARD)
+        assertFalse(debit.isFree)
+        assertEquals(9.0, debit.baseFee, 0.001)
+        assertEquals(1.62, debit.gstAmount, 0.001)
+        assertEquals(10.62, debit.totalFee, 0.001)
+        assertEquals(1010.62, debit.totalPayable, 0.001)
+
+        val credit = ConvenienceFeeCatalog.calculate(1000.0, CheckoutPaymentMethod.CREDIT_CARD)
+        assertFalse(credit.isFree)
+        assertEquals(20.0, credit.baseFee, 0.001)
+        assertEquals(3.60, credit.gstAmount, 0.001)
+        assertEquals(23.60, credit.totalFee, 0.001)
+        assertEquals(1023.60, credit.totalPayable, 0.001)
+
+        val netBanking = ConvenienceFeeCatalog.calculate(1000.0, CheckoutPaymentMethod.NETBANKING)
+        assertEquals(15.0, netBanking.baseFee, 0.001)
+        assertEquals(2.70, netBanking.gstAmount, 0.001)
+        assertEquals(17.70, netBanking.totalFee, 0.001)
+        assertEquals(1017.70, netBanking.totalPayable, 0.001)
+
+        val ccBillPending = PendingProviderPayment.BbpsBill(
+            billerAdhoc = true,
+            billerId = "HDFC001",
+            billerName = "HDFC Bank Credit Card",
+            categoryHintName = "Credit Card",
+            billerLogoUrl = "",
+            mobileNumber = "9876543210",
+            requestId = "REQ_CC_1",
+            amount = 5000.0,
+            customerPan = null,
+            params = emptyMap()
+        )
+        assertTrue(ConvenienceFeeCatalog.isMethodBlockedForPayment(CheckoutPaymentMethod.CREDIT_CARD, ccBillPending))
+        assertFalse(ConvenienceFeeCatalog.isMethodBlockedForPayment(CheckoutPaymentMethod.UPI, ccBillPending))
+        assertFalse(ConvenienceFeeCatalog.isMethodBlockedForPayment(CheckoutPaymentMethod.DEBIT_CARD, ccBillPending))
+
+        val insurancePending = PendingProviderPayment.BbpsBill(
+            billerAdhoc = false,
+            billerId = "ICICIPRU",
+            billerName = "ICICI Prudential Life",
+            categoryHintName = "Insurance",
+            billerLogoUrl = "",
+            mobileNumber = "9876543210",
+            requestId = "REQ_INS_1",
+            amount = 5000.0,
+            customerPan = null,
+            params = emptyMap()
+        )
+        assertFalse(ConvenienceFeeCatalog.isMethodBlockedForPayment(CheckoutPaymentMethod.CREDIT_CARD, insurancePending))
+    }
+
+    @Test
+    fun viewModel_selectCheckoutPaymentMethod_sendsFeeMetadataAndPreservesWalletCreditAmount() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val cfg = Merchant247Config(
+            baseUrl = "https://proxy.finmoney.in/api/v1/external/",
+            proxyToken = "proxy_tok_123"
+        )
+        var capturedInitiateBody = ""
+        val client = buildMockClient { req, bodyText ->
+            when {
+                req.url.encodedPath.endsWith("/wallet/balance") ->
+                    200 to """{"status_code":200,"status":true,"message":"OK","data":{"balance":"0.00","reserved_balance":"0.00","lien_amount":"0.00","available_balance":"0.00"}}"""
+                req.url.encodedPath.endsWith("/wallet/upi/initiate") -> {
+                    capturedInitiateBody = bodyText
+                    200 to """{"status_code":200,"status":true,"message":"OK","data":{"txn_ref":"FMFEE1","razorpay_order_id":"order_Fee1","razorpay_key_id":"rzp_test_fee","amount_paise":102360,"amount":1000.0,"payment_method":"CREDIT_CARD","convenience_fee":20.0,"fee_gst":3.6,"total_fee":23.6,"total_payable_amount":1023.6,"gateway_provider":"razorpay"}}"""
+                }
+                else -> 404 to "{}"
+            }
+        }
+        val repo = Merchant247Repository(
+            config = cfg,
+            transactionStore = InMemoryMerchant247TransactionStore(),
+            apiProvider = { Merchant247ApiService.create(it, client) }
+        )
+        val vm = Merchant247ViewModel(app, repo, InMemoryMerchant247SavedBillerStore())
+
+        vm.openWalletAddMoneySheet(suggestedAmount = 1000.0)
+        waitUntil { vm.uiState.value.upiCheckoutSession != null }
+        assertEquals(CheckoutPaymentMethod.UPI, vm.uiState.value.upiCheckoutSession?.selectedPaymentMethod)
+        assertEquals(0.0, vm.uiState.value.upiCheckoutSession?.feeBreakdown?.totalFee ?: -1.0, 0.001)
+
+        vm.selectCheckoutPaymentMethod(CheckoutPaymentMethod.CREDIT_CARD)
+        val updatedSession = vm.uiState.value.upiCheckoutSession
+        assertNotNull(updatedSession)
+        assertEquals(CheckoutPaymentMethod.CREDIT_CARD, updatedSession?.selectedPaymentMethod)
+        assertEquals(23.60, updatedSession?.feeBreakdown?.totalFee ?: 0.0, 0.001)
+        assertEquals(1023.60, updatedSession?.feeBreakdown?.totalPayable ?: 0.0, 0.001)
+
+        vm.launchUpiWalletPayment()
+        waitUntil { vm.uiState.value.upiCheckoutSession?.activeOrder != null }
+
+        assertTrue(capturedInitiateBody.contains("\"payment_method\":\"CREDIT_CARD\""))
+        assertTrue(capturedInitiateBody.contains("\"amount\":1000"))
+        assertTrue(capturedInitiateBody.contains("\"total_fee\":23.6"))
+        assertTrue(capturedInitiateBody.contains("\"payable_amount\":1023.6"))
+        val order = vm.uiState.value.upiCheckoutSession?.activeOrder
+        assertNotNull(order)
+        assertEquals(1000.0, order!!.amount, 0.001)
+        assertEquals(1023.6, order.effectivePayableRupees, 0.001)
+        assertEquals(CheckoutPaymentMethod.CREDIT_CARD, order.paymentMethod)
+    }
+
+    @Test
+    fun upiCheckoutSheet_highlightsFreeUpiAndUpdatesTotalPayableWhenCardSelected() {
+        val initialSession = UpiWalletCheckoutSession(
+            pendingPayment = PendingProviderPayment.BbpsBill(
+                billerAdhoc = false,
+                billerId = "ICICIINS",
+                billerName = "ICICI Prudential Life",
+                categoryHintName = "Insurance",
+                billerLogoUrl = "",
+                mobileNumber = "9876543210",
+                requestId = "REQ_INS_UI",
+                amount = 1000.0,
+                customerPan = null,
+                params = emptyMap()
+            ),
+            currentWalletBalance = 0.0,
+            shortfallAmount = 1000.0,
+            selectedTopUpAmount = 1000.0
+        )
+
+        composeTestRule.setContent {
+            FinMoneyTheme {
+                Surface {
+                    var session by remember { mutableStateOf(initialSession) }
+                    UpiWalletCheckoutSheetContent(
+                        session = session,
+                        isBusyStage = false,
+                        onSelectTopUpAmount = { amt -> session = session.copy(selectedTopUpAmount = amt) },
+                        onSelectPaymentMethod = { method -> session = session.copy(selectedPaymentMethod = method) },
+                        onPayWithRazorpay = {},
+                        onRetryVerification = {},
+                        onDismiss = {}
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("FREE • ₹0").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Pay ₹1000 FREE via UPI").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("m247_pay_method_CREDIT_CARD").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("m247_upi_convenience_fee_row").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("m247_upi_total_payable_text").performScrollTo().assertTextEquals("₹1023.60")
+        composeTestRule.onNodeWithText("Fee ₹20 + 18% GST ₹3.60").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Pay ₹1023.60 via Credit Card").assertIsDisplayed()
     }
 }

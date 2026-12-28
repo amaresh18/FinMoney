@@ -24,7 +24,8 @@ object BbpsBillHelpers {
     )
     private val RMN_REGEX = Regex("\\brmn\\b", RegexOption.IGNORE_CASE)
     private val NON_MOBILE_PARAM_EXCLUSIONS = listOf(
-        "vrn", "chassis", "engine", "email", "e-mail", "address", "dob", "birth", "name"
+        "vrn", "chassis", "engine", "email", "e-mail", "address", "dob", "birth", "name",
+        "landline", "std", "fax"
     )
 
     private val CARD_LAST4_TOKENS = listOf(
@@ -328,7 +329,11 @@ object BbpsBillHelpers {
 
             val savedDirect = savedLower[specLower]?.trim().orEmpty()
             if (savedDirect.isNotBlank()) {
-                val sanitized = BbpsFieldCatalog.sanitizeInput(savedDirect, resolved)
+                val sanitized = if (resolved.controlType == BbpsFieldControlType.DATE) {
+                    BbpsFieldCatalog.normalizeDateValue(savedDirect, resolved)
+                } else {
+                    BbpsFieldCatalog.sanitizeInput(savedDirect, resolved)
+                }
                 if (sanitized.isNotBlank()) {
                     result[specKey] = sanitized
                     if (specKey.equals(primaryParamName, ignoreCase = true)) {
@@ -449,6 +454,7 @@ object BbpsBillHelpers {
 
     fun isLast4CardParamSpec(spec: BbpsInputParamSpec): Boolean {
         val lower = spec.paramName.lowercase(Locale.US)
+        if (lower.contains("6")) return false
         if (CARD_LAST4_TOKENS.any { lower.contains(it) }) return true
         return spec.maxLength == 4 &&
             spec.dataType.equals("NUMERIC", ignoreCase = true) &&
