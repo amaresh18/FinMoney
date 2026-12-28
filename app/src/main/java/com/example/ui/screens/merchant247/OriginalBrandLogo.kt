@@ -26,6 +26,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.merchant247.BbpsBrandLogoResolver
+import com.example.merchant247.BbpsBiller
+import com.example.merchant247.PrefetchedBillItem
+import com.example.merchant247.SavedBillerBrand
+import com.example.merchant247.SavedBillerRecord
 import com.example.ui.theme.IndBorder
 import java.util.Locale
 
@@ -358,18 +363,17 @@ fun OriginalBrandImageBadge(
     fallbackBg: Color = Color(0xFFE0E7FF),
     modifier: Modifier = Modifier
 ) {
-    val localRes = remember(name, categoryHint) {
-        resolveOriginalBrandDrawable(name, categoryHint)
+    val lookupName = remember(name, categoryHint) { name.trim() }
+    val localRes = remember(lookupName, categoryHint) {
+        resolveOriginalBrandDrawable(lookupName, categoryHint)
     }
-    val cleanUrl = remember(logoUrl) { logoUrl.trim() }
-    val officialUrl = remember(name, categoryHint, cleanUrl, localRes) {
-        if (cleanUrl.isBlank() && (localRes == null || localRes == R.drawable.brand_water_board)) {
-            resolveOfficialBrandLogoUrl(name, categoryHint)
-        } else {
-            null
-        }
+    val partnerUrl = remember(logoUrl) { BbpsBrandLogoResolver.pickPartnerLogoUrl(logoUrl) }
+    val officialUrl = remember(lookupName, categoryHint, partnerUrl) {
+        if (partnerUrl.isBlank()) resolveOfficialBrandLogoUrl(lookupName, categoryHint) else null
     }
-    var officialLoadFailed by remember(officialUrl) { mutableStateOf(false) }
+    val remoteUrl = partnerUrl.ifBlank { officialUrl.orEmpty() }
+    val remotePlaceholder = localRes ?: R.drawable.brand_bharat_connect
+    var officialLoadFailed by remember(remoteUrl, lookupName) { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -382,51 +386,29 @@ fun OriginalBrandImageBadge(
         contentAlignment = Alignment.Center
     ) {
         when {
-            cleanUrl.isNotBlank() && localRes != null -> {
+            remoteUrl.isNotBlank() && !officialLoadFailed -> {
                 AsyncImage(
-                    model = cleanUrl,
-                    contentDescription = name,
-                    placeholder = painterResource(localRes),
-                    error = painterResource(localRes),
+                    model = remoteUrl,
+                    contentDescription = lookupName,
+                    placeholder = painterResource(remotePlaceholder),
+                    error = painterResource(remotePlaceholder),
+                    onError = {
+                        if (partnerUrl.isBlank() && localRes == null) officialLoadFailed = true
+                    },
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .size(size * 0.74f)
-                        .padding(1.5.dp)
-                )
-            }
-            cleanUrl.isNotBlank() -> {
-                AsyncImage(
-                    model = cleanUrl,
-                    contentDescription = name,
-                    placeholder = painterResource(R.drawable.brand_bharat_connect),
-                    error = painterResource(R.drawable.brand_bharat_connect),
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .size(size * 0.74f)
-                        .padding(1.5.dp)
-                )
-            }
-            officialUrl != null && !officialLoadFailed -> {
-                AsyncImage(
-                    model = officialUrl,
-                    contentDescription = name,
-                    placeholder = localRes?.let { painterResource(it) },
-                    error = localRes?.let { painterResource(it) },
-                    onError = { if (localRes == null) officialLoadFailed = true },
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .size(size * 0.70f)
-                        .padding(1.5.dp)
+                        .size(size * 0.78f)
+                        .padding(1.dp)
                 )
             }
             localRes != null -> {
                 Image(
                     painter = painterResource(localRes),
-                    contentDescription = name,
+                    contentDescription = lookupName,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .size(size * 0.74f)
-                        .padding(1.5.dp)
+                        .size(size * 0.78f)
+                        .padding(1.dp)
                 )
             }
             fallbackIcon != null -> {
@@ -440,7 +422,7 @@ fun OriginalBrandImageBadge(
                 ) {
                     Icon(
                         imageVector = fallbackIcon,
-                        contentDescription = name,
+                        contentDescription = lookupName,
                         tint = fallbackTint,
                         modifier = Modifier.size(size * 0.45f)
                     )
@@ -449,7 +431,7 @@ fun OriginalBrandImageBadge(
             else -> {
                 Image(
                     painter = painterResource(R.drawable.brand_bharat_connect),
-                    contentDescription = name,
+                    contentDescription = lookupName,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .size(size * 0.76f)
@@ -458,4 +440,87 @@ fun OriginalBrandImageBadge(
             }
         }
     }
+}
+
+/**
+ * Premium bill-section avatar: Merchant247 partner [logoUrl] → official HD mark → bundled original → category fallback.
+ */
+@Composable
+fun Merchant247BillerLogoBadge(
+    billerName: String,
+    categoryLabel: String,
+    logoUrl: String = "",
+    brand: SavedBillerBrand = SavedBillerBrand.OTHER,
+    size: Dp = 44.dp,
+    modifier: Modifier = Modifier
+) {
+    val enrichedName = remember(billerName, categoryLabel, brand) {
+        enrichBrandNameForLogoLookup(
+            name = billerName,
+            categoryHint = categoryLabel,
+            brandDisplayName = brand.displayName
+        )
+    }
+    val iconType = remember(categoryLabel) { resolveBillTileIconType(categoryLabel) }
+    val (fallbackVector, fallbackTint, fallbackSoftBg) = billTileVisuals(iconType)
+    OriginalBrandImageBadge(
+        name = enrichedName,
+        categoryHint = categoryLabel,
+        logoUrl = logoUrl,
+        size = size,
+        shape = CircleShape,
+        showBorder = true,
+        fallbackIcon = fallbackVector,
+        fallbackTint = fallbackTint,
+        fallbackBg = fallbackSoftBg,
+        modifier = modifier
+    )
+}
+
+@Composable
+fun Merchant247BillerLogoBadge(
+    biller: BbpsBiller,
+    categoryHint: String = "",
+    size: Dp = 44.dp,
+    modifier: Modifier = Modifier
+) = BbpsBillerBrandIcon(
+    biller = biller,
+    categoryHint = categoryHint,
+    size = size,
+    modifier = modifier
+)
+
+@Composable
+fun Merchant247BillerLogoBadge(
+    record: SavedBillerRecord,
+    size: Dp = 44.dp,
+    modifier: Modifier = Modifier
+) {
+    val effectiveName = record.billerName.ifBlank {
+        record.operatorName.ifBlank { record.nickname }
+    }
+    Merchant247BillerLogoBadge(
+        billerName = effectiveName,
+        categoryLabel = record.categoryLabel,
+        logoUrl = record.logoUrl,
+        brand = record.brand,
+        size = size,
+        modifier = modifier
+    )
+}
+
+@Composable
+fun Merchant247BillerLogoBadge(
+    bill: PrefetchedBillItem,
+    size: Dp = 44.dp,
+    modifier: Modifier = Modifier
+) {
+    Merchant247BillerLogoBadge(
+        billerName = bill.billerName,
+        categoryLabel = bill.categoryLabel,
+        logoUrl = bill.logoUrl,
+        brand = bill.brand,
+        size = size,
+        modifier = modifier
+    )
 }

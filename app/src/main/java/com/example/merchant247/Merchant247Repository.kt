@@ -2387,10 +2387,13 @@ class Merchant247Repository(
         if (raw.isBlank() || raw.equals("null", ignoreCase = true) || raw.any { it.isWhitespace() }) {
             return ""
         }
+        val normalized = BbpsBrandLogoResolver.normalizePartnerLogoUrl(raw)
+        if (normalized.isNotBlank()) return normalized
         return when {
-            raw.startsWith("https://", ignoreCase = true) -> raw
-            raw.startsWith("http://", ignoreCase = true) -> "https://" + raw.substring(7)
-            raw.startsWith("//") -> "https:$raw"
+            raw.startsWith("https://", ignoreCase = true) -> BbpsBrandLogoResolver.enhanceLogoUrlForHd(raw)
+            raw.startsWith("http://", ignoreCase = true) ->
+                BbpsBrandLogoResolver.enhanceLogoUrlForHd("https://${raw.substring(7)}")
+            raw.startsWith("//") -> BbpsBrandLogoResolver.enhanceLogoUrlForHd("https:$raw")
             else -> ""
         }
     }

@@ -2175,6 +2175,31 @@ class Merchant247IntegrationTest {
     }
 
     @Test
+    fun bbpsBrandLogoResolver_normalizesPartnerRelativeAndProtocolRelativeUrls() {
+        val base = "https://live.merchant247.in/api/v1/external/"
+        assertEquals(
+            "https://live.merchant247.in/assets/billers/jio.png",
+            com.example.merchant247.BbpsBrandLogoResolver.normalizePartnerLogoUrl("/assets/billers/jio.png", base)
+        )
+        assertEquals(
+            "https://cdn.partner.in/hdfc.svg",
+            com.example.merchant247.BbpsBrandLogoResolver.normalizePartnerLogoUrl("//cdn.partner.in/hdfc.svg", base)
+        )
+        assertEquals(
+            "jio.com",
+            com.example.ui.screens.merchant247.resolveOfficialBrandDomain("Reliance Jio Prepaid", "Mobile Prepaid")
+        )
+        assertEquals(
+            "Tata Play",
+            com.example.ui.screens.merchant247.enrichBrandNameForLogoLookup(
+                name = "DTH",
+                categoryHint = "DTH",
+                brandDisplayName = "DTH"
+            )
+        )
+    }
+
+    @Test
     fun originalBrandLogos_resolveAllProvidersAndParseApiLogoUrlsAndRenderUi() {
         // 1. Positive resolution across FASTag, Electricity Boards, Banks/Cards, Telecom, DTH, Gas, Insurance, OTT & Civic
         assertEquals(R.drawable.brand_fastag_nhai, com.example.ui.screens.merchant247.resolveOriginalBrandDrawable("FASTag"))

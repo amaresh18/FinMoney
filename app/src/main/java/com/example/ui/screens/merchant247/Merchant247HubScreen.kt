@@ -1024,25 +1024,7 @@ private fun OneClickBillConfirmDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                val resolvedLogoName = bill.billerName.trim()
-                if (bill.billerId.isNotBlank() ||
-                    bill.logoUrl.isNotBlank() ||
-                    resolveOriginalBrandDrawable(resolvedLogoName, bill.categoryLabel) != null ||
-                    resolveOfficialBrandLogoUrl(resolvedLogoName, bill.categoryLabel) != null
-                ) {
-                    BbpsBillerBrandIcon(
-                        biller = BbpsBiller(
-                            billerId = bill.billerId,
-                            billerName = resolvedLogoName,
-                            categoryName = bill.categoryLabel,
-                            logoUrl = bill.logoUrl
-                        ),
-                        categoryHint = bill.categoryLabel,
-                        size = 40.dp
-                    )
-                } else {
-                    SavedBillerBrandAvatar(brand = bill.brand, size = 40.dp)
-                }
+                Merchant247BillerLogoBadge(bill = bill, size = 40.dp)
                 Column {
                     Text(
                         text = bill.billerName,
@@ -1144,20 +1126,7 @@ private fun OneClickRechargeConfirmDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                val rechargeLogoName = biller.operatorName.ifBlank { biller.billerName.ifBlank { biller.nickname } }
-                if (biller.logoUrl.isNotBlank() ||
-                    resolveOriginalBrandDrawable(rechargeLogoName, biller.categoryLabel) != null ||
-                    resolveOfficialBrandLogoUrl(rechargeLogoName, biller.categoryLabel) != null
-                ) {
-                    OriginalBrandImageBadge(
-                        name = rechargeLogoName,
-                        categoryHint = biller.categoryLabel,
-                        logoUrl = biller.logoUrl,
-                        size = 40.dp
-                    )
-                } else {
-                    SavedBillerBrandAvatar(brand = biller.brand, size = 40.dp)
-                }
+                Merchant247BillerLogoBadge(record = biller, size = 40.dp)
                 Column {
                     Text(
                         text = "Quick Recharge",
@@ -1452,25 +1421,7 @@ private fun UpcomingPaymentsSection(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        val billLogoName = bill.billerName.trim()
-                        if (bill.billerId.isNotBlank() ||
-                            bill.logoUrl.isNotBlank() ||
-                            resolveOriginalBrandDrawable(billLogoName, bill.categoryLabel) != null ||
-                            resolveOfficialBrandLogoUrl(billLogoName, bill.categoryLabel) != null
-                        ) {
-                            BbpsBillerBrandIcon(
-                                biller = BbpsBiller(
-                                    billerId = bill.billerId,
-                                    billerName = billLogoName,
-                                    categoryName = bill.categoryLabel,
-                                    logoUrl = bill.logoUrl
-                                ),
-                                categoryHint = bill.categoryLabel,
-                                size = 46.dp
-                            )
-                        } else {
-                            SavedBillerBrandAvatar(brand = bill.brand, size = 46.dp)
-                        }
+                        Merchant247BillerLogoBadge(bill = bill, size = 46.dp)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = bill.billerName,
@@ -1832,27 +1783,7 @@ private fun SavedBillerGridItem(
                     .height(42.dp),
                 contentAlignment = Alignment.Center
             ) {
-                val effectiveName = biller.billerName.ifBlank {
-                    biller.operatorName.ifBlank { biller.nickname }
-                }
-                if (biller.billerId.isNotBlank() ||
-                    biller.logoUrl.isNotBlank() ||
-                    resolveOriginalBrandDrawable(effectiveName, biller.categoryLabel) != null ||
-                    resolveOfficialBrandLogoUrl(effectiveName, biller.categoryLabel) != null
-                ) {
-                    BbpsBillerBrandIcon(
-                        biller = BbpsBiller(
-                            billerId = biller.billerId,
-                            billerName = effectiveName,
-                            categoryName = biller.categoryLabel,
-                            logoUrl = biller.logoUrl
-                        ),
-                        categoryHint = biller.categoryLabel,
-                        size = 40.dp
-                    )
-                } else {
-                    SavedBillerBrandAvatar(brand = biller.brand, size = 40.dp)
-                }
+                Merchant247BillerLogoBadge(record = biller, size = 40.dp)
             }
 
             Row(
@@ -2275,27 +2206,11 @@ internal fun Merchant247TransactionCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    val hasBrandLogo = remember(record.title, record.serviceType) {
-                        resolveOriginalBrandDrawable(record.title, record.serviceType.title) != null ||
-                            resolveOfficialBrandLogoUrl(record.title, record.serviceType.title) != null
-                    }
-                    if (hasBrandLogo) {
-                        OriginalBrandImageBadge(
-                            name = record.title,
-                            categoryHint = record.serviceType.title,
-                            size = 44.dp,
-                            shape = CircleShape,
-                            showBorder = true
-                        )
-                    } else {
-                        SleekTransactionIconDisc(
-                            icon = leadingIcon,
-                            iconTint = leadingTint,
-                            contentDescription = record.title,
-                            discSize = 44.dp,
-                            iconSize = 21.dp
-                        )
-                    }
+                    Merchant247BillerLogoBadge(
+                        billerName = record.title,
+                        categoryLabel = record.serviceType.title,
+                        size = 44.dp
+                    )
                     Column(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
