@@ -195,167 +195,19 @@ fun BharatConnectBadge(modifier: Modifier = Modifier) {
 fun SavedBillerBrandAvatar(
     brand: SavedBillerBrand,
     size: Dp = 54.dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    billerName: String = "",
+    logoUrl: String = "",
+    categoryLabel: String = brand.defaultCategory
 ) {
-    Box(
+    Merchant247BillerLogoBadge(
+        billerName = billerName,
+        categoryLabel = categoryLabel.ifBlank { brand.bbpsCategoryHint },
+        logoUrl = logoUrl,
+        brand = brand,
+        size = size,
         modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(Color.White)
-            .border(1.dp, IndBorder, CircleShape),
-        contentAlignment = Alignment.Center
-    ) {
-        when (brand) {
-            SavedBillerBrand.JIO -> {
-                OriginalBrandImageBadge(
-                    name = "Jio",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.AIRTEL -> {
-                OriginalBrandImageBadge(
-                    name = "Airtel",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.VI -> {
-                OriginalBrandImageBadge(
-                    name = "Vi",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.BSNL -> {
-                OriginalBrandImageBadge(
-                    name = "BSNL",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.ELECTRICITY -> {
-                OriginalBrandImageBadge(
-                    name = "Tata Power",
-                    categoryHint = "Electricity",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.CREDIT_CARD -> {
-                OriginalBrandImageBadge(
-                    name = "HDFC Credit Card",
-                    categoryHint = "Credit Card",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.FASTAG -> {
-                OriginalBrandImageBadge(
-                    name = "FASTag",
-                    categoryHint = "FASTag",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.DTH -> {
-                OriginalBrandImageBadge(
-                    name = "Tata Play",
-                    categoryHint = "DTH",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.BROADBAND -> {
-                OriginalBrandImageBadge(
-                    name = "ACT Fibernet",
-                    categoryHint = "Broadband",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.GAS -> {
-                OriginalBrandImageBadge(
-                    name = "Indane Gas",
-                    categoryHint = "LPG Gas",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.WATER -> {
-                OriginalBrandImageBadge(
-                    name = "Water Board",
-                    categoryHint = "Water",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.INSURANCE -> {
-                OriginalBrandImageBadge(
-                    name = "LIC of India",
-                    categoryHint = "Insurance",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.LOAN -> {
-                OriginalBrandImageBadge(
-                    name = "Bajaj Finserv",
-                    categoryHint = "Loan",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.MOBILE_PREPAID -> {
-                OriginalBrandImageBadge(
-                    name = "Jio",
-                    categoryHint = "Mobile Prepaid",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.POSTPAID -> {
-                OriginalBrandImageBadge(
-                    name = "Airtel",
-                    categoryHint = "Mobile Postpaid",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.LANDLINE -> {
-                OriginalBrandImageBadge(
-                    name = "BSNL",
-                    categoryHint = "Landline",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.SUBSCRIPTION -> {
-                OriginalBrandImageBadge(
-                    name = "Netflix",
-                    categoryHint = "Subscription",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.CABLE_TV -> {
-                OriginalBrandImageBadge(
-                    name = "Hathway",
-                    categoryHint = "Cable TV",
-                    size = size,
-                    showBorder = false
-                )
-            }
-            SavedBillerBrand.OTHER -> {
-                OriginalBrandImageBadge(
-                    name = "Bharat Connect",
-                    categoryHint = "BBPS",
-                    size = size,
-                    showBorder = false
-                )
-            }
-        }
-    }
+    )
 }
 
 enum class BillTileIconType {
@@ -464,12 +316,14 @@ fun BbpsBillerBrandIcon(
     }
     val (fallbackVector, fallbackTint, fallbackSoftBg) = billTileVisuals(categoryIconType)
     val resolvedName = remember(biller.billerName, biller.billerId, effectiveHint) {
-        if (resolveOriginalBrandDrawable(biller.billerName, effectiveHint) != null ||
-            resolveOfficialBrandLogoUrl(biller.billerName, effectiveHint) != null
+        val enriched = enrichBrandNameForLogoLookup(biller.billerName, effectiveHint)
+        if (resolveOriginalBrandDrawable(enriched, effectiveHint) != null ||
+            resolveOfficialBrandLogoUrl(enriched, effectiveHint) != null ||
+            biller.logoUrl.isNotBlank()
         ) {
-            biller.billerName
+            enriched
         } else {
-            "${biller.billerName} ${biller.billerId}".trim()
+            "$enriched ${biller.billerId}".trim()
         }
     }
 
@@ -887,22 +741,7 @@ fun AddManageBillerDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                val itemEffectiveName = item.billerName.ifBlank {
-                                    item.operatorName.ifBlank { item.nickname }
-                                }
-                                if (item.logoUrl.isNotBlank() ||
-                                    resolveOriginalBrandDrawable(itemEffectiveName, item.categoryLabel) != null ||
-                                    resolveOfficialBrandLogoUrl(itemEffectiveName, item.categoryLabel) != null
-                                ) {
-                                    OriginalBrandImageBadge(
-                                        name = itemEffectiveName,
-                                        categoryHint = item.categoryLabel,
-                                        logoUrl = item.logoUrl,
-                                        size = 34.dp
-                                    )
-                                } else {
-                                    SavedBillerBrandAvatar(brand = item.brand, size = 34.dp)
-                                }
+                                Merchant247BillerLogoBadge(record = item, size = 34.dp)
                                 Column {
                                     Text(
                                         text = item.nickname,
@@ -995,27 +834,7 @@ fun ManageVerifiedBillersDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            val effectiveName = biller.billerName.ifBlank {
-                                biller.operatorName.ifBlank { biller.nickname }
-                            }
-                            if (biller.billerId.isNotBlank() ||
-                                biller.logoUrl.isNotBlank() ||
-                                resolveOriginalBrandDrawable(effectiveName, biller.categoryLabel) != null ||
-                                resolveOfficialBrandLogoUrl(effectiveName, biller.categoryLabel) != null
-                            ) {
-                                BbpsBillerBrandIcon(
-                                    biller = BbpsBiller(
-                                        billerId = biller.billerId,
-                                        billerName = effectiveName,
-                                        categoryName = biller.categoryLabel,
-                                        logoUrl = biller.logoUrl
-                                    ),
-                                    categoryHint = biller.categoryLabel,
-                                    size = 38.dp
-                                )
-                            } else {
-                                SavedBillerBrandAvatar(brand = biller.brand, size = 38.dp)
-                            }
+                            Merchant247BillerLogoBadge(record = biller, size = 38.dp)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = biller.billerName.ifBlank { biller.nickname },

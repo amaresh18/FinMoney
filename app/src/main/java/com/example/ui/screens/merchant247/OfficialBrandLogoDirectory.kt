@@ -11,6 +11,34 @@ private fun containsWord(text: String, word: String): Boolean =
     Regex("""\b${Regex.escape(word)}\b""").containsMatchIn(text)
 
 private val OFFICIAL_BRAND_DOMAIN_RULES: List<BrandDomainRule> = listOf(
+    // --- Mobile Prepaid / Postpaid / Broadband flagship operators ---
+    BrandDomainRule({ containsWord(it, "jio") && !it.contains("jiosaavn") && !it.contains("saavn") }, "jio.com"),
+    BrandDomainRule({ it.contains("airtel") || it.contains("airtel payments") }, "airtel.in"),
+    BrandDomainRule({ it == "vi" || it.startsWith("vi ") || it.contains(" vodafone") || it.contains("idea cellular") }, "myvi.in"),
+    BrandDomainRule({ containsWord(it, "bsnl") || containsWord(it, "mtnl") }, "bsnl.co.in"),
+
+    // --- DTH & satellite TV ---
+    BrandDomainRule({ it.contains("tata play") || it.contains("tata sky") }, "tataplay.com"),
+    BrandDomainRule({ it.contains("dish tv") || it.contains("dishtv") }, "dishtv.in"),
+    BrandDomainRule({ it.contains("sun direct") }, "sundirect.in"),
+    BrandDomainRule({ it.contains("d2h") || it.contains("videocon d2h") }, "d2h.com"),
+    BrandDomainRule({ it.contains("airtel digital") || it.contains("airtel dth") }, "airtel.in"),
+
+    // --- Metro / NCMC / Urban transit ---
+    BrandDomainRule({ it.contains("delhi metro") || containsWord(it, "dmrc") }, "delhimetrorail.com"),
+    BrandDomainRule({ it.contains("mumbai metro") || containsWord(it, "mmrcl") }, "mmrcl.com"),
+    BrandDomainRule({ it.contains("bangalore metro") || containsWord(it, "bmrc") }, "mybmtc.org"),
+    BrandDomainRule({ it.contains("chennai metro") || containsWord(it, "cmrl") }, "chennaimetrorail.org"),
+    BrandDomainRule({ it.contains("hyderabad metro") || containsWord(it, "hmrl") }, "ltmetro.com"),
+    BrandDomainRule({ it.contains("kochi metro") }, "kochimetro.org"),
+    BrandDomainRule({ it.contains("lucknow metro") }, "lmrcl.com"),
+    BrandDomainRule({ it.contains("nagpur metro") }, "mahametro.org"),
+    BrandDomainRule({ it.contains("kanpur metro") }, "kanpurmetro.com"),
+    BrandDomainRule({ it.contains("namma metro") || it.contains("bengaluru metro") }, "bengalurumetro.gov.in"),
+    BrandDomainRule({ it.contains("kolkata metro") }, "metrorailwaykolkata.gov.in"),
+    BrandDomainRule({ containsWord(it, "ncmc") && it.contains("sbi") }, "sbi.co.in"),
+    BrandDomainRule({ containsWord(it, "ncmc") && it.contains("paytm") }, "paytm.com"),
+
     // --- Electricity DISCOMs (All India) ---
     BrandDomainRule({ it.contains("apepdcl") || it.contains("eastern power distribution") }, "apepdcl.com"),
     BrandDomainRule({ it.contains("apspdcl") || (it.contains("southern power") && it.contains("andhra")) }, "apspdcl.in"),
@@ -280,4 +308,36 @@ fun resolveOfficialBrandDomain(nameOrId: String, categoryHint: String = ""): Str
 fun resolveOfficialBrandLogoUrl(nameOrId: String, categoryHint: String = ""): String? {
     val domain = resolveOfficialBrandDomain(nameOrId, categoryHint) ?: return null
     return "https://www.google.com/s2/favicons?domain=$domain&sz=128"
+}
+
+/** Category-aware hints when the biller name is generic (e.g. "DTH", "Water Board"). */
+fun enrichBrandNameForLogoLookup(name: String, categoryHint: String, brandDisplayName: String = ""): String {
+    val trimmed = name.trim()
+    if (trimmed.isNotBlank() && trimmed.length > 2 &&
+        !trimmed.equals("utility", ignoreCase = true) &&
+        !trimmed.equals("dth", ignoreCase = true) &&
+        !trimmed.equals("fastag", ignoreCase = true)
+    ) {
+        return trimmed
+    }
+    val fromBrand = brandDisplayName.trim()
+    if (fromBrand.isNotBlank() && fromBrand.length > 2) return fromBrand
+    val hint = categoryHint.trim()
+    return when {
+        hint.contains("electric", ignoreCase = true) -> "Electricity Board"
+        hint.contains("water", ignoreCase = true) -> "Water Board"
+        hint.contains("fastag", ignoreCase = true) -> "FASTag"
+        hint.contains("dth", ignoreCase = true) -> "Tata Play"
+        hint.contains("mobile", ignoreCase = true) || hint.contains("prepaid", ignoreCase = true) -> "Jio"
+        hint.contains("postpaid", ignoreCase = true) -> "Airtel"
+        hint.contains("broadband", ignoreCase = true) || hint.contains("fiber", ignoreCase = true) -> "ACT Fibernet"
+        hint.contains("gas", ignoreCase = true) && hint.contains("lpg", ignoreCase = true) -> "Indane Gas"
+        hint.contains("piped gas", ignoreCase = true) -> "Indraprastha Gas"
+        hint.contains("insurance", ignoreCase = true) || hint.contains("lic", ignoreCase = true) -> "LIC of India"
+        hint.contains("loan", ignoreCase = true) -> "Bajaj Finance"
+        hint.contains("credit card", ignoreCase = true) -> "HDFC Bank"
+        hint.contains("subscription", ignoreCase = true) || hint.contains("ott", ignoreCase = true) -> "Netflix"
+        hint.contains("metro", ignoreCase = true) || hint.contains("ncmc", ignoreCase = true) -> "Delhi Metro"
+        else -> trimmed
+    }
 }
