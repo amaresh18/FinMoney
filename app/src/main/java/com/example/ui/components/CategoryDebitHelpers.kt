@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.data.model.CategoryFallbackResolver
 import com.example.data.model.CategorySummary
 import com.example.data.model.CustomCategory
 import com.example.data.model.DebitCategory
@@ -13,7 +14,7 @@ fun debitCategoryFilterKey(item: DebitItem): String {
         val name = item.customCategoryName.trim().ifBlank { "Custom" }
         return "$CUSTOM_CATEGORY_FILTER_PREFIX$name"
     }
-    return cat.ifBlank { DebitCategory.GENERAL.name }
+    return CategoryFallbackResolver.resolveCategoryKey(cat)
 }
 
 fun debitCategoryDisplayLabel(item: DebitItem): String {
@@ -21,7 +22,7 @@ fun debitCategoryDisplayLabel(item: DebitItem): String {
     if (cat.equals(DebitCategory.CUSTOM.name, ignoreCase = true) || cat.equals("Custom", ignoreCase = true)) {
         return item.customCategoryName.trim().ifBlank { "Custom" }
     }
-    return cat.ifBlank { "General" }
+    return CategoryFallbackResolver.displayLabel(cat)
 }
 
 fun matchesDebitCategoryFilter(item: DebitItem, filterKey: String): Boolean {

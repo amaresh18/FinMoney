@@ -564,9 +564,13 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
             emptyList()
         }
 
+        val selfTransfers = debits.filter { CategoryFallbackResolver.isSelfTransferCategory(it.category) }
+        val peerTransfers = debits.filter { CategoryFallbackResolver.isPeerTransferCategory(it.category) }
+        val budgetDebits = debits.filter { !CategoryFallbackResolver.isSelfTransferCategory(it.category) }
+
         val totalIncome = incomeSources.sumOf { it.amount }
-        val totalDebits = debits.sumOf { it.amount }
-        val totalPaid = debits.filter { it.isPaid }.sumOf { it.amount }
+        val totalDebits = budgetDebits.sumOf { it.amount }
+        val totalPaid = budgetDebits.filter { it.isPaid }.sumOf { it.amount }
 
         val budgetMetrics = calculateBudgetHealthUseCase(
             income = totalIncome,
@@ -582,7 +586,7 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
 
         val currentBankBalance = bankBalances.sumOf { it.endingBalance }
 
-        val categoryGroups = debits.groupBy { debitCategoryFilterKey(it) }
+        val categoryGroups = budgetDebits.groupBy { debitCategoryFilterKey(it) }
         val categorySummaries = categoryGroups.map { (filterKey, items) ->
             val catTotal = items.sumOf { it.amount }
             val catPaid = items.filter { it.isPaid }.sumOf { it.amount }
@@ -606,8 +610,8 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
             )
         }.sortedByDescending { it.totalAmount }
 
-        val bankDebits = debits.filter { !it.isActualCreditCardTransaction() }
-        val ccDebits = debits.filter { it.isActualCreditCardTransaction() }
+        val bankDebits = budgetDebits.filter { !it.isActualCreditCardTransaction() }
+        val ccDebits = budgetDebits.filter { it.isActualCreditCardTransaction() }
         val paidBankDebits = bankDebits.filter { it.isPaid }
         val paidCcDebits = ccDebits.filter { it.isPaid }
 
@@ -628,7 +632,9 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
             totalBankDebits = bankDebits.sumOf { it.amount },
             totalCcDebits = ccDebits.sumOf { it.amount },
             totalPaidBankDebits = paidBankDebits.sumOf { it.amount },
-            totalPaidCcDebits = paidCcDebits.sumOf { it.amount }
+            totalPaidCcDebits = paidCcDebits.sumOf { it.amount },
+            totalSelfTransfers = selfTransfers.sumOf { it.amount },
+            totalPeerTransfers = peerTransfers.sumOf { it.amount }
         )
     }
 
@@ -1449,30 +1455,73 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 return@launchSafe
             }
             val oldName = existing.name
-            if (!oldName.equals(trimmed, ignoreCase = true)) {
+            val affectedDebits = if (!oldName.equals(trimmed, ignoreCase = true)) {
+                val before = dao.getDebitsForCustomCategoryName(oldName, uid)
                 dao.renameCustomCategoryOnDebits(oldName, trimmed, uid)
+                dao.renameCustomCategoryOnLearnedRules(oldName, trimmed, uid)
+                before
+            } else {
+                emptyList()
             }
-            dao.updateCustomCategory(
-                existing.copy(
-                    name = trimmed,
-                    displayName = trimmed,
-                    iconName = iconName.ifBlank { "Category" },
-                    colorHex = colorHex.ifBlank { "#00B386" }
-                )
+            val updated = existing.copy(
+                name = trimmed,
+                displayName = trimmed,
+                iconName = iconName.ifBlank { "Category" },
+                colorHex = colorHex.ifBlank { "#00B386" }
             )
-            notifyUser("Category updated.")
+            dao.updateCustomCategory(updated)
+            queueCloudAfterLocal { user ->
+                LocalFirstCloudSync.queueCustomCategory(app, user, updated)
+                affectedDebits.forEach { d ->
+                    LocalFirstCloudSync.queueExpense(app, user, d.copy(customCategoryName = trimmed))
+                }
+            }
+            notifyUser(
+                if (affectedDebits.isNotEmpty()) {
+                    "Category renamed to \"$trimmed\" (${affectedDebits.size} expense(s) updated)."
+                } else {
+                    "Category updated."
+                }
+            )
         }
     }
 
-    fun deleteCustomCategory(category: CustomCategory) {
+    fun deleteCustomCategory(
+        category: CustomCategory,
+        fallbackCategory: String = DebitCategory.GENERAL.name
+    ) {
         launchSafe {
             val uid = getActiveUserId()
+            val resolvedFallback = CategoryFallbackResolver.resolveCategoryKey(fallbackCategory)
+                .takeIf { it != DebitCategory.CUSTOM.name } ?: DebitCategory.GENERAL.name
+            val fallbackLabel = CategoryFallbackResolver.displayLabel(resolvedFallback)
             val target = category.copy(userId = category.userId.ifBlank { uid })
+
+            val affectedDebits = dao.getDebitsForCustomCategoryName(target.name, uid)
+            val movedCount = dao.fallbackCustomCategoryOnDebits(target.name, resolvedFallback, uid)
+            dao.fallbackCustomCategoryOnLearnedRules(target.name, resolvedFallback, uid)
+
             CloudSyncPreferences.markCategoryDeleted(app, uid, target.name)
             dao.deleteCustomCategoryByName(target.name, uid)
             dao.deleteCustomCategory(target)
-            queueCloudAfterLocal { user -> LocalFirstCloudSync.queueCustomCategoryDeletion(app, user, target) }
-            notifyUser("Category \"${category.name}\" removed.")
+
+            queueCloudAfterLocal { user ->
+                affectedDebits.forEach { d ->
+                    LocalFirstCloudSync.queueExpense(
+                        app,
+                        user,
+                        d.copy(category = resolvedFallback, customCategoryName = "")
+                    )
+                }
+                LocalFirstCloudSync.queueCustomCategoryDeletion(app, user, target)
+            }
+            notifyUser(
+                if (movedCount > 0) {
+                    "Category \"${category.name}\" removed. $movedCount expense(s) moved to $fallbackLabel."
+                } else {
+                    "Category \"${category.name}\" removed."
+                }
+            )
         }
     }
 
@@ -1865,8 +1914,6 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
             var targetMonth = m
             var targetYear = y
             var existing = dao.getSalaryRecordDirect(m, y, activeUid)
-                ?: dao.getSalaryRecordDirect(m, y, "")
-                ?: dao.getSalaryRecordDirect(m, y, "user_default")
 
             var currentSources = getOrCreateIncomeSources(existing)
             var index = currentSources.indexOfFirst {
@@ -1876,8 +1923,6 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
             // If not found in the current month, scan all salary records
             if (index == -1) {
                 val allSalaries = dao.getAllSalaryRecordsDirect(activeUid)
-                    .ifEmpty { dao.getAllSalaryRecordsDirect("") }
-                    .ifEmpty { dao.getAllSalaryRecordsDirect("user_default") }
                 for (sal in allSalaries) {
                     val sources = getOrCreateIncomeSources(sal)
                     val foundIdx = sources.indexOfFirst {
@@ -1922,8 +1967,6 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         launchSafe {
             val activeUid = getActiveUserId()
             val existing = dao.getSalaryRecordDirect(m, y, activeUid)
-                ?: dao.getSalaryRecordDirect(m, y, "")
-                ?: dao.getSalaryRecordDirect(m, y, "user_default")
             val currentSources = getOrCreateIncomeSources(existing)
             val removed = currentSources.removeAll { it.id == id }
             if (removed) {
@@ -3240,7 +3283,11 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 Log.w("FinMoneyViewModel", "Firebase user reload skipped: ${e.message}")
             }
             val refreshed = Firebase.auth.currentUser ?: user
-            val existing = dao.getUserProfileDirect()
+            val activeLocal = dao.getUserProfileDirect()
+            if (activeLocal != null && activeLocal.userId != refreshed.uid) {
+                dao.deactivateAllUserProfiles()
+            }
+            val existing = dao.getUserById(refreshed.uid)
             val phone10 = FinMoneyAuthService.phoneDigitsFromFirebase(refreshed).ifBlank { existing?.phoneNumber ?: "" }
             val phoneVerified = FinMoneyAuthService.isPhoneLinkedOnFirebase(refreshed) || (existing?.isOtpVerified == true && phone10.isNotBlank())
             val finalEmail = refreshed.email?.trim()?.lowercase().orEmpty()
@@ -3263,7 +3310,12 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 lastLoginAt = System.currentTimeMillis()
             )
             dao.insertOrUpdateUserProfile(profile)
-            UserLocalDataScoping.assignOrphanedRowsToUser(dao, refreshed.uid)
+            val hasOtherAuthenticatedProfile = dao.getAllUserProfiles().any {
+                it.userId.isNotBlank() && it.userId != "user_default" && it.userId != refreshed.uid
+            }
+            if (!hasOtherAuthenticatedProfile) {
+                UserLocalDataScoping.assignOrphanedRowsToUser(dao, refreshed.uid)
+            }
             val cloudCtx = CloudUserContextResolver.fromProfile(profile, refreshed.uid)
             val profileCloud = userCloudRepository.upsertUserProfileSnapshot(cloudCtx, profile)
             if (profileCloud.isFailure) {
@@ -3674,30 +3726,36 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 val fbPhotoUri = user.photoUrl?.toString()
                     ?: user.providerData.firstNotNullOfOrNull { it.photoUrl?.toString() }
 
-                val existing = dao.getUserProfileDirect()
+                val activeLocal = dao.getUserProfileDirect()
 
-                // If authenticated as a different user or stale local cached profile exists, deactivate old profile
-                if (existing != null && existing.userId != uid) {
-                    Log.i("FinMoneyViewModel", "Switching user session to $uid. Deactivating stale local user profile (${existing.userId}).")
+                // If authenticated as a different user, deactivate the old profile and never copy its fields.
+                if (activeLocal != null && activeLocal.userId != uid) {
+                    Log.i("FinMoneyViewModel", "Switching user session to $uid. Deactivating stale local user profile (${activeLocal.userId}).")
                     dao.deactivateAllUserProfiles()
                 }
 
-                val finalPhone = if (cleanPhone.isNotBlank()) cleanPhone else (existing?.phoneNumber ?: "")
-                val finalEmail = if (fbEmail.isNotBlank()) fbEmail else (existing?.email ?: "")
-                val finalName = if (fbDisplayName.isNotBlank() && fbDisplayName != "Signed Out") fbDisplayName else (existing?.name ?: "FinMoney Member")
+                val targetExisting = dao.getUserById(uid)
+
+                val finalPhone = if (cleanPhone.isNotBlank()) cleanPhone else (targetExisting?.phoneNumber ?: "")
+                val finalEmail = if (fbEmail.isNotBlank()) fbEmail else (targetExisting?.email ?: "")
+                val finalName = if (fbDisplayName.isNotBlank() && fbDisplayName != "Signed Out" && fbDisplayName != "FinMoney Member") {
+                    fbDisplayName
+                } else {
+                    targetExisting?.name?.takeIf { it.isNotBlank() && it != "Signed Out" } ?: fbDisplayName
+                }
 
                 val updatedProfile = UserProfile(
                     userId = uid,
                     name = finalName,
                     email = finalEmail,
                     phoneNumber = finalPhone,
-                    profilePicUri = fbPhotoUri ?: existing?.profilePicUri ?: existing?.profileImageUri,
-                    profileImageUri = fbPhotoUri ?: existing?.profileImageUri ?: existing?.profilePicUri,
+                    profilePicUri = fbPhotoUri ?: targetExisting?.profilePicUri ?: targetExisting?.profileImageUri,
+                    profileImageUri = fbPhotoUri ?: targetExisting?.profileImageUri ?: targetExisting?.profilePicUri,
                     isOtpVerified = FinMoneyAuthService.isPhoneLinkedOnFirebase(user),
                     isEmailVerified = FinMoneyAuthService.isEmailVerifiedOnFirebase(user),
                     isCurrentActive = true,
-                    monthlyBudget = existing?.monthlyBudget ?: 0.0,
-                    currencySymbol = existing?.currencySymbol ?: "₹",
+                    monthlyBudget = targetExisting?.monthlyBudget ?: 0.0,
+                    currencySymbol = targetExisting?.currencySymbol ?: "₹",
                     lastLoginAt = System.currentTimeMillis()
                 )
 
@@ -3712,6 +3770,15 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
     init {
         launchSafe(Dispatchers.IO) {
             DatabaseHealthGuard.verifyAndRepairDatabase(dao, forceReset = false)
+            CategoryFallbackResolver.LEGACY_CATEGORY_SQL_MAP.forEach { (legacy, target) ->
+                try {
+                    dao.migrateLegacyDebitCategory(legacy, target)
+                    dao.migrateLegacyBankTxCategory(legacy, target)
+                    dao.migrateLegacyLearnedRuleCategory(legacy, target)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Legacy category migration skipped for $legacy -> $target: ${e.message}")
+                }
+            }
             checkAndAutoPrefillNewMonth(_currentMonth.value, _currentYear.value)
         }
         try {

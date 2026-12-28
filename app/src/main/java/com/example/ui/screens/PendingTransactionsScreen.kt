@@ -641,13 +641,21 @@ fun PendingTransactionCard(
     val incReason = if (!transaction.incorrectReason.isNullOrBlank()) transaction.incorrectReason!! else (auditResult?.incorrectReason ?: "Potential parsing anomaly or non-financial alert.")
 
     val isCredit = transaction.type.equals("CREDIT", ignoreCase = true)
-    var selectedCategory by remember { mutableStateOf(transaction.category.ifBlank { "GENERAL" }) }
+    var selectedCategory by remember(transaction.id, transaction.category) {
+        mutableStateOf(
+            com.example.data.model.CategoryFallbackResolver.resolveCategoryKey(transaction.category)
+        )
+    }
+    val isSelfTransfer = com.example.data.model.CategoryFallbackResolver.isSelfTransferCategory(selectedCategory)
+    val isPeerTransfer = com.example.data.model.CategoryFallbackResolver.isPeerTransferCategory(selectedCategory)
     var showCategoryMenu by remember { mutableStateOf(false) }
     var showEditDetailsDialog by remember { mutableStateOf(false) }
     var editedMerchantName by remember(transaction.merchant) { mutableStateOf(transaction.merchant) }
 
     val categories = remember {
         listOf(
+            "SELF_TRANSFER" to "Self Transfer (Net ₹0)",
+            "PEER_TRANSFER" to "Peer Transfer (P2P)",
             "OUTSIDE_FOOD" to "Dining & Food",
             "GROCERIES" to "Groceries",
             "SHOPPING" to "Shopping",
@@ -655,9 +663,12 @@ fun PendingTransactionCard(
             "TRAVEL" to "Travel",
             "RECHARGE" to "Recharge & Utilities",
             "ELECTRICITY" to "Electricity & Bills",
+            "INTERNET" to "Internet & WiFi",
+            "OTT" to "OTT Subscriptions",
             "PHARMACY" to "Medicines",
             "EMI" to "Loan / EMI",
             "RENT" to "Rent & Housing",
+            "INVESTMENT" to "Investment / SIP",
             "GENERAL" to "General Expense"
         )
     }
@@ -988,9 +999,86 @@ fun PendingTransactionCard(
                 }
             }
 
+            // Transfer Status & One-Tap Reclassification Chips
+            if (isSelfTransfer || isPeerTransfer) {
+                Surface(
+                    shape = RoundedCornerShape(AppTheme.dimensions.chipCornerRadius),
+                    color = if (isSelfTransfer) Color(0xFFE0F2FE) else Color(0xFFEDE9FE),
+                    border = BorderStroke(
+                        0.75.dp,
+                        if (isSelfTransfer) Color(0xFF0369A1).copy(alpha = 0.35f) else Color(0xFF6D28D9).copy(alpha = 0.35f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isSelfTransfer) Icons.Default.SwapHoriz else Icons.Default.People,
+                            contentDescription = null,
+                            tint = if (isSelfTransfer) Color(0xFF0369A1) else Color(0xFF6D28D9),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isSelfTransfer) {
+                                "Self Transfer · Excluded from monthly spend & income"
+                            } else {
+                                "Peer Transfer (P2P) · Review or switch to Self Transfer"
+                            },
+                            style = AppTheme.typography.caption,
+                            fontWeight = FontWeight.Medium,
+                            color = if (isSelfTransfer) Color(0xFF0369A1) else Color(0xFF6D28D9)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val transferChips = listOf(
+                    "SELF_TRANSFER" to "Self Transfer",
+                    "PEER_TRANSFER" to "Peer Transfer",
+                    "GENERAL" to "Expense"
+                )
+                transferChips.forEach { (chipKey, chipLabel) ->
+                    val isSelected = when (chipKey) {
+                        "SELF_TRANSFER" -> isSelfTransfer
+                        "PEER_TRANSFER" -> isPeerTransfer
+                        else -> !isSelfTransfer && !isPeerTransfer
+                    }
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = {
+                            if (selectedCategory != chipKey && !isSelected) {
+                                selectedCategory = chipKey
+                                onUpdateCategoryAndMerchant(chipKey, transaction.merchant)
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = chipLabel,
+                                style = AppTheme.typography.labelSmall,
+                                maxLines = 1
+                            )
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("tx_transfer_chip_${chipKey.lowercase()}_${transaction.id}")
+                    )
+                }
+            }
+
             // Action Buttons: Approve & Reject
             val approveButtonText = when {
                 isDup -> "Approve Anyway"
+                isSelfTransfer -> "Save Self Transfer"
+                isPeerTransfer -> "Save Peer Transfer"
                 isInc -> if (isCredit) "Approve Income" else "Approve Expense"
                 transaction.matchedDebitId != null -> "Mark as Paid"
                 isCredit -> "Approve Income"

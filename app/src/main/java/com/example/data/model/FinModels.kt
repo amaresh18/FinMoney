@@ -9,7 +9,7 @@ enum class DebitCategory {
     GROCERIES, UTILITIES, RENT, EMI, LOAN, SUBSCRIPTION, DINING, TRANSPORT, SHOPPING, INVESTMENT, GENERAL,
     CHIT, INSURANCE, SCHOOL_FEES, HOSTEL_FEES, MAID, MAINTENANCE, ELECTRICITY, INTERNET, RECHARGE,
     OUTSIDE_FOOD, MILK, NEWSPAPER, OTT, PHARMACY, HOSPITAL, TRAVEL, TOURS, FUEL,
-    SAVING, DEBT_REPAY, LENDING, DONATION, CUSTOM
+    SAVING, DEBT_REPAY, LENDING, DONATION, SELF_TRANSFER, PEER_TRANSFER, CUSTOM
 }
 
 data class BankBalanceItem(
@@ -57,7 +57,9 @@ data class MonthlyFinanceSummary(
     val totalBankDebits: Double = 0.0,
     val totalCcDebits: Double = 0.0,
     val totalPaidBankDebits: Double = 0.0,
-    val totalPaidCcDebits: Double = 0.0
+    val totalPaidCcDebits: Double = 0.0,
+    val totalSelfTransfers: Double = 0.0,
+    val totalPeerTransfers: Double = 0.0
 )
 
 data class ReconciliationSummary(

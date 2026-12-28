@@ -1,6 +1,7 @@
 package com.example.merchant247
 
 import android.content.Context
+import com.google.firebase.auth.FirebaseAuth
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,19 +22,46 @@ interface Merchant247TransactionPersistence {
         resolvedTransactionId: String = ""
     )
     fun clearAll()
+    fun reloadForUser(userId: String) {}
 }
 
-class SharedPrefsMerchant247TransactionStore(context: Context) : Merchant247TransactionPersistence {
+class SharedPrefsMerchant247TransactionStore(
+    context: Context,
+    private val userIdProvider: () -> String = {
+        runCatching { FirebaseAuth.getInstance().currentUser?.uid.orEmpty() }.getOrDefault("")
+    }
+) : Merchant247TransactionPersistence {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val gson = Gson()
     private val listType = object : TypeToken<List<Merchant247TransactionRecord>>() {}.type
 
-    private val _transactions = MutableStateFlow(loadPersisted())
+    private var activeUserId: String = sanitizeUid(userIdProvider())
+    private val _transactions = MutableStateFlow(loadPersisted(activeUserId))
     override val transactions: StateFlow<List<Merchant247TransactionRecord>> = _transactions.asStateFlow()
 
+    private fun keyForUser(uid: String): String? {
+        val clean = sanitizeUid(uid)
+        return if (clean.isBlank()) null else "${KEY_TX_PREFIX}_$clean"
+    }
+
+    private fun ensureCurrentUser() {
+        val resolved = sanitizeUid(userIdProvider())
+        if (resolved != activeUserId) {
+            activeUserId = resolved
+            _transactions.value = loadPersisted(activeUserId)
+        }
+    }
+
+    override fun reloadForUser(userId: String) {
+        val clean = sanitizeUid(userId)
+        activeUserId = clean
+        _transactions.value = loadPersisted(clean)
+    }
+
     @Suppress("USELESS_ELVIS", "UNNECESSARY_SAFE_CALL")
-    private fun loadPersisted(): List<Merchant247TransactionRecord> {
-        val raw = prefs.getString(KEY_TX_JSON, null) ?: return emptyList()
+    private fun loadPersisted(uid: String): List<Merchant247TransactionRecord> {
+        val key = keyForUser(uid) ?: return emptyList()
+        val raw = prefs.getString(key, null) ?: return emptyList()
         return try {
             val parsed: List<Merchant247TransactionRecord>? = gson.fromJson(raw, listType)
             parsed.orEmpty()
@@ -59,10 +87,13 @@ class SharedPrefsMerchant247TransactionStore(context: Context) : Merchant247Tran
     private fun persist(items: List<Merchant247TransactionRecord>) {
         val sorted = items.sortedByDescending { it.createdAtEpochMs }.take(MAX_ITEMS)
         _transactions.value = sorted
-        prefs.edit().putString(KEY_TX_JSON, gson.toJson(sorted)).apply()
+        val key = keyForUser(activeUserId) ?: return
+        prefs.edit().putString(key, gson.toJson(sorted)).apply()
     }
 
     override fun upsert(record: Merchant247TransactionRecord) {
+        ensureCurrentUser()
+        if (keyForUser(activeUserId) == null) return
         val remaining = _transactions.value.filterNot { it.id == record.id }
         persist(listOf(record) + remaining)
     }
@@ -73,6 +104,8 @@ class SharedPrefsMerchant247TransactionStore(context: Context) : Merchant247Tran
         message: String,
         resolvedTransactionId: String
     ) {
+        ensureCurrentUser()
+        if (keyForUser(activeUserId) == null) return
         val now = System.currentTimeMillis()
         val updated = _transactions.value.map { item ->
             val matches = item.id == idOrTxId ||
@@ -92,14 +125,19 @@ class SharedPrefsMerchant247TransactionStore(context: Context) : Merchant247Tran
     }
 
     override fun clearAll() {
+        ensureCurrentUser()
         _transactions.value = emptyList()
-        prefs.edit().remove(KEY_TX_JSON).apply()
+        val key = keyForUser(activeUserId) ?: return
+        prefs.edit().remove(key).apply()
     }
 
     companion object {
         private const val PREFS_NAME = "finmoney_merchant247_tx"
-        private const val KEY_TX_JSON = "transactions_v1"
+        private const val KEY_TX_PREFIX = "transactions_v2"
         private const val MAX_ITEMS = 150
+
+        private fun sanitizeUid(raw: String): String =
+            raw.trim().replace(Regex("[^A-Za-z0-9_-]"), "")
     }
 }
 

@@ -116,7 +116,8 @@ object KuberaContextBuilder {
         var fixedExpenses = 0.0
         var variableExpenses = 0.0
 
-        val groupedByCategory = debits.groupBy { it.category }
+        val spendDebits = debits.filter { !com.example.data.model.CategoryFallbackResolver.isSelfTransferCategory(it.category) }
+        val groupedByCategory = spendDebits.groupBy { com.example.data.model.CategoryFallbackResolver.resolveCategoryKey(it.category) }
         for ((catKey, items) in groupedByCategory) {
             val catTotal = items.sumOf { it.amount }
             val catPaid = items.filter { it.isPaid }.sumOf { it.amount }

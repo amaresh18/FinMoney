@@ -1,0 +1,429 @@
+package com.example
+
+import com.example.merchant247.BbpsBillHelpers
+import com.example.merchant247.BbpsInputParamSpec
+import com.example.merchant247.InMemoryMerchant247SavedBillerStore
+import com.example.merchant247.Merchant247Validators
+import com.example.merchant247.PrefetchedBillItem
+import com.example.merchant247.SavedBillerBrand
+import com.example.merchant247.SavedBillerRecord
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BillsUsabilityAndBbpsTest {
+
+    @Test
+    fun repairAndDeduplicate_idfcFastagSavedAsElectricityAndFastag_collapsesToSingleFastag() {
+        val misclassified = SavedBillerRecord(
+            id = "old_elec",
+            nickname = "Gajawad Srinivas",
+            categoryLabel = "Electricity",
+            accountNumber = "TS08EV2288",
+            brand = SavedBillerBrand.ELECTRICITY,
+            billerId = "IDFC00000NAT01",
+            billerName = "IDFC FIRST Bank FASTag",
+            paramName = "Vehicle Registration Number",
+            verifiedFromApi = true,
+            createdAtEpochMs = 1000L
+        )
+        val properFastag = SavedBillerRecord(
+            id = "new_fastag",
+            nickname = "Gajawad Srinivas",
+            categoryLabel = "FASTag",
+            accountNumber = "ts08 ev 2288",
+            brand = SavedBillerBrand.FASTAG,
+            billerId = "IDFC00000NAT01",
+            billerName = "IDFC FIRST Bank FASTag",
+            paramName = "Vehicle Registration Number",
+            savedParams = mapOf("Vehicle Registration Number" to "TS08EV2288"),
+            verifiedFromApi = true,
+            createdAtEpochMs = 2000L
+        )
+
+        val deduped = BbpsBillHelpers.deduplicateSavedBillers(listOf(misclassified, properFastag))
+        assertEquals(1, deduped.size)
+        assertEquals(SavedBillerBrand.FASTAG, deduped.first().brand)
+        assertEquals("FASTag", deduped.first().categoryLabel)
+        assertTrue(deduped.first().isRechargeBased)
+    }
+
+    @Test
+    fun repairMisclassifiedBrand_vehiclePlateUnderElectricity_becomesFastag() {
+        val record = SavedBillerRecord(
+            id = "veh_1",
+            nickname = "My Car",
+            categoryLabel = "Electricity",
+            accountNumber = "TS08EV2288",
+            brand = SavedBillerBrand.ELECTRICITY,
+            billerName = "IDFC FIRST Bank",
+            verifiedFromApi = true
+        )
+        val repaired = BbpsBillHelpers.repairMisclassifiedBrand(record)
+        assertEquals(SavedBillerBrand.FASTAG, repaired.brand)
+        assertTrue(repaired.isRechargeBased)
+    }
+
+    @Test
+    fun sortPrefetchedBillsByDueDate_excludesFastagDthPrepaidAndNcmc() {
+        val fastagBill = sampleBill(
+            recordId = "fastag_1",
+            billerId = "IDFC00000NAT01",
+            billerName = "IDFC FIRST Bank FASTag",
+            category = "FASTag",
+            account = "TS08EV2288",
+            amount = 100.0,
+            dueDate = "",
+            brand = SavedBillerBrand.FASTAG,
+            requestId = "req_f1"
+        )
+        val dthBill = sampleBill(
+            recordId = "dth_1",
+            billerId = "TATA00000NAT01",
+            billerName = "Tata Play DTH",
+            category = "DTH",
+            account = "1234567890",
+            amount = 350.0,
+            dueDate = "",
+            brand = SavedBillerBrand.DTH,
+            requestId = "req_d1"
+        )
+        val prepaidBill = sampleBill(
+            recordId = "pre_1",
+            billerId = "JIO00000NAT01",
+            billerName = "Jio Prepaid",
+            category = "Mobile Prepaid",
+            account = "9876543210",
+            amount = 299.0,
+            dueDate = "",
+            brand = SavedBillerBrand.JIO,
+            requestId = "req_p1"
+        )
+        val iciciCcBill = sampleBill(
+            recordId = "icici_1",
+            billerId = "ICIC00000NAT01",
+            billerName = "ICICI Credit Card",
+            category = "Credit Card",
+            account = "9005",
+            amount = 14365.52,
+            dueDate = "2027-01-03",
+            brand = SavedBillerBrand.CREDIT_CARD,
+            requestId = "req_cc1"
+        )
+
+        val sorted = Merchant247Validators.sortPrefetchedBillsByDueDate(
+            listOf(fastagBill, dthBill, prepaidBill, iciciCcBill)
+        )
+        assertEquals(1, sorted.size)
+        assertEquals("icici_1", sorted.first().billerRecordId)
+        assertFalse(sorted.first().isRechargeBased)
+    }
+
+    @Test
+    fun deduplicatePrefetchedBills_collapsesDuplicateRequestAndAccountEntries() {
+        val olderNoDate = sampleBill(
+            recordId = "cc_a",
+            billerId = "HDFC00000NAT01",
+            billerName = "HDFC Bank Credit Card",
+            category = "Credit Card",
+            account = "XX4321",
+            amount = 5200.0,
+            dueDate = "",
+            brand = SavedBillerBrand.CREDIT_CARD,
+            requestId = "req_hdfc_1",
+            fetchedAt = 1000L
+        )
+        val newerWithDate = sampleBill(
+            recordId = "cc_b",
+            billerId = "HDFC00000NAT01",
+            billerName = "HDFC Bank Credit Card",
+            category = "Credit Card",
+            account = "4321",
+            amount = 5200.0,
+            dueDate = "2027-01-10",
+            brand = SavedBillerBrand.CREDIT_CARD,
+            requestId = "req_hdfc_2",
+            fetchedAt = 2000L
+        )
+        val exactSameReq = newerWithDate.copy(billerRecordId = "cc_c", billAmount = 5200.0)
+
+        val result = BbpsBillHelpers.deduplicatePrefetchedBills(
+            listOf(olderNoDate, newerWithDate, exactSameReq)
+        )
+        assertEquals(1, result.size)
+        assertEquals("2027-01-10", result.first().dueDate)
+    }
+
+    @Test
+    fun buildBbpsParams_hdfcCreditCard_mapsMobileAndLast4WithoutSwapping() {
+        val specs = listOf(
+            BbpsInputParamSpec(
+                paramName = "Registered Mobile Number",
+                dataType = "NUMERIC",
+                minLength = 10,
+                maxLength = 10,
+                isOptional = false
+            ),
+            BbpsInputParamSpec(
+                paramName = "Last 4 digits of Credit Card Number",
+                dataType = "NUMERIC",
+                minLength = 4,
+                maxLength = 4,
+                isOptional = false
+            )
+        )
+
+        val params = BbpsBillHelpers.buildBbpsParams(
+            specs = specs,
+            savedParams = emptyMap(),
+            primaryAccount = "XX4321",
+            mobileNumber = "+91 9876543210"
+        )
+
+        assertEquals("9876543210", params["Registered Mobile Number"])
+        assertEquals("4321", params["Last 4 digits of Credit Card Number"])
+        assertTrue(BbpsBillHelpers.missingRequiredParams(specs, params).isEmpty())
+    }
+
+    @Test
+    fun buildBbpsParams_savedParamsPreservedAcrossMultipleCreditCardFields() {
+        val specs = listOf(
+            BbpsInputParamSpec(paramName = "Registered Mobile Number", dataType = "NUMERIC", minLength = 10, maxLength = 10),
+            BbpsInputParamSpec(paramName = "Last 4 digits of Card", dataType = "NUMERIC", minLength = 4, maxLength = 4)
+        )
+        val params = BbpsBillHelpers.buildBbpsParams(
+            specs = specs,
+            savedParams = mapOf(
+                "Registered Mobile Number" to "9123456789",
+                "Last 4 digits of Card" to "8899"
+            ),
+            primaryAccount = "8899",
+            mobileNumber = "9000000000"
+        )
+        assertEquals("9123456789", params["Registered Mobile Number"])
+        assertEquals("8899", params["Last 4 digits of Card"])
+    }
+
+    @Test
+    fun inMemoryStore_upsertDeduplicatesAndMergesSavedParams() {
+        val store = InMemoryMerchant247SavedBillerStore()
+        store.upsert(
+            SavedBillerRecord(
+                id = "hdfc_1",
+                nickname = "HDFC Card",
+                categoryLabel = "Credit Card",
+                accountNumber = "XX4321",
+                brand = SavedBillerBrand.CREDIT_CARD,
+                billerId = "HDFC00000NAT01",
+                billerName = "HDFC Bank Credit Card",
+                paramName = "Last 4 digits of Credit Card Number",
+                savedParams = mapOf("Last 4 digits of Credit Card Number" to "4321"),
+                verifiedFromApi = true
+            )
+        )
+        store.upsert(
+            SavedBillerRecord(
+                id = "hdfc_2",
+                nickname = "HDFC Card",
+                categoryLabel = "Credit Card",
+                accountNumber = "4321",
+                brand = SavedBillerBrand.CREDIT_CARD,
+                billerId = "HDFC00000NAT01",
+                billerName = "HDFC Bank Credit Card",
+                paramName = "Last 4 digits of Credit Card Number",
+                savedParams = mapOf(
+                    "Registered Mobile Number" to "9876543210",
+                    "Last 4 digits of Credit Card Number" to "4321"
+                ),
+                verifiedFromApi = true
+            )
+        )
+
+        val stored = store.billers.value
+        assertEquals(1, stored.size)
+        assertEquals("9876543210", stored.first().savedParams["Registered Mobile Number"])
+        assertEquals("4321", stored.first().savedParams["Last 4 digits of Credit Card Number"])
+    }
+
+    @Test
+    fun buildBbpsParams_vehicleRegisteredNumberVrn_doesNotPrefillMobileNumber() {
+        val specs = listOf(
+            BbpsInputParamSpec(
+                paramName = "Vehicle Registered Number (VRN)",
+                dataType = "ALPHANUMERIC",
+                minLength = 7,
+                maxLength = 15,
+                isOptional = false
+            )
+        )
+        val params = BbpsBillHelpers.buildBbpsParams(
+            specs = specs,
+            savedParams = emptyMap(),
+            primaryAccount = "",
+            mobileNumber = "9493833887"
+        )
+        assertFalse(BbpsBillHelpers.isMobileParamSpec(specs.first()))
+        assertTrue(params["Vehicle Registered Number (VRN)"].isNullOrBlank())
+    }
+
+    @Test
+    fun isMobileParamSpec_distinguishesMobileFieldsFromOtherRegisteredFields() {
+        assertFalse(BbpsBillHelpers.isMobileParamSpec(BbpsInputParamSpec("Vehicle Registered Number (VRN)")))
+        assertFalse(BbpsBillHelpers.isMobileParamSpec(BbpsInputParamSpec("Registered Vehicle Number")))
+        assertFalse(BbpsBillHelpers.isMobileParamSpec(BbpsInputParamSpec("Registered Email ID")))
+        assertFalse(BbpsBillHelpers.isMobileParamSpec(BbpsInputParamSpec("Registered Account Number")))
+        assertFalse(BbpsBillHelpers.isMobileParamSpec(BbpsInputParamSpec("Contact Email")))
+
+        assertTrue(BbpsBillHelpers.isMobileParamSpec(BbpsInputParamSpec("Registered Mobile Number", dataType = "NUMERIC", minLength = 10, maxLength = 10)))
+        assertTrue(BbpsBillHelpers.isMobileParamSpec(BbpsInputParamSpec("Mobile Number linked to Credit Card", dataType = "NUMERIC", minLength = 10, maxLength = 10)))
+        assertTrue(BbpsBillHelpers.isMobileParamSpec(BbpsInputParamSpec("RMN", dataType = "NUMERIC", minLength = 10, maxLength = 10)))
+    }
+
+    @Test
+    fun npsTierWithZeroMaxLength_resolvesToDropdownAndNeverTruncatesToEmpty() {
+        val tierSpec = BbpsInputParamSpec(
+            paramName = "Tier",
+            dataType = "ALPHANUMERIC",
+            minLength = 0,
+            maxLength = 0,
+            isOptional = false
+        )
+        val resolved = com.example.merchant247.BbpsFieldCatalog.resolveField(
+            spec = tierSpec,
+            categoryHint = "National Pension System",
+            billerName = "National Pension System"
+        )
+        assertEquals(com.example.merchant247.BbpsFieldControlType.DROPDOWN, resolved.controlType)
+        assertEquals(listOf("Tier I", "Tier II"), resolved.dropdownOptions)
+        assertEquals("Tier I", com.example.merchant247.BbpsFieldCatalog.sanitizeInput("Tier I", resolved))
+        assertFalse(resolved.helperText.contains("0 characters"))
+        assertFalse(resolved.allowPrefillMobile)
+        assertFalse(resolved.allowPrefillPrimaryAccount)
+    }
+
+    @Test
+    fun npsAllFields_resolveToProperControlsAndSafePrefills() {
+        val amountSpec = BbpsInputParamSpec("Contribution Amount (Rs.)", "NUMERIC", minLength = 3, maxLength = 12)
+        val dobSpec = BbpsInputParamSpec("DOB (dd/mm/yyyy)", "ALPHANUMERIC", minLength = 10, maxLength = 10)
+        val pranSpec = BbpsInputParamSpec("PRAN (12 Digit)/Mobile Number (10 Digit)", "NUMERIC", minLength = 10, maxLength = 12)
+        val tierSpec = BbpsInputParamSpec("Tier", "ALPHANUMERIC", minLength = 0, maxLength = 0)
+
+        val rAmount = com.example.merchant247.BbpsFieldCatalog.resolveField(amountSpec, "National Pension System", "NPS")
+        val rDob = com.example.merchant247.BbpsFieldCatalog.resolveField(dobSpec, "National Pension System", "NPS")
+        val rPran = com.example.merchant247.BbpsFieldCatalog.resolveField(pranSpec, "National Pension System", "NPS")
+        val rTier = com.example.merchant247.BbpsFieldCatalog.resolveField(tierSpec, "National Pension System", "NPS")
+
+        assertEquals(com.example.merchant247.BbpsFieldControlType.AMOUNT, rAmount.controlType)
+        assertEquals("100.50", com.example.merchant247.BbpsFieldCatalog.sanitizeInput("100.509", rAmount))
+        assertEquals(com.example.merchant247.BbpsFieldControlType.DATE, rDob.controlType)
+        assertEquals("18/08/1992", com.example.merchant247.BbpsFieldCatalog.formatDateForPattern(1992, 8, 18, rDob.dateFormatPattern))
+        assertEquals(com.example.merchant247.BbpsFieldControlType.PRAN_OR_MOBILE, rPran.controlType)
+        assertEquals(com.example.merchant247.BbpsFieldControlType.DROPDOWN, rTier.controlType)
+
+        val mapped = BbpsBillHelpers.buildBbpsParams(
+            specs = listOf(amountSpec, dobSpec, pranSpec, tierSpec),
+            savedParams = emptyMap(),
+            primaryAccount = "9493833887",
+            mobileNumber = "9493833887",
+            categoryHint = "National Pension System",
+            billerName = "National Pension System"
+        )
+        assertTrue(mapped["Contribution Amount (Rs.)"].isNullOrBlank())
+        assertTrue(mapped["DOB (dd/mm/yyyy)"].isNullOrBlank())
+        assertTrue(mapped["Tier"].isNullOrBlank())
+        assertEquals("9493833887", mapped["PRAN (12 Digit)/Mobile Number (10 Digit)"])
+    }
+
+    @Test
+    fun regexAlternationAndApiOptions_resolveToDropdown() {
+        val fromRegex = BbpsInputParamSpec(
+            paramName = "Payment Mode",
+            regex = "^(Monthly|Quarterly|Yearly)$"
+        )
+        val rRegex = com.example.merchant247.BbpsFieldCatalog.resolveField(fromRegex, "Insurance", "LIC")
+        assertEquals(com.example.merchant247.BbpsFieldControlType.DROPDOWN, rRegex.controlType)
+        assertEquals(listOf("Monthly", "Quarterly", "Yearly"), rRegex.dropdownOptions)
+
+        val fromApi = BbpsInputParamSpec(
+            paramName = "Billing Unit (BU)",
+            options = listOf("4011 - Pune", "4012 - Mumbai")
+        )
+        val rApi = com.example.merchant247.BbpsFieldCatalog.resolveField(fromApi, "Electricity", "MSEDCL")
+        assertEquals(com.example.merchant247.BbpsFieldControlType.DROPDOWN, rApi.controlType)
+        assertEquals(listOf("4011 - Pune", "4012 - Mumbai"), rApi.dropdownOptions)
+    }
+
+    @Test
+    fun bbpsErrorMessages_extractsSpecificUpstreamReasonOverGenericOuterMessage() {
+        val json = com.google.gson.JsonParser.parseString(
+            """
+            {
+              "status": false,
+              "message": "BBPS request failed.",
+              "data": {
+                "billFetchResponse": {
+                  "responseCode": "BFR001",
+                  "responseReason": "FAILURE",
+                  "errorInfo": {
+                    "error": [
+                      { "errorCode": "BFR001", "errorMessage": "Invalid Vehicle Registration Number" }
+                    ]
+                  }
+                }
+              }
+            }
+            """.trimIndent()
+        ).asJsonObject
+
+        val extracted = com.example.merchant247.BbpsErrorMessages.extractUpstreamMessage(json)
+        assertEquals("Invalid Vehicle Registration Number (BFR001)", extracted)
+
+        val formatted503 = com.example.merchant247.BbpsErrorMessages.formatHttpErrorMessage(
+            httpCode = 503,
+            upstreamMessage = "BBPS request failed."
+        )
+        assertTrue(formatted503.contains("temporarily down", ignoreCase = true))
+        assertTrue(formatted503.contains("503"))
+
+        val formatted502WithDetail = com.example.merchant247.BbpsErrorMessages.formatHttpErrorMessage(
+            httpCode = 502,
+            upstreamMessage = "Biller bank gateway is down for maintenance"
+        )
+        assertTrue(formatted502WithDetail.contains("Biller bank gateway is down for maintenance"))
+        assertTrue(formatted502WithDetail.contains("502"))
+
+        val timeoutMsg = com.example.merchant247.BbpsErrorMessages.formatNetworkException(
+            java.net.SocketTimeoutException("Read timed out")
+        )
+        assertTrue(timeoutMsg.contains("timed out", ignoreCase = true))
+    }
+
+    private fun sampleBill(
+        recordId: String,
+        billerId: String,
+        billerName: String,
+        category: String,
+        account: String,
+        amount: Double,
+        dueDate: String,
+        brand: SavedBillerBrand,
+        requestId: String,
+        fetchedAt: Long = 1000L
+    ) = PrefetchedBillItem(
+        billerRecordId = recordId,
+        billerId = billerId,
+        billerName = billerName,
+        categoryLabel = category,
+        accountNumber = account,
+        paramName = "Account",
+        mobileNumber = "9876543210",
+        customerName = "Test User",
+        billAmount = amount,
+        dueDate = dueDate,
+        billNumber = "BILL123",
+        requestId = requestId,
+        brand = brand,
+        fetchedAtEpochMs = fetchedAt
+    )
+}

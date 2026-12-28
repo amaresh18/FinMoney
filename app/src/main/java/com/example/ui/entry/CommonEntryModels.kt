@@ -138,6 +138,8 @@ object CommonEntryValidator {
             CategoryMeta(DebitCategory.DEBT_REPAY.name, "Clearing Debt", "#EF4444", "ESSENTIALS"),
             CategoryMeta(DebitCategory.LENDING.name, "Lending", "#F97316", "ESSENTIALS"),
             CategoryMeta(DebitCategory.DONATION.name, "Donation", "#EC4899", "LIFESTYLE"),
+            CategoryMeta(DebitCategory.SELF_TRANSFER.name, "Self Transfer", "#0369A1", "TRANSFERS"),
+            CategoryMeta(DebitCategory.PEER_TRANSFER.name, "Peer Transfer", "#6D28D9", "TRANSFERS"),
             CategoryMeta(DebitCategory.GENERAL.name, "General", "#64748B", "DAILY")
         )
         val custom = customCategories.map {

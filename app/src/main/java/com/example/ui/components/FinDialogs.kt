@@ -1430,7 +1430,7 @@ fun ManageCustomCategoriesDialog(
         ConfirmDeleteDialog(
             title = "Remove \"${cat.name}\"?",
             message = if (deleteExpenseCount > 0) {
-                "$deleteExpenseCount expense(s) still use this label. They will keep the name but you can pick another category when editing. Remove this custom category?"
+                "$deleteExpenseCount expense(s) still use this category. They will safely move to General so no records break. Remove \"${cat.name}\"?"
             } else {
                 "This category will no longer appear in pickers. Existing expenses are unaffected."
             },

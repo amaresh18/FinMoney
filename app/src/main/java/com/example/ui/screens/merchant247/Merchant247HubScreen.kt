@@ -86,6 +86,7 @@ import com.example.R
 import com.example.data.model.DebitItem
 import com.example.gmail.GmailDetectedBill
 import com.example.gmail.GmailSyncViewModel
+import com.example.merchant247.BbpsBillHelpers
 import com.example.merchant247.BbpsBiller
 import com.example.merchant247.BbpsCatalogOrganizer
 import com.example.merchant247.BbpsCategory
@@ -160,22 +161,76 @@ private data class PayBillTileSpec(
     val subtitleTag: String? = null
 )
 
-private val PAY_BILL_TILES = listOf(
-    PayBillTileSpec("Electricity", "Electricity", BillTileIconType.ELECTRICITY, "INSTANT", "m247_bill_electricity", BentoPillTone.MINT, "0 Fee"),
-    PayBillTileSpec("LPG Gas\nCylinder", "LPG", BillTileIconType.LPG_GAS, "FAST", "m247_bill_lpg", BentoPillTone.CHAMBER_AMBER, "Book"),
+// 1) Recharges & Transit — prepaid / top-up services (never treated as overdue dues)
+private val RECHARGE_TRANSIT_TILES = listOf(
+    PayBillTileSpec(
+        label = "Mobile\nRecharge",
+        categoryHint = "__MOBILE_RECHARGE__",
+        iconType = BillTileIconType.MOBILE_RECHARGE,
+        badgeText = "1-TAP",
+        testTag = "m247_service_${Merchant247ServiceType.MOBILE_RECHARGE.id}",
+        pillTone = BentoPillTone.MINT,
+        subtitleTag = "Prepaid"
+    ),
+    PayBillTileSpec(
+        label = "DTH\nRecharge",
+        categoryHint = "DTH",
+        iconType = BillTileIconType.DTH,
+        badgeText = "INSTANT",
+        testTag = "m247_recharge_dth",
+        pillTone = BentoPillTone.ICE_SKY,
+        subtitleTag = "Top-up"
+    ),
+    PayBillTileSpec(
+        label = "FASTag\nRecharge",
+        categoryHint = "FASTag",
+        iconType = BillTileIconType.FASTAG,
+        badgeText = "FAST",
+        testTag = "m247_recharge_fastag",
+        pillTone = BentoPillTone.CHAMBER_AMBER,
+        subtitleTag = "Top-up"
+    ),
+    PayBillTileSpec(
+        label = "Metro /\nNCMC",
+        categoryHint = "NCMC",
+        iconType = BillTileIconType.NCMC_METRO,
+        badgeText = "TRANSIT",
+        testTag = "m247_bill_ncmc",
+        pillTone = BentoPillTone.LILAC,
+        subtitleTag = "Top-up"
+    )
+)
+
+// 2) Credit Cards & Finance — high-value bill dues and credit health
+private val FINANCE_BILL_TILES = listOf(
     PayBillTileSpec("Credit Card\nBill", "Credit Card", BillTileIconType.CREDIT_CARD, "0 FEE", "m247_bill_credit_card", BentoPillTone.ICE_SKY, "Instant"),
-    PayBillTileSpec("Mobile\nPostpaid", "Postpaid", BillTileIconType.MOBILE_POSTPAID, "BBPS", "m247_bill_postpaid", BentoPillTone.LILAC, "Auto"),
+    PayBillTileSpec("Loan\nRepayment", "Loan", BillTileIconType.LOAN_REPAYMENT, "EMI", "m247_bill_loan", BentoPillTone.SOFT_CORAL, "Quick"),
     PayBillTileSpec("LIC/Insurance\nPremium", "Insurance", BillTileIconType.INSURANCE, "VERIFIED", "m247_bill_insurance", BentoPillTone.MINT, "Safe"),
+    PayBillTileSpec(
+        label = "Credit\nScore",
+        categoryHint = "__CIBIL_SCORE__",
+        iconType = BillTileIconType.CIBIL_SCORE,
+        badgeText = "CIBIL",
+        testTag = "m247_service_${Merchant247ServiceType.CIBIL_REPORT.id}",
+        pillTone = BentoPillTone.LILAC,
+        subtitleTag = "Report"
+    )
+)
+
+// 3) Utilities & Recurring Bills
+private val UTILITY_BILL_TILES = listOf(
+    PayBillTileSpec("Electricity", "Electricity", BillTileIconType.ELECTRICITY, "INSTANT", "m247_bill_electricity", BentoPillTone.MINT, "0 Fee"),
     PayBillTileSpec("Broadband", "Broadband", BillTileIconType.BROADBAND, "INSTANT", "m247_bill_broadband", BentoPillTone.ICE_SKY, "0 Fee"),
+    PayBillTileSpec("Mobile\nPostpaid", "Postpaid", BillTileIconType.MOBILE_POSTPAID, "BBPS", "m247_bill_postpaid", BentoPillTone.LILAC, "Auto"),
+    PayBillTileSpec("LPG Gas\nCylinder", "LPG", BillTileIconType.LPG_GAS, "FAST", "m247_bill_lpg", BentoPillTone.CHAMBER_AMBER, "Book"),
     PayBillTileSpec("Piped Gas", "Gas", BillTileIconType.PIPED_GAS, "BBPS", "m247_bill_piped_gas", BentoPillTone.CHAMBER_AMBER, "Instant"),
     PayBillTileSpec("Water", "Water", BillTileIconType.WATER, "BBPS", "m247_bill_water", BentoPillTone.ICE_SKY, "0 Fee"),
-    PayBillTileSpec("Loan\nRepayment", "Loan", BillTileIconType.LOAN_REPAYMENT, "EMI", "m247_bill_loan", BentoPillTone.SOFT_CORAL, "Quick"),
     PayBillTileSpec("Landline", "Landline", BillTileIconType.LANDLINE, "BBPS", "m247_bill_landline", BentoPillTone.ICE_SKY, "Instant"),
     PayBillTileSpec("Subscriptions", "Subscription", BillTileIconType.SUBSCRIPTIONS, "OTT", "m247_bill_subscriptions", BentoPillTone.LILAC, "Renew"),
     PayBillTileSpec("Cable TV", "Cable", BillTileIconType.CABLE_TV, "FAST", "m247_bill_cable_tv", BentoPillTone.CHAMBER_AMBER, "Instant")
 )
 
-// Useful secondary & rare Bharat Connect categories ordered popular -> rare at the bottom
+// 4) More, Home & Civic — expandable Bharat Connect categories ordered popular -> specialized
 private val MORE_PAY_BILL_TILES = listOf(
     PayBillTileSpec("Education\nFees", "Education", BillTileIconType.EDUCATION_FEES, "BBPS", "m247_bill_education"),
     PayBillTileSpec("Municipal\nTaxes", "Municipal Taxes", BillTileIconType.MUNICIPAL_TAX, "CIVIC", "m247_bill_municipal_tax"),
@@ -183,7 +238,6 @@ private val MORE_PAY_BILL_TILES = listOf(
     PayBillTileSpec("Rental", "Rental", BillTileIconType.RENTAL, "FAST", "m247_bill_rental"),
     PayBillTileSpec("Prepaid\nMeter", "Prepaid Meter", BillTileIconType.PREPAID_METER, "INSTANT", "m247_bill_prepaid_meter"),
     PayBillTileSpec("EV\nRecharge", "EV Recharge", BillTileIconType.EV_RECHARGE, "GREEN", "m247_bill_ev"),
-    PayBillTileSpec("Metro /\nNCMC", "NCMC", BillTileIconType.NCMC_METRO, "TRANSIT", "m247_bill_ncmc"),
     PayBillTileSpec("Hospital &\nPathology", "Hospital", BillTileIconType.HOSPITAL, "CARE", "m247_bill_hospital"),
     PayBillTileSpec("Recurring\nDeposit", "Recurring Deposit", BillTileIconType.RECURRING_DEPOSIT, "SAVE", "m247_bill_rd"),
     PayBillTileSpec("NPS /\nPension", "National Pension", BillTileIconType.NPS_PENSION, "GOVT", "m247_bill_nps"),
@@ -195,8 +249,9 @@ private val MORE_PAY_BILL_TILES = listOf(
 )
 
 private fun buildExpandedMoreBillTiles(liveCategories: List<BbpsCategory>): List<PayBillTileSpec> {
-    val alreadyCoveredTypes = (PAY_BILL_TILES + MORE_PAY_BILL_TILES).map { it.iconType }.toSet() +
-        setOf(BillTileIconType.MOBILE_RECHARGE, BillTileIconType.DTH, BillTileIconType.FASTAG)
+    val alreadyCoveredTypes = (
+        RECHARGE_TRANSIT_TILES + FINANCE_BILL_TILES + UTILITY_BILL_TILES + MORE_PAY_BILL_TILES
+    ).map { it.iconType }.toSet()
     val extraLiveTiles = BbpsCatalogOrganizer.sortCategoriesByPopularity(liveCategories)
         .filter { cat ->
             val iconType = resolveBillTileIconType(cat.name, cat.slug)
@@ -268,14 +323,32 @@ fun Merchant247HubScreen(
     }
 
     val apiVerifiedBillers = remember(savedBillers) {
-        savedBillers.filter { it.isFromMerchant247Api }
+        BbpsBillHelpers.deduplicateSavedBillers(savedBillers.filter { it.isFromMerchant247Api })
     }
     val savedBillerIds = remember(apiVerifiedBillers) {
         apiVerifiedBillers.mapNotNull { it.billerId.trim().takeIf { id -> id.isNotBlank() } }.toSet()
     }
+    val duePrefetchedBills = remember(uiState.prefetchedBills) {
+        Merchant247Validators.sortPrefetchedBillsByDueDate(uiState.prefetchedBills, excludeRechargeBased = true)
+    }
+    val dueGmailBills = remember(gmailState.upcomingDueBills) {
+        gmailState.upcomingDueBills.filterNot { bill ->
+            BbpsBillHelpers.isRechargeBased(
+                brand = null,
+                categoryLabel = bill.categoryLabel,
+                billerName = bill.issuerName,
+                bbpsCategoryHint = bill.bbpsCategoryHint
+            )
+        }
+    }
+    val billerFetchKey = remember(apiVerifiedBillers) {
+        apiVerifiedBillers
+            .filterNot { it.isRechargeBased }
+            .joinToString("|") { BbpsBillHelpers.canonicalBillerKey(it.billerId, it.accountNumber, it.brand) }
+    }
 
-    LaunchedEffect(apiVerifiedBillers.size) {
-        if (apiVerifiedBillers.isNotEmpty()) {
+    LaunchedEffect(billerFetchKey) {
+        if (billerFetchKey.isNotBlank()) {
             viewModel.prefetchSavedBillsIfEligible(force = false)
         }
     }
@@ -398,47 +471,6 @@ fun Merchant247HubScreen(
         )
     }
 
-    val rechargeQuickTiles = remember {
-        listOf(
-            PayBillTileSpec(
-                label = "Mobile\nRecharge",
-                categoryHint = "__MOBILE_RECHARGE__",
-                iconType = BillTileIconType.MOBILE_RECHARGE,
-                badgeText = "1-TAP",
-                testTag = "m247_service_${Merchant247ServiceType.MOBILE_RECHARGE.id}",
-                pillTone = BentoPillTone.MINT,
-                subtitleTag = "0 Fee"
-            ),
-            PayBillTileSpec(
-                label = "DTH\nRecharge",
-                categoryHint = "DTH",
-                iconType = BillTileIconType.DTH,
-                badgeText = "INSTANT",
-                testTag = "m247_recharge_dth",
-                pillTone = BentoPillTone.ICE_SKY,
-                subtitleTag = "0 Fee"
-            ),
-            PayBillTileSpec(
-                label = "FASTag\nRecharge",
-                categoryHint = "FASTag",
-                iconType = BillTileIconType.FASTAG,
-                badgeText = "FAST",
-                testTag = "m247_recharge_fastag",
-                pillTone = BentoPillTone.CHAMBER_AMBER,
-                subtitleTag = "Auto"
-            ),
-            PayBillTileSpec(
-                label = "Credit\nScore",
-                categoryHint = "__CIBIL_SCORE__",
-                iconType = BillTileIconType.CIBIL_SCORE,
-                badgeText = "CIBIL",
-                testTag = "m247_service_${Merchant247ServiceType.CIBIL_REPORT.id}",
-                pillTone = BentoPillTone.LILAC,
-                subtitleTag = "Report"
-            )
-        )
-    }
-
     val openTileSpec: (PayBillTileSpec) -> Unit = { spec ->
         when (spec.categoryHint) {
             "__MOBILE_RECHARGE__" -> viewModel.openMobileRecharge()
@@ -451,7 +483,7 @@ fun Merchant247HubScreen(
 
     val normalizedSearch = searchQuery.trim()
     val allSearchableTiles = remember(uiState.bbpsCategories) {
-        rechargeQuickTiles + PAY_BILL_TILES + buildExpandedMoreBillTiles(uiState.bbpsCategories)
+        RECHARGE_TRANSIT_TILES + FINANCE_BILL_TILES + UTILITY_BILL_TILES + buildExpandedMoreBillTiles(uiState.bbpsCategories)
     }
     val filteredSearchTiles = remember(normalizedSearch, allSearchableTiles) {
         if (normalizedSearch.isBlank()) {
@@ -492,8 +524,8 @@ fun Merchant247HubScreen(
                 contentPadding = PaddingValues(top = 14.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 0. Floating Pure-White Pill Search Bar (inspired by reference aesthetic)
-                item {
+                // 0. Floating Pure-White Pill Search Bar
+                item(key = "hub_search_pill") {
                     HubFloatingSearchPill(
                         query = searchQuery,
                         onQueryChange = { searchQuery = it },
@@ -502,7 +534,7 @@ fun Merchant247HubScreen(
                 }
 
                 if (normalizedSearch.isNotBlank()) {
-                    item {
+                    item(key = "search_results_header") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -527,13 +559,13 @@ fun Merchant247HubScreen(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
                                     .clickable { searchQuery = "" }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
                             )
                         }
                     }
 
                     if (filteredSearchTiles.isEmpty()) {
-                        item {
+                        item(key = "search_empty_card") {
                             Surface(
                                 shape = RoundedCornerShape(22.dp),
                                 color = Color.White,
@@ -561,6 +593,7 @@ fun Merchant247HubScreen(
                                     Text(
                                         text = "Try searching Electricity, FASTag, Credit Card, or browse all Bharat Connect billers.",
                                         style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
                                         color = IndTextSecondary,
                                         textAlign = TextAlign.Center
                                     )
@@ -568,7 +601,9 @@ fun Merchant247HubScreen(
                                         onClick = { viewModel.openService(Merchant247ServiceType.BBPS) },
                                         shape = RoundedCornerShape(999.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = IndNavyHeader),
-                                        modifier = Modifier.testTag("m247_search_browse_all_btn")
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("m247_search_browse_all_btn")
                                     ) {
                                         Text("Browse All Bharat Connect Billers", fontWeight = FontWeight.Bold)
                                     }
@@ -576,7 +611,10 @@ fun Merchant247HubScreen(
                             }
                         }
                     } else {
-                        items(filteredSearchTiles.chunked(3)) { rowTiles ->
+                        items(
+                            items = filteredSearchTiles.chunked(3),
+                            key = { row -> "search_row_${row.first().testTag}" }
+                        ) { rowTiles ->
                             PayBillTileGridRow(
                                 rowTiles = rowTiles,
                                 onSelectTile = openTileSpec,
@@ -587,12 +625,12 @@ fun Merchant247HubScreen(
                     }
                 } else {
                     // 1. Bills & Recharges Editorial Header + Bharat Connect badge
-                    item {
+                    item(key = "hub_header") {
                         BillsHeaderAndTrustStrip()
                     }
 
                     if (!uiState.isConfigured) {
-                        item {
+                        item(key = "hub_setup_notice") {
                             Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                                 ServiceUnavailableNoticeCard()
                             }
@@ -600,7 +638,7 @@ fun Merchant247HubScreen(
                     }
 
                     if (!uiState.errorMessage.isNullOrBlank() || !uiState.bannerMessage.isNullOrBlank()) {
-                        item {
+                        item(key = "hub_feedback_banners") {
                             Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                                 Merchant247FeedbackBanners(
                                     errorMessage = uiState.errorMessage,
@@ -611,12 +649,12 @@ fun Merchant247HubScreen(
                         }
                     }
 
-                    // 2. Upcoming Payments — auto-fetched & ordered by due date (sentinel dates filtered out)
-                    if (uiState.prefetchedBills.isNotEmpty() || gmailState.upcomingDueBills.isNotEmpty()) {
-                        item {
+                    // 2. Upcoming Payments — due bills only (FASTag / DTH / Prepaid strictly excluded)
+                    if (duePrefetchedBills.isNotEmpty() || dueGmailBills.isNotEmpty()) {
+                        item(key = "hub_upcoming_payments") {
                             UpcomingPaymentsSection(
-                                prefetchedBills = uiState.prefetchedBills,
-                                gmailDueBills = gmailState.upcomingDueBills,
+                                prefetchedBills = duePrefetchedBills,
+                                gmailDueBills = dueGmailBills,
                                 isPrefetching = uiState.isPrefetchingBills || gmailState.isSyncing,
                                 payingBillId = uiState.payingBillId,
                                 onOneClickPayPrefetched = { bill -> pendingOneClickBill = bill },
@@ -626,9 +664,9 @@ fun Merchant247HubScreen(
                         }
                     }
 
-                    // 4. CRED-Style Your Credit Cards Carousel — shown ONLY when cards were discovered via Gmail
+                    // 3. CRED-Style Your Credit Cards Carousel — shown when cards were discovered via Gmail
                     if (gmailState.creditCards.isNotEmpty()) {
-                        item {
+                        item(key = "hub_cred_cards") {
                             CredCreditCardsCarouselSection(
                                 creditCards = gmailState.creditCards,
                                 onCardClick = { card -> inspectedGmailBill = card },
@@ -637,11 +675,13 @@ fun Merchant247HubScreen(
                         }
                     }
 
-                    // 5. Your Billers — shown ONLY when billers have been pulled/verified from BBPS or Merchant247 APIs
+                    // 4. Your Billers — deduplicated saved billers with clear Recharge / Due / Status labels
                     if (apiVerifiedBillers.isNotEmpty()) {
-                        item {
+                        item(key = "hub_your_billers") {
                             YourBillersSection(
                                 savedBillers = apiVerifiedBillers,
+                                prefetchedBills = duePrefetchedBills,
+                                billerFetchStatuses = uiState.billerFetchStatuses,
                                 expanded = expandAllBillers,
                                 onToggleExpand = { expandAllBillers = !expandAllBillers },
                                 onSelectBiller = { biller ->
@@ -656,33 +696,57 @@ fun Merchant247HubScreen(
                         }
                     }
 
-                    // 6. Recharge | ZERO FEE Section (4 sleek animated showcase cards in 1 row)
-                    item {
-                        RechargeZeroFeeSection(
-                            tiles = rechargeQuickTiles,
+                    // 5. Recharges & Transit (Prepaid • Not a due bill)
+                    item(key = "hub_recharges_transit") {
+                        CategoryStripSection(
+                            title = "Recharges & Transit",
+                            badgeText = "PREPAID",
+                            badgeTone = BentoPillTone.MINT,
+                            subtitle = "Top-up on demand — not counted as due bills",
+                            tiles = RECHARGE_TRANSIT_TILES,
                             onSelectTile = openTileSpec,
-                            onSeeMore = { viewModel.openMobileRecharge() },
+                            actionLabel = "Plans",
+                            onAction = { viewModel.openMobileRecharge() },
+                            animPhase = animPhase,
+                            animPulse = animPulse
+                        )
+                    }
+
+                    // 6. Credit Cards & Finance (CRED-inspired highlight row)
+                    item(key = "hub_finance_bills") {
+                        CategoryStripSection(
+                            title = "Credit Cards & Finance",
+                            badgeText = "0 FEE",
+                            badgeTone = BentoPillTone.ICE_SKY,
+                            subtitle = "HDFC, ICICI, HSBC, SBI & all major banks",
+                            tiles = FINANCE_BILL_TILES,
+                            onSelectTile = openTileSpec,
+                            actionLabel = "All cards",
+                            onAction = { viewModel.openBbpsCategory("Credit Card") },
                             animPhase = animPhase,
                             animPulse = animPulse
                         )
                     }
 
                     // 7. Express Bill Pay Spotlight Banner
-                    item {
+                    item(key = "hub_express_spotlight") {
                         ExpressBillPaySpotlightCard(
                             onClick = { viewModel.openService(Merchant247ServiceType.HIGH_COMMISSION_BBPS) }
                         )
                     }
 
-                    // 8. Pay Bills Header + Airtel-inspired 3-column animated showcase grid
-                    item {
+                    // 8. Utilities & Bills (Amazon Pay style clean 3-column grid)
+                    item(key = "hub_utilities_header") {
                         PayBillsHeaderRow(
                             expanded = expandAllPayBills,
                             onToggleSeeMore = { expandAllPayBills = !expandAllPayBills },
                             onBrowseAllBbps = { viewModel.openService(Merchant247ServiceType.BBPS) }
                         )
                     }
-                    items(PAY_BILL_TILES.chunked(3)) { rowTiles ->
+                    items(
+                        items = UTILITY_BILL_TILES.chunked(3),
+                        key = { row -> "utility_row_${row.first().testTag}" }
+                    ) { rowTiles ->
                         PayBillTileGridRow(
                             rowTiles = rowTiles,
                             onSelectTile = openTileSpec,
@@ -692,7 +756,7 @@ fun Merchant247HubScreen(
                     }
                     if (expandAllPayBills) {
                         val moreTiles = buildExpandedMoreBillTiles(uiState.bbpsCategories)
-                        item {
+                        item(key = "hub_more_billers_header") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -701,7 +765,7 @@ fun Merchant247HubScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "More & Specialized Billers",
+                                    text = "More, Home & Civic",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = IndNavyHeader,
@@ -721,7 +785,10 @@ fun Merchant247HubScreen(
                                 }
                             }
                         }
-                        items(moreTiles.chunked(3)) { rowTiles ->
+                        items(
+                            items = moreTiles.chunked(3),
+                            key = { row -> "more_row_${row.first().testTag}" }
+                        ) { rowTiles ->
                             PayBillTileGridRow(
                                 rowTiles = rowTiles,
                                 onSelectTile = openTileSpec,
@@ -732,7 +799,7 @@ fun Merchant247HubScreen(
                     }
 
                     // 9. Recent Payments & Recharges
-                    item {
+                    item(key = "hub_recent_tx_header") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -868,7 +935,7 @@ private fun HubFloatingSearchPill(
             Icon(
                 imageVector = Icons.Default.Search,
                 contentDescription = "Search bills and recharges",
-                tint = IndTextMuted,
+                tint = IndTextSecondary,
                 modifier = Modifier.size(20.dp)
             )
             Box(
@@ -879,7 +946,8 @@ private fun HubFloatingSearchPill(
                     Text(
                         text = "Search bills, recharges or billers",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = IndTextMuted,
+                        fontWeight = FontWeight.Medium,
+                        color = IndTextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -891,7 +959,7 @@ private fun HubFloatingSearchPill(
                     textStyle = TextStyle(
                         color = IndNavyHeader,
                         fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.SemiBold
                     ),
                     cursorBrush = SolidColor(IndBlue),
                     modifier = Modifier
@@ -1564,11 +1632,18 @@ private fun UpcomingPaymentsSection(
 @Composable
 private fun YourBillersSection(
     savedBillers: List<SavedBillerRecord>,
+    prefetchedBills: List<PrefetchedBillItem>,
+    billerFetchStatuses: Map<String, String>,
     expanded: Boolean,
     onToggleExpand: () -> Unit,
     onSelectBiller: (SavedBillerRecord) -> Unit,
     onManageClick: () -> Unit
 ) {
+    val dueByCanonicalKey = remember(prefetchedBills) {
+        prefetchedBills.associateBy {
+            BbpsBillHelpers.canonicalBillerKey(it.billerId, it.accountNumber, it.brand)
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1598,15 +1673,17 @@ private fun YourBillersSection(
                         onClick = onToggleExpand,
                         shape = RoundedCornerShape(999.dp),
                         color = Color.White,
-                        border = BorderStroke(0.8.dp, HubCardBorder)
+                        border = BorderStroke(0.8.dp, HubCardBorder),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
-                        Text(
-                            text = if (expanded) "Show less" else "See more",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = IndCyanDark,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                            Text(
+                                text = if (expanded) "Show less" else "See more",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = IndCyanDark
+                            )
+                        }
                     }
                 }
                 Surface(
@@ -1614,15 +1691,18 @@ private fun YourBillersSection(
                     shape = RoundedCornerShape(999.dp),
                     color = Color.White,
                     border = BorderStroke(0.8.dp, HubCardBorder),
-                    modifier = Modifier.testTag("m247_add_manage_biller_btn")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("m247_add_manage_biller_btn")
                 ) {
-                    Text(
-                        text = "Manage",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = IndBlue,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                        Text(
+                            text = "Manage",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = IndBlue
+                        )
+                    }
                 }
             }
         }
@@ -1634,8 +1714,12 @@ private fun YourBillersSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 rowItems.forEach { biller ->
+                    val canonical = BbpsBillHelpers.canonicalBillerKey(biller.billerId, biller.accountNumber, biller.brand)
+                    val matchedDue = dueByCanonicalKey[canonical]
                     SavedBillerGridItem(
                         biller = biller,
+                        dueBill = matchedDue,
+                        fetchStatus = billerFetchStatuses[biller.id],
                         onClick = { onSelectBiller(biller) },
                         modifier = Modifier.weight(1f)
                     )
@@ -1651,16 +1735,34 @@ private fun YourBillersSection(
 @Composable
 private fun SavedBillerGridItem(
     biller: SavedBillerRecord,
+    dueBill: PrefetchedBillItem?,
+    fetchStatus: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val badgeText = when {
-        biller.brand.isMobileRecharge && (biller.lastAmount ?: 0.0) > 0.0 ->
-            formatInrCompact(biller.lastAmount ?: 0.0)
-        biller.isNew -> "NEW"
-        else -> null
+    val isRecharge = biller.isRechargeBased
+    val (badgeText, pillTone) = when {
+        dueBill != null && dueBill.billAmount > 0.0 ->
+            "Due ${formatInrCompact(dueBill.billAmount)}" to BentoPillTone.SOFT_CORAL
+        isRecharge && biller.brand.isMobileRecharge && (biller.lastAmount ?: 0.0) > 0.0 ->
+            formatInrCompact(biller.lastAmount ?: 0.0) to BentoPillTone.MINT
+        isRecharge ->
+            "Recharge" to BentoPillTone.CHAMBER_AMBER
+        !fetchStatus.isNullOrBlank() -> {
+            val shortStatus = when {
+                fetchStatus.contains("No due", ignoreCase = true) -> "No due"
+                fetchStatus.contains("Timed out", ignoreCase = true) -> "Retry"
+                fetchStatus.contains("enter details", ignoreCase = true) -> "Add info"
+                fetchStatus.contains("verify", ignoreCase = true) -> "Verify"
+                fetchStatus.contains("amount", ignoreCase = true) -> "Pay now"
+                else -> "Check"
+            }
+            val tone = if (shortStatus == "No due") BentoPillTone.MINT else BentoPillTone.ICE_SKY
+            shortStatus to tone
+        }
+        biller.isNew -> "NEW" to BentoPillTone.ICE_SKY
+        else -> null to BentoPillTone.ICE_SKY
     }
-    val pillTone = if (biller.brand.isMobileRecharge) BentoPillTone.MINT else BentoPillTone.ICE_SKY
 
     Surface(
         onClick = onClick,
@@ -1679,7 +1781,7 @@ private fun SavedBillerGridItem(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(15.dp),
+                    .height(16.dp),
                 contentAlignment = Alignment.CenterEnd
             ) {
                 if (badgeText != null) {
@@ -1737,10 +1839,10 @@ private fun SavedBillerGridItem(
             ) {
                 Text(
                     text = biller.categoryLabel,
-                    fontSize = 8.5.sp,
-                    lineHeight = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFFB85C7E),
+                    fontSize = 9.sp,
+                    lineHeight = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF9D174D),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
@@ -1752,7 +1854,7 @@ private fun SavedBillerGridItem(
                 text = biller.nickname,
                 style = MaterialTheme.typography.labelSmall,
                 fontSize = 10.5.sp,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.ExtraBold,
                 color = IndNavyHeader,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1761,6 +1863,7 @@ private fun SavedBillerGridItem(
                 text = biller.accountNumber,
                 style = MaterialTheme.typography.labelSmall,
                 fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = IndTextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1770,10 +1873,15 @@ private fun SavedBillerGridItem(
 }
 
 @Composable
-private fun RechargeZeroFeeSection(
+private fun CategoryStripSection(
+    title: String,
+    badgeText: String,
+    badgeTone: BentoPillTone,
+    subtitle: String,
     tiles: List<PayBillTileSpec>,
     onSelectTile: (PayBillTileSpec) -> Unit,
-    onSeeMore: () -> Unit,
+    actionLabel: String,
+    onAction: () -> Unit,
     animPhase: Float,
     animPulse: Float
 ) {
@@ -1781,52 +1889,64 @@ private fun RechargeZeroFeeSection(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Recharge",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = (-0.3).sp,
-                    color = IndNavyHeader
-                )
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = BentoPillTone.MINT.bg
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "ZERO FEE",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontSize = 9.5.sp,
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontSize = 17.5.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = BentoPillTone.MINT.fg,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        letterSpacing = (-0.3).sp,
+                        color = IndNavyHeader
                     )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = badgeTone.bg
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = badgeTone.fg,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp)
+                        )
+                    }
                 }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = IndTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             Surface(
-                onClick = onSeeMore,
+                onClick = onAction,
                 shape = RoundedCornerShape(999.dp),
                 color = Color.White,
-                border = BorderStroke(0.8.dp, HubCardBorder)
+                border = BorderStroke(0.8.dp, HubCardBorder),
+                modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text(
-                    text = "See more",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = IndBlue,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = IndBlue
+                    )
+                }
             }
         }
 
@@ -1958,7 +2078,7 @@ private fun PayBillsHeaderRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = "Pay bills",
+            text = "Utilities & Bills",
             style = MaterialTheme.typography.titleMedium,
             fontSize = 18.sp,
             fontWeight = FontWeight.ExtraBold,
@@ -1974,29 +2094,35 @@ private fun PayBillsHeaderRow(
                 shape = RoundedCornerShape(999.dp),
                 color = Color.White,
                 border = BorderStroke(0.8.dp, HubCardBorder),
-                modifier = Modifier.testTag("m247_pay_bills_see_more_btn")
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("m247_pay_bills_see_more_btn")
             ) {
-                Text(
-                    text = if (expanded) "Show less" else "See more",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = IndCyanDark,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                    Text(
+                        text = if (expanded) "Show less" else "See more",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = IndCyanDark
+                    )
+                }
             }
             Surface(
                 onClick = onBrowseAllBbps,
                 shape = RoundedCornerShape(999.dp),
                 color = IndNavyHeader,
-                modifier = Modifier.testTag("m247_service_${Merchant247ServiceType.BBPS.id}")
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("m247_service_${Merchant247ServiceType.BBPS.id}")
             ) {
-                Text(
-                    text = "All billers",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
-                )
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                    Text(
+                        text = "All billers",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
             }
         }
     }

@@ -13,6 +13,7 @@ import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
+import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,7 +34,21 @@ class GmailSyncViewModel(
     private val _uiState = MutableStateFlow(repository.persistedState.value)
     val uiState: StateFlow<GmailSyncState> = _uiState.asStateFlow()
 
+    private var currentAuthUid: String = runCatching {
+        FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+    }.getOrDefault("")
+
+    private val authStateListener = FirebaseAuth.AuthStateListener { auth ->
+        val nextUid = auth.currentUser?.uid.orEmpty()
+        if (nextUid != currentAuthUid) {
+            switchToUser(nextUid)
+        }
+    }
+
     init {
+        runCatching {
+            FirebaseAuth.getInstance().addAuthStateListener(authStateListener)
+        }
         viewModelScope.launch {
             repository.persistedState.collect { persisted ->
                 _uiState.update { current ->
@@ -47,6 +62,19 @@ class GmailSyncViewModel(
                 }
             }
         }
+    }
+
+    fun switchToUser(userId: String) {
+        currentAuthUid = userId
+        repository.reloadForUser(userId)
+        _uiState.value = repository.persistedState.value
+    }
+
+    override fun onCleared() {
+        runCatching {
+            FirebaseAuth.getInstance().removeAuthStateListener(authStateListener)
+        }
+        super.onCleared()
     }
 
     /**

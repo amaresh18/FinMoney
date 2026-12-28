@@ -15,10 +15,10 @@ val SurfaceLight = Color(0xFFFFFFFF)
 val IndBlue = Color(0xFF133A7C)            // Authoritative Midnight Royal Navy
 val IndBlueDark = Color(0xFF0A214A)        // Deep Executive Navy
 val IndBlueLight = Color(0xFFEAF1FF)       // Soft Ice-Sapphire Tint
-val IndNavyHeader = Color(0xFF0B1528)      // Opulent Midnight Ink Navy
-val IndTextPrimary = Color(0xFF0B1528)     // Sharp Midnight Ink Primary Text
-val IndTextSecondary = Color(0xFF51607A)   // Refined Slate-Navy Copy
-val IndTextMuted = Color(0xFF8896AD)       // Quiet Pearl-Slate Metadata
+val IndNavyHeader = Color(0xFF0A1222)      // Opulent Midnight Ink Navy
+val IndTextPrimary = Color(0xFF0A1222)     // Deep High-Contrast Primary Ink
+val IndTextSecondary = Color(0xFF334155)   // Crisp Slate Secondary Copy
+val IndTextMuted = Color(0xFF475569)       // Readable High-Contrast Metadata Ink
 
 // Luminous Pearl Surfaces
 val IndBackground = Color(0xFFF6F7FB)      // Pearl Alabaster Canvas

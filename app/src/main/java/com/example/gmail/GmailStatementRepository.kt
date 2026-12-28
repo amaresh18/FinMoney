@@ -2,6 +2,7 @@ package com.example.gmail
 
 import android.content.Context
 import android.util.Base64
+import com.google.firebase.auth.FirebaseAuth
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -26,6 +27,7 @@ interface GmailStatementPersistence {
     fun saveSynced(connectedEmail: String, bills: List<GmailDetectedBill>, scannedCount: Int, syncedAtMs: Long)
     fun markPaid(billId: String)
     fun clearAll()
+    fun reloadForUser(userId: String) {}
 }
 
 class InMemoryGmailStatementStore(
@@ -59,13 +61,40 @@ class InMemoryGmailStatementStore(
     }
 }
 
-class SharedPrefsGmailStatementStore(context: Context) : GmailStatementPersistence {
+class SharedPrefsGmailStatementStore(
+    context: Context,
+    private val userIdProvider: () -> String = {
+        runCatching { FirebaseAuth.getInstance().currentUser?.uid.orEmpty() }.getOrDefault("")
+    }
+) : GmailStatementPersistence {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val gson = Gson()
-    private val _state = MutableStateFlow(loadPersisted())
+    private var activeUserId: String = sanitizeUid(userIdProvider())
+    private val _state = MutableStateFlow(loadPersisted(activeUserId))
     override val state: StateFlow<GmailSyncState> = _state.asStateFlow()
 
+    private fun keyForUser(uid: String): String? {
+        val clean = sanitizeUid(uid)
+        return if (clean.isBlank()) null else "${KEY_STATE_PREFIX}_$clean"
+    }
+
+    private fun ensureCurrentUser() {
+        val resolved = sanitizeUid(userIdProvider())
+        if (resolved != activeUserId) {
+            activeUserId = resolved
+            _state.value = loadPersisted(activeUserId)
+        }
+    }
+
+    override fun reloadForUser(userId: String) {
+        val clean = sanitizeUid(userId)
+        activeUserId = clean
+        _state.value = loadPersisted(clean)
+    }
+
     override fun saveSynced(connectedEmail: String, bills: List<GmailDetectedBill>, scannedCount: Int, syncedAtMs: Long) {
+        ensureCurrentUser()
+        if (keyForUser(activeUserId) == null) return
         val merged = mergeUserPaidFlags(_state.value.bills, bills)
         val updated = GmailSyncState(
             isConnected = true,
@@ -80,6 +109,8 @@ class SharedPrefsGmailStatementStore(context: Context) : GmailStatementPersisten
     }
 
     override fun markPaid(billId: String) {
+        ensureCurrentUser()
+        if (keyForUser(activeUserId) == null) return
         val updated = _state.value.copy(
             bills = _state.value.bills.map {
                 if (it.id == billId) it.copy(isPaid = true, paidNote = "Marked paid") else it
@@ -90,23 +121,28 @@ class SharedPrefsGmailStatementStore(context: Context) : GmailStatementPersisten
     }
 
     override fun clearAll() {
+        ensureCurrentUser()
         _state.value = GmailSyncState()
-        prefs.edit().clear().apply()
+        val key = keyForUser(activeUserId) ?: return
+        prefs.edit().remove(key).apply()
     }
 
     @Suppress("USELESS_ELVIS", "UNNECESSARY_SAFE_CALL")
-    private fun loadPersisted(): GmailSyncState {
+    private fun loadPersisted(uid: String): GmailSyncState {
+        val key = keyForUser(uid) ?: return GmailSyncState()
+        val raw = prefs.getString(key, null) ?: return GmailSyncState()
         return try {
-            val connected = prefs.getBoolean(KEY_CONNECTED, false)
-            val email = prefs.getString(KEY_EMAIL, "").orEmpty()
-            val lastSynced = prefs.getLong(KEY_LAST_SYNCED, 0L)
-            val scanned = prefs.getInt(KEY_SCANNED, 0)
-            val billsJson = prefs.getString(KEY_BILLS_JSON, null)
+            val obj = JsonParser.parseString(raw).asJsonObject
+            val connected = obj.get("connected")?.asBoolean ?: false
+            val email = obj.get("email")?.asString.orEmpty()
+            val lastSynced = obj.get("lastSyncedMs")?.asLong ?: 0L
+            val scanned = obj.get("scannedCount")?.asInt ?: 0
+            val billsArray = obj.getAsJsonArray("bills")
             val type = object : TypeToken<List<GmailDetectedBill>>() {}.type
-            val rawBills: List<GmailDetectedBill> = if (billsJson.isNullOrBlank()) {
+            val rawBills: List<GmailDetectedBill> = if (billsArray == null) {
                 emptyList()
             } else {
-                gson.fromJson<List<GmailDetectedBill>>(billsJson, type).orEmpty()
+                gson.fromJson<List<GmailDetectedBill>>(billsArray, type).orEmpty()
             }
             val bills = rawBills.map { bill ->
                 val safeBrand = (bill.brand as com.example.merchant247.SavedBillerBrand?)
@@ -143,22 +179,23 @@ class SharedPrefsGmailStatementStore(context: Context) : GmailStatementPersisten
     }
 
     private fun persist(state: GmailSyncState) {
-        prefs.edit()
-            .putBoolean(KEY_CONNECTED, state.isConnected)
-            .putString(KEY_EMAIL, state.connectedEmail)
-            .putLong(KEY_LAST_SYNCED, state.lastSyncedEpochMs)
-            .putInt(KEY_SCANNED, state.scannedMessagesCount)
-            .putString(KEY_BILLS_JSON, gson.toJson(state.bills))
-            .apply()
+        val key = keyForUser(activeUserId) ?: return
+        val obj = JsonObject().apply {
+            addProperty("connected", state.isConnected)
+            addProperty("email", state.connectedEmail)
+            addProperty("lastSyncedMs", state.lastSyncedEpochMs)
+            addProperty("scannedCount", state.scannedMessagesCount)
+            add("bills", gson.toJsonTree(state.bills))
+        }
+        prefs.edit().putString(key, obj.toString()).apply()
     }
 
     companion object {
         private const val PREFS_NAME = "finmoney_gmail_statements"
-        private const val KEY_CONNECTED = "gmail_connected"
-        private const val KEY_EMAIL = "gmail_email"
-        private const val KEY_LAST_SYNCED = "gmail_last_synced_ms"
-        private const val KEY_SCANNED = "gmail_scanned_count"
-        private const val KEY_BILLS_JSON = "gmail_bills_json"
+        private const val KEY_STATE_PREFIX = "gmail_state_v2"
+
+        private fun sanitizeUid(raw: String): String =
+            raw.trim().replace(Regex("[^A-Za-z0-9_-]"), "")
     }
 }
 
@@ -284,6 +321,8 @@ class GmailStatementRepository(
     fun markBillPaid(billId: String) = store.markPaid(billId)
 
     fun disconnectAndClear() = store.clearAll()
+
+    fun reloadForUser(userId: String) = store.reloadForUser(userId)
 
     private suspend fun fetchAndDecodeMessage(authHeader: String, messageId: String): RawGmailMessage? {
         return try {

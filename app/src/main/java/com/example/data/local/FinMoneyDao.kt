@@ -36,36 +36,36 @@ interface FinMoneyDao {
     suspend fun insertOrUpdateUserProfile(profile: UserProfile): Long
 
     // --- Salary Records ---
-    @Query("SELECT * FROM salary_records WHERE (:userId = '' OR :userId = 'user_default' OR userId = :userId OR userId = '' OR userId = 'user_default') AND month = :month AND year = :year ORDER BY (CASE WHEN userId = :userId THEN 0 ELSE 1 END), id DESC LIMIT 1")
+    @Query("SELECT * FROM salary_records WHERE ((:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId)) AND month = :month AND year = :year ORDER BY id DESC LIMIT 1")
     fun getSalaryRecord(month: Int, year: Int, userId: String = ""): Flow<SalaryRecord?>
 
-    @Query("SELECT * FROM salary_records WHERE (:userId = '' OR :userId = 'user_default' OR userId = :userId OR userId = '' OR userId = 'user_default') AND month = :month AND year = :year ORDER BY (CASE WHEN userId = :userId THEN 0 ELSE 1 END), id DESC LIMIT 1")
+    @Query("SELECT * FROM salary_records WHERE ((:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId)) AND month = :month AND year = :year ORDER BY id DESC LIMIT 1")
     suspend fun getSalaryRecordDirect(month: Int, year: Int, userId: String = ""): SalaryRecord?
 
-    @Query("SELECT * FROM salary_records WHERE (:userId = '' OR :userId = 'user_default' OR userId = :userId OR userId = '' OR userId = 'user_default') ORDER BY year DESC, month DESC, id DESC")
+    @Query("SELECT * FROM salary_records WHERE ((:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId)) ORDER BY year DESC, month DESC, id DESC")
     fun getAllSalaryRecords(userId: String = ""): Flow<List<SalaryRecord>>
 
-    @Query("SELECT * FROM salary_records WHERE (:userId = '' OR :userId = 'user_default' OR userId = :userId OR userId = '' OR userId = 'user_default') ORDER BY year DESC, month DESC, id DESC")
+    @Query("SELECT * FROM salary_records WHERE ((:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId)) ORDER BY year DESC, month DESC, id DESC")
     suspend fun getAllSalaryRecordsDirect(userId: String = ""): List<SalaryRecord>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdateSalary(record: SalaryRecord): Long
 
-    @Query("DELETE FROM salary_records WHERE (:userId = '' OR :userId = 'user_default' OR userId = :userId OR userId = '' OR userId = 'user_default') AND month = :month AND year = :year")
+    @Query("DELETE FROM salary_records WHERE ((:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId)) AND month = :month AND year = :year")
     suspend fun deleteSalary(month: Int, year: Int, userId: String = "")
 
-    @Query("DELETE FROM salary_records WHERE userId = :userId OR :userId = '' OR userId = 'user_default'")
+    @Query("DELETE FROM salary_records WHERE (:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId)")
     suspend fun clearAllSalaryRecords(userId: String = "")
 
-    @Query("SELECT COUNT(*) FROM debit_items WHERE :userId = '' OR :userId = 'user_default' OR userId = :userId OR userId = '' OR userId = 'user_default'")
+    @Query("SELECT COUNT(*) FROM debit_items WHERE (:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId)")
     suspend fun getDebitsCount(userId: String = ""): Int
 
 
     // --- Debit Items ---
-    @Query("SELECT * FROM debit_items WHERE (:userId = '' OR :userId = 'user_default' OR userId = :userId OR userId = '' OR userId = 'user_default') AND month = :month AND year = :year ORDER BY dueDateDay DESC, createdAt DESC, id DESC")
+    @Query("SELECT * FROM debit_items WHERE ((:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId)) AND month = :month AND year = :year ORDER BY dueDateDay DESC, createdAt DESC, id DESC")
     fun getDebitsForMonth(month: Int, year: Int, userId: String = ""): Flow<List<DebitItem>>
 
-    @Query("SELECT * FROM debit_items WHERE (:userId = '' OR :userId = 'user_default' OR userId = :userId OR userId = '' OR userId = 'user_default') AND month = :month AND year = :year ORDER BY dueDateDay DESC, createdAt DESC, id DESC")
+    @Query("SELECT * FROM debit_items WHERE ((:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId)) AND month = :month AND year = :year ORDER BY dueDateDay DESC, createdAt DESC, id DESC")
     suspend fun getDebitsForMonthDirect(month: Int, year: Int, userId: String = ""): List<DebitItem>
 
     @Query("SELECT * FROM debit_items WHERE id = :id LIMIT 1")
@@ -74,10 +74,10 @@ interface FinMoneyDao {
     @Query("SELECT * FROM debit_items WHERE cloudId = :cloudId AND cloudId != '' LIMIT 1")
     suspend fun getDebitByCloudId(cloudId: String): DebitItem?
 
-    @Query("SELECT * FROM debit_items WHERE (:userId = '' OR :userId = 'user_default' OR userId = :userId OR userId = '' OR userId = 'user_default') ORDER BY year DESC, month DESC")
+    @Query("SELECT * FROM debit_items WHERE (:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId) ORDER BY year DESC, month DESC")
     fun getAllDebits(userId: String = ""): Flow<List<DebitItem>>
 
-    @Query("SELECT * FROM debit_items WHERE (:userId = '' OR :userId = 'user_default' OR userId = :userId OR userId = '' OR userId = 'user_default') ORDER BY year DESC, month DESC")
+    @Query("SELECT * FROM debit_items WHERE (:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId) ORDER BY year DESC, month DESC")
     suspend fun getAllDebitsDirect(userId: String = ""): List<DebitItem>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -86,10 +86,10 @@ interface FinMoneyDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertDebits(items: List<DebitItem>)
 
-    @Query("SELECT * FROM debit_items WHERE (:userId = '' OR :userId = 'user_default' OR userId = :userId OR userId = '' OR userId = 'user_default') AND isRecurring = 1")
+    @Query("SELECT * FROM debit_items WHERE ((:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId)) AND isRecurring = 1")
     suspend fun getRecurringDebitsDirect(userId: String = ""): List<DebitItem>
 
-    @Query("SELECT * FROM debit_items WHERE (:userId = '' OR :userId = 'user_default' OR userId = :userId OR userId = '' OR userId = 'user_default') AND isRecurring = 1")
+    @Query("SELECT * FROM debit_items WHERE ((:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId)) AND isRecurring = 1")
     fun getRecurringDebitsFlow(userId: String = ""): Flow<List<DebitItem>>
 
     @Update
@@ -173,6 +173,52 @@ interface FinMoneyDao {
         """
     )
     suspend fun renameCustomCategoryOnDebits(oldName: String, newName: String, userId: String = "")
+
+    @Query(
+        """
+        UPDATE debit_items
+        SET category = :fallbackCategory, customCategoryName = ''
+        WHERE (userId = :userId OR :userId = '')
+        AND (category = 'CUSTOM' OR category = 'Custom')
+        AND LOWER(TRIM(customCategoryName)) = LOWER(TRIM(:deletedName))
+        """
+    )
+    suspend fun fallbackCustomCategoryOnDebits(deletedName: String, fallbackCategory: String, userId: String = ""): Int
+
+    @Query(
+        """
+        UPDATE learned_transaction_rules
+        SET learnedCustomCategoryName = :newName
+        WHERE (userId = :userId OR :userId = '')
+        AND LOWER(TRIM(learnedCustomCategoryName)) = LOWER(TRIM(:oldName))
+        """
+    )
+    suspend fun renameCustomCategoryOnLearnedRules(oldName: String, newName: String, userId: String = "")
+
+    @Query(
+        """
+        UPDATE learned_transaction_rules
+        SET learnedCategory = :fallbackCategory, learnedCustomCategoryName = ''
+        WHERE (userId = :userId OR :userId = '')
+        AND LOWER(TRIM(learnedCustomCategoryName)) = LOWER(TRIM(:deletedName))
+        """
+    )
+    suspend fun fallbackCustomCategoryOnLearnedRules(deletedName: String, fallbackCategory: String, userId: String = "")
+
+    @Query("UPDATE debit_items SET category = :targetCategory WHERE UPPER(TRIM(category)) = UPPER(TRIM(:legacyCategory))")
+    suspend fun migrateLegacyDebitCategory(legacyCategory: String, targetCategory: String): Int
+
+    @Query("UPDATE bank_transactions SET category = :targetCategory WHERE UPPER(TRIM(category)) = UPPER(TRIM(:legacyCategory))")
+    suspend fun migrateLegacyBankTxCategory(legacyCategory: String, targetCategory: String): Int
+
+    @Query("UPDATE learned_transaction_rules SET learnedCategory = :targetCategory WHERE UPPER(TRIM(learnedCategory)) = UPPER(TRIM(:legacyCategory))")
+    suspend fun migrateLegacyLearnedRuleCategory(legacyCategory: String, targetCategory: String): Int
+
+    @Query("UPDATE debit_items SET category = :targetCategory WHERE id = :id")
+    suspend fun updateDebitCategoryById(id: Long, targetCategory: String)
+
+    @Query("SELECT * FROM debit_items WHERE (userId = :userId OR :userId = '') AND (category = 'CUSTOM' OR category = 'Custom') AND LOWER(TRIM(customCategoryName)) = LOWER(TRIM(:name))")
+    suspend fun getDebitsForCustomCategoryName(name: String, userId: String = ""): List<DebitItem>
 
     // --- Loan Transactions (Lent & Borrowed) ---
     @Query("SELECT * FROM loan_transactions WHERE userId = :userId OR :userId = '' ORDER BY createdAt DESC")
@@ -277,10 +323,10 @@ interface FinMoneyDao {
     suspend fun deleteNotificationByRelated(loanId: Long, referenceId: Long)
 
     // --- Monthly Reconciliations ---
-    @Query("SELECT * FROM monthly_reconciliations WHERE (:userId = '' OR :userId = 'user_default' OR userId = :userId OR userId = '' OR userId = 'user_default') AND month = :month AND year = :year ORDER BY (CASE WHEN userId = :userId THEN 0 ELSE 1 END), id DESC LIMIT 1")
+    @Query("SELECT * FROM monthly_reconciliations WHERE ((:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId)) AND month = :month AND year = :year ORDER BY id DESC LIMIT 1")
     fun getReconciliationForMonth(month: Int, year: Int, userId: String = ""): Flow<MonthlyReconciliation?>
 
-    @Query("SELECT * FROM monthly_reconciliations WHERE (:userId = '' OR :userId = 'user_default' OR userId = :userId OR userId = '' OR userId = 'user_default') AND month = :month AND year = :year ORDER BY (CASE WHEN userId = :userId THEN 0 ELSE 1 END), id DESC LIMIT 1")
+    @Query("SELECT * FROM monthly_reconciliations WHERE ((:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId)) AND month = :month AND year = :year ORDER BY id DESC LIMIT 1")
     suspend fun getReconciliationForMonthDirect(month: Int, year: Int, userId: String = ""): MonthlyReconciliation?
 
     @Query("SELECT * FROM monthly_reconciliations WHERE cloudId = :cloudId AND cloudId != '' LIMIT 1")
@@ -447,13 +493,13 @@ interface FinMoneyDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdateLearnedRule(rule: LearnedTransactionRule): Long
 
-    @Query("SELECT * FROM learned_transaction_rules WHERE userId = :userId OR userId = '' ORDER BY updatedAt DESC")
+    @Query("SELECT * FROM learned_transaction_rules WHERE userId = :userId ORDER BY updatedAt DESC")
     fun getAllLearnedRules(userId: String = ""): Flow<List<LearnedTransactionRule>>
 
-    @Query("SELECT * FROM learned_transaction_rules WHERE userId = :userId OR userId = '' ORDER BY updatedAt DESC")
+    @Query("SELECT * FROM learned_transaction_rules WHERE userId = :userId ORDER BY updatedAt DESC")
     suspend fun getAllLearnedRulesDirect(userId: String = ""): List<LearnedTransactionRule>
 
-    @Query("SELECT * FROM learned_transaction_rules WHERE patternKey = :patternKey AND (userId = :userId OR userId = '') LIMIT 1")
+    @Query("SELECT * FROM learned_transaction_rules WHERE patternKey = :patternKey AND (userId = :userId) LIMIT 1")
     suspend fun getLearnedRuleByPattern(patternKey: String, userId: String = ""): LearnedTransactionRule?
 
     @Query("UPDATE learned_transaction_rules SET isAutoIgnored = :isIgnored, updatedAt = :timestamp WHERE id = :id")
@@ -462,6 +508,6 @@ interface FinMoneyDao {
     @Query("DELETE FROM learned_transaction_rules WHERE id = :id")
     suspend fun deleteLearnedRule(id: Long)
 
-    @Query("DELETE FROM learned_transaction_rules WHERE userId = :userId OR userId = ''")
+    @Query("DELETE FROM learned_transaction_rules WHERE userId = :userId")
     suspend fun clearAllLearnedRules(userId: String = "")
 }

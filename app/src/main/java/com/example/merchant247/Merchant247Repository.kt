@@ -123,6 +123,11 @@ class Merchant247Repository(
         cachedToken = null
     }
 
+    fun reloadForUser(userId: String) {
+        clearCachedToken()
+        transactionStore.reloadForUser(userId)
+    }
+
     private suspend fun executeAuthenticated(
         call: suspend (Merchant247ApiService, String) -> Response<ResponseBody>
     ): Merchant247Result<ParsedEnvelope> {
@@ -149,7 +154,7 @@ class Merchant247Repository(
                 parseEnvelope(firstResp)
             }
         } catch (e: Exception) {
-            Merchant247Result.Error("Network request failed: ${e.localizedMessage ?: "Unable to reach Merchant247 gateway"}")
+            Merchant247Result.Error(BbpsErrorMessages.formatNetworkException(e))
         }
     }
 
@@ -1495,13 +1500,15 @@ class Merchant247Repository(
 
         val parsedEl = parseJsonElementResilient(rawBody)
         val root = parsedEl?.asJsonObjectOrNull()
-        val serverMessage = root?.stringOrEmpty("message").orEmpty()
-            .ifBlank { root?.stringOrEmpty("error").orEmpty() }
-            .ifBlank {
-                if (!response.isSuccessful && rawBody.isNotBlank() && !rawBody.trimStart().startsWith("<")) {
-                    rawBody.trim().take(220)
-                } else ""
-            }
+        val deepUpstreamMessage = BbpsErrorMessages.extractUpstreamMessage(root)
+        val serverMessage = deepUpstreamMessage
+            ?: root?.stringOrEmpty("message").orEmpty()
+                .ifBlank { root?.stringOrEmpty("error").orEmpty() }
+                .ifBlank {
+                    if (!response.isSuccessful && rawBody.isNotBlank() && !rawBody.trimStart().startsWith("<")) {
+                        rawBody.trim().take(220)
+                    } else ""
+                }
         val fieldErrors = extractValidationErrors(root)
 
         if (!response.isSuccessful) {
@@ -1521,15 +1528,12 @@ class Merchant247Repository(
                         serverMessage.ifBlank { "Forbidden (403$viaLabel). Verify server IP allowlist and that this service is active." }
                     }
                 }
-                422 -> {
-                    val details = fieldErrors.entries.joinToString("; ") { (field, msgs) -> "$field: ${msgs.joinToString(", ")}" }
-                    when {
-                        details.isNotBlank() -> details
-                        serverMessage.isNotBlank() -> serverMessage
-                        else -> "Validation failed (422). Please check your input values."
-                    }
-                }
-                else -> serverMessage.ifBlank { "Merchant247 request failed (HTTP $httpCode)." }
+                else -> BbpsErrorMessages.formatHttpErrorMessage(
+                    httpCode = httpCode,
+                    upstreamMessage = serverMessage,
+                    fieldErrors = fieldErrors,
+                    rawFallback = rawBody
+                )
             }
             return Merchant247Result.Error(
                 message = friendly,
@@ -1540,8 +1544,18 @@ class Merchant247Repository(
 
         val outerStatus = root?.booleanOrDefault("status", true) ?: true
         if (!outerStatus) {
+            val message = BbpsErrorMessages.formatHttpErrorMessage(
+                httpCode = httpCode,
+                upstreamMessage = serverMessage,
+                fieldErrors = fieldErrors,
+                rawFallback = rawBody
+            )
             return Merchant247Result.Error(
-                message = serverMessage.ifBlank { "Request was rejected by Merchant247." },
+                message = if (BbpsErrorMessages.isGenericMessage(serverMessage) && message.contains("(HTTP 200)")) {
+                    serverMessage.ifBlank { "The biller service rejected this request. Please verify your details or try again shortly." }
+                } else {
+                    message
+                },
                 httpCode = httpCode,
                 fieldErrors = fieldErrors
             )
@@ -1944,13 +1958,21 @@ class Merchant247Repository(
                 responseReason.equals("ERROR", ignoreCase = true)
 
             if (isFailureCode || isFailureReason || extractedErrorMsg != null) {
-                return extractedErrorMsg
+                val base = extractedErrorMsg
                     ?: responseReason.takeIf { it.isNotBlank() && !it.equals("FAILURE", true) && !it.equals("FAILED", true) }
-                    ?: if (responseCode.isNotBlank()) {
-                        "Bill fetch failed (code $responseCode). Please verify your consumer details."
+                    ?: BbpsErrorMessages.extractUpstreamMessage(obj)?.takeIf { !BbpsErrorMessages.isGenericMessage(it) }
+                if (!base.isNullOrBlank()) {
+                    return if (responseCode.isNotBlank() && responseCode !in setOf("000", "0", "00", "200") && !base.contains(responseCode, ignoreCase = true)) {
+                        "$base (code $responseCode)"
                     } else {
-                        "Unable to fetch bill from biller. Please check your consumer details."
+                        base
                     }
+                }
+                return if (responseCode.isNotBlank()) {
+                    "Biller returned an error (code $responseCode). Please verify your details or try again shortly."
+                } else {
+                    "Unable to fetch bill from biller. Please check your entered details."
+                }
             }
             return null
         }
@@ -2111,6 +2133,52 @@ class Merchant247Repository(
     private fun extractBbpsInputParams(source: JsonObject): List<BbpsInputParamSpec> {
         val collected = linkedMapOf<String, BbpsInputParamSpec>()
 
+        fun extractParamOptions(obj: JsonObject): List<String> {
+            val optionKeys = listOf(
+                "values", "possibleValues", "possible_values", "options",
+                "dropdown", "dropdownValues", "dropdown_values", "enum",
+                "enumValues", "allowedValues", "allowed_values", "valueList",
+                "listValues", "defaultValues", "selectOptions", "paramValues"
+            )
+            val found = linkedSetOf<String>()
+            fun collectOptionElement(el: JsonElement?) {
+                if (el == null || el.isJsonNull) return
+                when {
+                    el.isJsonArray -> el.asJsonArray.forEach { collectOptionElement(it) }
+                    el.isJsonObject -> {
+                        val item = el.asJsonObject
+                        val v = item.stringOrEmpty("value")
+                            .ifBlank { item.stringOrEmpty("key") }
+                            .ifBlank { item.stringOrEmpty("label") }
+                            .ifBlank { item.stringOrEmpty("name") }
+                            .ifBlank { item.stringOrEmpty("text") }
+                            .ifBlank { item.stringOrEmpty("displayName") }
+                            .trim()
+                        if (v.isNotBlank()) found.add(v)
+                    }
+                    el.isJsonPrimitive && el.asJsonPrimitive.isString -> {
+                        val raw = el.asString.trim()
+                        if (raw.isBlank()) return
+                        when {
+                            raw.startsWith("[") -> {
+                                parseJsonElementResilient(raw)?.let { if (it !== el) collectOptionElement(it) }
+                            }
+                            raw.contains("|") -> raw.split("|").map { it.trim() }.filter { it.isNotBlank() }.forEach { found.add(it) }
+                            raw.contains(",") -> raw.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { found.add(it) }
+                            else -> found.add(raw)
+                        }
+                    }
+                }
+            }
+            for (k in optionKeys) {
+                if (obj.has(k)) {
+                    collectOptionElement(obj.get(k))
+                    if (found.isNotEmpty()) break
+                }
+            }
+            return found.toList()
+        }
+
         fun parseSpecObject(obj: JsonObject) {
             val name = obj.stringOrEmpty("paramName")
                 .ifBlank { obj.stringOrEmpty("param_name") }
@@ -2119,6 +2187,10 @@ class Merchant247Repository(
                 .ifBlank { obj.stringOrEmpty("display_name") }
                 .trim()
             if (name.isNotBlank() && !collected.containsKey(name)) {
+                val parsedOptions = extractParamOptions(obj)
+                val regexStr = obj.stringOrEmpty("regEx")
+                    .ifBlank { obj.stringOrEmpty("regex") }
+                    .takeIf { it.isNotBlank() }
                 collected[name] = BbpsInputParamSpec(
                     paramName = name,
                     dataType = obj.stringOrEmpty("dataType")
@@ -2129,11 +2201,11 @@ class Merchant247Repository(
                         "isOptional",
                         obj.booleanOrDefault("is_optional", !obj.booleanOrDefault("required", true))
                     ),
-                    minLength = obj.intOrNull("minLength") ?: obj.intOrNull("min_length"),
-                    maxLength = obj.intOrNull("maxLength") ?: obj.intOrNull("max_length"),
-                    regex = obj.stringOrEmpty("regEx")
-                        .ifBlank { obj.stringOrEmpty("regex") }
-                        .takeIf { it.isNotBlank() }
+                    minLength = (obj.intOrNull("minLength") ?: obj.intOrNull("min_length"))?.takeIf { it > 0 },
+                    maxLength = (obj.intOrNull("maxLength") ?: obj.intOrNull("max_length"))?.takeIf { it > 0 },
+                    regex = regexStr,
+                    options = parsedOptions,
+                    visibility = obj.stringOrEmpty("visibility")
                 )
             }
         }

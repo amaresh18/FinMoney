@@ -20,7 +20,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 data class Merchant247UiState(
     val isConfigured: Boolean = false,
@@ -39,10 +41,11 @@ data class Merchant247UiState(
     val walletBalance: Merchant247WalletBalance? = null,
     val isWalletLoading: Boolean = false,
 
-    // Live Prefetched Bills (ready for 1-click pay)
+    // Live Prefetched Bills (ready for 1-click pay; excludes recharge-based FASTag/DTH/Prepaid)
     val prefetchedBills: List<PrefetchedBillItem> = emptyList(),
     val isPrefetchingBills: Boolean = false,
     val payingBillId: String? = null,
+    val billerFetchStatuses: Map<String, String> = emptyMap(),
 
     // Mobile Recharge
     val operators: List<MobileOperator> = emptyList(),
@@ -81,6 +84,7 @@ data class Merchant247UiState(
     val prefillMobileNumber: String = "",
     val prefillOperatorHint: String = "",
     val prefillConsumerNumber: String = "",
+    val prefillSavedParams: Map<String, String> = emptyMap(),
     val prefillAmountText: String = "",
     val autoFetchOnBillerReady: Boolean = false,
 
@@ -107,11 +111,67 @@ class Merchant247ViewModel(
     val savedBillers: StateFlow<List<SavedBillerRecord>> = savedBillerStore.billers
 
     private var lastPrefetchEpochMs: Long = 0L
+    private var lastPrefetchedKeys: Set<String> = emptySet()
     private var lastHistoryFingerprint: Int = 0
     private var fetchPlansJob: Job? = null
+    private var prefetchJob: Job? = null
+    private var bbpsCategoriesJob: Job? = null
+    private var bbpsBillersJob: Job? = null
+    private var bbpsInfoJob: Job? = null
+    private val billerInfoCache = ConcurrentHashMap<String, BbpsBillerInfo>()
+    private var currentAuthUid: String = runCatching {
+        FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+    }.getOrDefault("")
+
+    private val authStateListener = FirebaseAuth.AuthStateListener { auth ->
+        val nextUid = auth.currentUser?.uid.orEmpty()
+        if (nextUid != currentAuthUid) {
+            switchToUser(nextUid)
+        }
+    }
 
     init {
-        if (repository.config.isConfigured) {
+        runCatching {
+            FirebaseAuth.getInstance().addAuthStateListener(authStateListener)
+        }
+        if (repository.config.isConfigured && currentAuthUid.isNotBlank()) {
+            fetchWalletBalanceSilently()
+            prefetchSavedBillsIfEligible(force = false)
+            preloadBbpsCategoriesIfNeeded()
+        }
+    }
+
+    override fun onCleared() {
+        runCatching {
+            FirebaseAuth.getInstance().removeAuthStateListener(authStateListener)
+        }
+        super.onCleared()
+    }
+
+    fun switchToUser(userId: String) {
+        currentAuthUid = userId
+        fetchPlansJob?.cancel()
+        fetchPlansJob = null
+        prefetchJob?.cancel()
+        prefetchJob = null
+        bbpsCategoriesJob?.cancel()
+        bbpsCategoriesJob = null
+        bbpsBillersJob?.cancel()
+        bbpsBillersJob = null
+        bbpsInfoJob?.cancel()
+        bbpsInfoJob = null
+        billerInfoCache.clear()
+        lastPrefetchEpochMs = 0L
+        lastPrefetchedKeys = emptySet()
+        lastHistoryFingerprint = 0
+        savedBillerStore.reloadForUser(userId)
+        repository.reloadForUser(userId)
+        _uiState.value = Merchant247UiState(
+            isConfigured = repository.config.isConfigured,
+            isBackendProxyMode = repository.config.isBackendProxyMode,
+            missingConfigHints = repository.config.missingConfigHints
+        )
+        if (repository.config.isConfigured && userId.isNotBlank()) {
             fetchWalletBalanceSilently()
             prefetchSavedBillsIfEligible(force = false)
             preloadBbpsCategoriesIfNeeded()
@@ -165,17 +225,17 @@ class Merchant247ViewModel(
         val cleanName = HistoricalBillerExtractor.sanitizeConsumerName(rawUserName)
 
         val currentState = _uiState.value
-        val mobileChanged = cleanMobile.isNotBlank() && cleanMobile != currentState.userDefaultMobile
+        val mobileChanged = cleanMobile != currentState.userDefaultMobile
         if (cleanMobile != currentState.userDefaultMobile || cleanName != currentState.userDefaultName) {
             _uiState.update {
                 it.copy(
-                    userDefaultMobile = cleanMobile.ifBlank { it.userDefaultMobile },
-                    userDefaultName = cleanName.ifBlank { it.userDefaultName }
+                    userDefaultMobile = cleanMobile,
+                    userDefaultName = cleanName
                 )
             }
         }
 
-        val effectiveMobile = cleanMobile.ifBlank { _uiState.value.userDefaultMobile }
+        val effectiveMobile = cleanMobile
         val fingerprint = trackedTransactions.value.size * 31 + effectiveMobile.hashCode()
         if (fingerprint != lastHistoryFingerprint) {
             lastHistoryFingerprint = fingerprint
@@ -193,27 +253,25 @@ class Merchant247ViewModel(
             }
         }
 
-        if (repository.config.isConfigured && (mobileChanged || _uiState.value.prefetchedBills.isEmpty())) {
+        if (repository.config.isConfigured) {
             prefetchSavedBillsIfEligible(force = mobileChanged)
         }
     }
 
     /**
-     * Silently prefetches live BBPS dues for API-verified billers that have a known billerId + accountNumber
-     * and a valid 10-digit customer mobile. Never flashes annoying error banners on hub open.
+     * Silently prefetches live BBPS dues for deduplicated, API-verified, due-based billers
+     * (excluding recharge-based categories such as FASTag, DTH, and Mobile Prepaid).
+     * Properly resolves multi-parameter Credit Card billers (e.g., HDFC, HSBC, ICICI, SBI)
+     * and enforces per-biller timeouts so one slow bank never hangs the screen.
      */
     fun prefetchSavedBillsIfEligible(force: Boolean = false) {
         if (!repository.config.isConfigured) return
-        val now = System.currentTimeMillis()
-        if (!force && now - lastPrefetchEpochMs < PREFETCH_TTL_MS && _uiState.value.prefetchedBills.isNotEmpty()) {
-            return
-        }
-
         val defaultMobile = _uiState.value.userDefaultMobile
-        val candidates = savedBillers.value
+        val deduplicatedAll = BbpsBillHelpers.deduplicateSavedBillers(savedBillers.value)
+        val candidates = deduplicatedAll
             .filter { biller ->
                 biller.isFromMerchant247Api &&
-                    !biller.brand.isMobileRecharge &&
+                    !biller.isRechargeBased &&
                     biller.billerId.isNotBlank() &&
                     biller.accountNumber.isNotBlank() &&
                     HistoricalBillerExtractor.normalizeIndianMobile(
@@ -222,98 +280,186 @@ class Merchant247ViewModel(
             }
             .take(MAX_PREFETCH_BILLERS)
 
-        if (candidates.isEmpty()) return
-
-        lastPrefetchEpochMs = now
-        viewModelScope.launch {
-            _uiState.update { it.copy(isPrefetchingBills = true) }
-            val semaphore = Semaphore(MAX_CONCURRENT_PREFETCH)
-            val results = candidates.map { biller ->
-                async {
-                    semaphore.withPermit {
-                        val mobile = HistoricalBillerExtractor.normalizeIndianMobile(
-                            biller.customerMobile.ifBlank { defaultMobile }
-                        )
-                        var resolvedParamName = biller.paramName.trim()
-                        var resolvedAdhoc = false
-                        var resolvedBillerName = biller.billerName
-                        var resolvedLogoUrl = biller.logoUrl
-                        if (resolvedParamName.isBlank() || resolvedBillerName.isBlank() || resolvedBillerName.equals(biller.billerId, ignoreCase = true)) {
-                            when (val infoRes = repository.getBbpsBillerInfo(biller.billerId)) {
-                                is Merchant247Result.Success -> {
-                                    if (!infoRes.data.isFetchSupported) return@withPermit null
-                                    resolvedAdhoc = infoRes.data.billerAdhoc
-                                    if (resolvedParamName.isBlank()) {
-                                        resolvedParamName = infoRes.data.inputParams.firstOrNull()?.paramName.orEmpty()
-                                    }
-                                    if (infoRes.data.billerName.isNotBlank() &&
-                                        (resolvedBillerName.isBlank() || resolvedBillerName.equals(biller.billerId, ignoreCase = true))
-                                    ) {
-                                        resolvedBillerName = infoRes.data.billerName
-                                    }
-                                    if (resolvedLogoUrl.isBlank()) {
-                                        resolvedLogoUrl = infoRes.data.logoUrl
-                                    }
-                                }
-                                is Merchant247Result.Error -> Unit
-                            }
-                        }
-                        val paramKey = resolvedParamName.ifBlank { "Consumer Number" }
-                        when (val res = repository.fetchBbpsBill(biller.billerId, mobile, mapOf(paramKey to biller.accountNumber))) {
-                            is Merchant247Result.Success -> {
-                                val fetched = res.data
-                                val amount = fetched.billAmount ?: 0.0
-                                val safeDueDate = Merchant247Validators.sanitizeBillDate(fetched.dueDate)
-                                if (amount > 0.0 && fetched.requestId.isNotBlank()) {
-                                    val effectiveBillerName = resolvedBillerName.ifBlank { biller.nickname }
-                                    savedBillerStore.upsert(
-                                        biller.copy(
-                                            billerName = effectiveBillerName,
-                                            customerName = fetched.customerName.ifBlank { biller.customerName },
-                                            paramName = paramKey,
-                                            lastAmount = amount,
-                                            lastDueDate = safeDueDate.ifBlank {
-                                                Merchant247Validators.sanitizeBillDate(biller.lastDueDate)
-                                            },
-                                            customerMobile = mobile,
-                                            logoUrl = resolvedLogoUrl,
-                                            isNew = false,
-                                            fromHistory = false,
-                                            verifiedFromApi = true
-                                        )
-                                    )
-                                    PrefetchedBillItem(
-                                        billerRecordId = biller.id,
-                                        billerId = biller.billerId,
-                                        billerName = effectiveBillerName,
-                                        categoryLabel = biller.categoryLabel,
-                                        accountNumber = biller.accountNumber,
-                                        paramName = paramKey,
-                                        mobileNumber = mobile,
-                                        customerName = fetched.customerName,
-                                        billAmount = amount,
-                                        dueDate = safeDueDate,
-                                        billNumber = fetched.billNumber,
-                                        requestId = fetched.requestId,
-                                        brand = biller.brand,
-                                        logoUrl = resolvedLogoUrl,
-                                        isAdhoc = resolvedAdhoc,
-                                        rawBillerResponseJson = fetched.rawBillerResponseJson,
-                                        rawAdditionalInfoJson = fetched.rawAdditionalInfoJson
-                                    )
-                                } else null
-                            }
-                            is Merchant247Result.Error -> null // Graceful silent skip on background prefetch
-                        }
-                    }
-                }
-            }.awaitAll().filterNotNull()
-
+        if (candidates.isEmpty()) {
             _uiState.update {
                 it.copy(
                     isPrefetchingBills = false,
-                    prefetchedBills = Merchant247Validators.sortPrefetchedBillsByDueDate(results)
+                    prefetchedBills = emptyList(),
+                    billerFetchStatuses = emptyMap()
                 )
+            }
+            return
+        }
+
+        val candidateKeys = candidates.map {
+            BbpsBillHelpers.canonicalBillerKey(it.billerId, it.accountNumber, it.brand)
+        }.toSet()
+        val hasNewCandidates = candidateKeys.any { it !in lastPrefetchedKeys }
+        val now = System.currentTimeMillis()
+        if (!force &&
+            !hasNewCandidates &&
+            now - lastPrefetchEpochMs < PREFETCH_TTL_MS &&
+            (_uiState.value.prefetchedBills.isNotEmpty() || _uiState.value.billerFetchStatuses.isNotEmpty())
+        ) {
+            return
+        }
+
+        lastPrefetchEpochMs = now
+        lastPrefetchedKeys = candidateKeys
+        prefetchJob?.cancel()
+        prefetchJob = viewModelScope.launch {
+            _uiState.update { it.copy(isPrefetchingBills = true) }
+            val statusUpdates = ConcurrentHashMap<String, String>()
+            try {
+                val semaphore = Semaphore(MAX_CONCURRENT_PREFETCH)
+                val results = candidates.map { biller ->
+                    async {
+                        semaphore.withPermit {
+                            val mobile = HistoricalBillerExtractor.normalizeIndianMobile(
+                                biller.customerMobile.ifBlank { defaultMobile }
+                            )
+                            val cachedInfo = billerInfoCache[biller.billerId.trim().uppercase(Locale.US)]
+                            val needsInfoLookup = cachedInfo == null && (
+                                biller.paramName.isBlank() ||
+                                    biller.savedParams.size <= 1 ||
+                                    biller.brand == SavedBillerBrand.CREDIT_CARD ||
+                                    biller.billerName.isBlank() ||
+                                    biller.billerName.equals(biller.billerId, ignoreCase = true)
+                                )
+
+                            val resolvedInfo = cachedInfo ?: if (needsInfoLookup) {
+                                when (val infoRes = withTimeoutOrNull(PREFETCH_BILLER_TIMEOUT_MS) {
+                                    repository.getBbpsBillerInfo(biller.billerId)
+                                }) {
+                                    is Merchant247Result.Success -> {
+                                        billerInfoCache[biller.billerId.trim().uppercase(Locale.US)] = infoRes.data
+                                        infoRes.data
+                                    }
+                                    else -> null
+                                }
+                            } else null
+
+                            if (resolvedInfo != null && !resolvedInfo.isFetchSupported) {
+                                statusUpdates[biller.id] = "Enter amount to pay"
+                                return@withPermit null
+                            }
+
+                            val resolvedAdhoc = resolvedInfo?.billerAdhoc ?: false
+                            val resolvedBillerName = resolvedInfo?.billerName?.takeIf {
+                                it.isNotBlank() &&
+                                    (biller.billerName.isBlank() || biller.billerName.equals(biller.billerId, ignoreCase = true))
+                            } ?: biller.billerName
+                            val resolvedLogoUrl = biller.logoUrl.ifBlank { resolvedInfo?.logoUrl.orEmpty() }
+
+                            val mappedParams = BbpsBillHelpers.buildBbpsParams(
+                                specs = resolvedInfo?.inputParams.orEmpty(),
+                                savedParams = biller.savedParams,
+                                primaryAccount = biller.accountNumber,
+                                primaryParamName = biller.paramName,
+                                mobileNumber = mobile,
+                                categoryHint = biller.categoryLabel,
+                                billerName = resolvedBillerName
+                            )
+
+                            val missingParams = if (resolvedInfo != null) {
+                                BbpsBillHelpers.missingRequiredParams(resolvedInfo.inputParams, mappedParams)
+                            } else emptyList()
+                            if (missingParams.isNotEmpty()) {
+                                statusUpdates[biller.id] = "Tap to enter details"
+                                return@withPermit null
+                            }
+
+                            val effectiveParams = if (mappedParams.isNotEmpty()) {
+                                mappedParams
+                            } else {
+                                mapOf(biller.paramName.ifBlank { "Consumer Number" } to biller.accountNumber)
+                            }
+                            val primaryParamKey = effectiveParams.entries.firstOrNull {
+                                !BbpsBillHelpers.isMobileParamSpec(BbpsInputParamSpec(it.key))
+                            }?.key ?: effectiveParams.keys.firstOrNull().orEmpty().ifBlank { "Consumer Number" }
+
+                            val fetchOutcome = withTimeoutOrNull(PREFETCH_BILLER_TIMEOUT_MS) {
+                                repository.fetchBbpsBill(biller.billerId, mobile, effectiveParams)
+                            }
+                            when (fetchOutcome) {
+                                null -> {
+                                    statusUpdates[biller.id] = "Timed out • Tap to retry"
+                                    null
+                                }
+                                is Merchant247Result.Success -> {
+                                    val fetched = fetchOutcome.data
+                                    val amount = fetched.billAmount ?: 0.0
+                                    val safeDueDate = Merchant247Validators.sanitizeBillDate(fetched.dueDate)
+                                    val effectiveBillerName = resolvedBillerName.ifBlank { biller.nickname }
+                                    if (amount > 0.0 && fetched.requestId.isNotBlank()) {
+                                        savedBillerStore.upsert(
+                                            biller.copy(
+                                                billerName = effectiveBillerName,
+                                                customerName = fetched.customerName.ifBlank { biller.customerName },
+                                                paramName = primaryParamKey,
+                                                savedParams = effectiveParams,
+                                                lastAmount = amount,
+                                                lastDueDate = safeDueDate.ifBlank {
+                                                    Merchant247Validators.sanitizeBillDate(biller.lastDueDate)
+                                                },
+                                                customerMobile = mobile,
+                                                logoUrl = resolvedLogoUrl,
+                                                isNew = false,
+                                                fromHistory = false,
+                                                verifiedFromApi = true
+                                            )
+                                        )
+                                        statusUpdates.remove(biller.id)
+                                        PrefetchedBillItem(
+                                            billerRecordId = biller.id,
+                                            billerId = biller.billerId,
+                                            billerName = effectiveBillerName,
+                                            categoryLabel = biller.categoryLabel,
+                                            accountNumber = biller.accountNumber,
+                                            paramName = primaryParamKey,
+                                            allParams = effectiveParams,
+                                            mobileNumber = mobile,
+                                            customerName = fetched.customerName,
+                                            billAmount = amount,
+                                            dueDate = safeDueDate,
+                                            billNumber = fetched.billNumber,
+                                            requestId = fetched.requestId,
+                                            brand = biller.brand,
+                                            logoUrl = resolvedLogoUrl,
+                                            isAdhoc = resolvedAdhoc,
+                                            rawBillerResponseJson = fetched.rawBillerResponseJson,
+                                            rawAdditionalInfoJson = fetched.rawAdditionalInfoJson
+                                        )
+                                    } else {
+                                        statusUpdates[biller.id] = "No due"
+                                        null
+                                    }
+                                }
+                                is Merchant247Result.Error -> {
+                                    val errLower = fetchOutcome.message.lowercase(Locale.US)
+                                    statusUpdates[biller.id] = when {
+                                        errLower.contains("no bill") || errLower.contains("not generated") || errLower.contains("no due") -> "No due"
+                                        errLower.contains("invalid") || errLower.contains("param") || errLower.contains("detail") -> "Tap to verify"
+                                        else -> "Tap to check due"
+                                    }
+                                    null
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+
+                _uiState.update {
+                    it.copy(
+                        prefetchedBills = Merchant247Validators.sortPrefetchedBillsByDueDate(
+                            results,
+                            excludeRechargeBased = true
+                        ),
+                        billerFetchStatuses = statusUpdates.toMap()
+                    )
+                }
+            } finally {
+                _uiState.update { it.copy(isPrefetchingBills = false) }
             }
         }
     }
@@ -481,9 +627,12 @@ class Merchant247ViewModel(
     }
 
     fun closeService() {
+        bbpsBillersJob?.cancel()
+        bbpsInfoJob?.cancel()
         _uiState.update {
             it.copy(
                 activeService = null,
+                isLoading = false,
                 errorMessage = null,
                 bannerMessage = null,
                 pendingBbpsCategoryHint = null,
@@ -491,6 +640,7 @@ class Merchant247ViewModel(
                 prefillMobileNumber = "",
                 prefillOperatorHint = "",
                 prefillConsumerNumber = "",
+                prefillSavedParams = emptyMap(),
                 prefillAmountText = "",
                 autoFetchOnBillerReady = false
             )
@@ -503,6 +653,7 @@ class Merchant247ViewModel(
         preferredBillerId: String = "",
         preferredMobile: String = "",
         prefillAmount: String = "",
+        prefillSavedParams: Map<String, String> = emptyMap(),
         autoFetch: Boolean = false
     ) {
         val cleanHint = categoryHint.trim()
@@ -515,9 +666,10 @@ class Merchant247ViewModel(
                 pendingBbpsCategoryHint = cleanHint.takeIf { h -> h.isNotBlank() },
                 pendingBbpsBillerId = preferredBillerId.takeIf { id -> id.isNotBlank() },
                 prefillConsumerNumber = prefillConsumerNumber.trim(),
+                prefillSavedParams = prefillSavedParams,
                 prefillMobileNumber = effectiveMobile,
                 prefillAmountText = prefillAmount.trim(),
-                autoFetchOnBillerReady = autoFetch && prefillConsumerNumber.isNotBlank() && effectiveMobile.isNotBlank(),
+                autoFetchOnBillerReady = autoFetch && (prefillConsumerNumber.isNotBlank() || prefillSavedParams.isNotEmpty()) && effectiveMobile.isNotBlank(),
                 errorMessage = null,
                 bannerMessage = null
             )
@@ -581,6 +733,7 @@ class Merchant247ViewModel(
                 preferredBillerId = biller.billerId,
                 preferredMobile = biller.customerMobile.ifBlank { _uiState.value.userDefaultMobile },
                 prefillAmount = biller.lastAmount?.let { String.format(Locale.US, "%.0f", it) }.orEmpty(),
+                prefillSavedParams = biller.savedParams,
                 autoFetch = biller.billerId.isNotBlank()
             )
         }
@@ -784,7 +937,8 @@ class Merchant247ViewModel(
     // --- Online BBPS ---
 
     fun loadBbpsCategories(preferredHint: String? = _uiState.value.pendingBbpsCategoryHint) {
-        viewModelScope.launch {
+        bbpsCategoriesJob?.cancel()
+        bbpsCategoriesJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             when (val res = repository.getBbpsCategories()) {
                 is Merchant247Result.Success -> {
@@ -812,6 +966,7 @@ class Merchant247ViewModel(
     }
 
     fun selectBbpsCategory(category: BbpsCategory) {
+        bbpsInfoJob?.cancel()
         _uiState.update {
             it.copy(
                 selectedBbpsCategory = category,
@@ -827,8 +982,10 @@ class Merchant247ViewModel(
     }
 
     fun clearSelectedBbpsBiller() {
+        bbpsInfoJob?.cancel()
         _uiState.update {
             it.copy(
+                isLoading = false,
                 selectedBbpsBiller = null,
                 bbpsBillerInfo = null,
                 bbpsFetchResult = null,
@@ -845,7 +1002,10 @@ class Merchant247ViewModel(
         appendCursor: String? = null
     ) {
         val isAppending = !appendCursor.isNullOrBlank()
-        viewModelScope.launch {
+        if (!isAppending) {
+            bbpsBillersJob?.cancel()
+        }
+        bbpsBillersJob = viewModelScope.launch {
             _uiState.update {
                 if (isAppending) {
                     it.copy(isLoadingMoreBbpsBillers = true, errorMessage = null)
@@ -921,54 +1081,79 @@ class Merchant247ViewModel(
     }
 
     fun selectBbpsBiller(biller: BbpsBiller) {
+        bbpsInfoJob?.cancel()
+        val cacheKey = biller.billerId.trim().uppercase(Locale.US)
+        val cachedInfo = billerInfoCache[cacheKey]
         _uiState.update {
             it.copy(
                 selectedBbpsBiller = biller,
-                bbpsBillerInfo = null,
+                bbpsBillerInfo = cachedInfo,
                 bbpsFetchResult = null,
                 lastBbpsPaymentResult = null,
                 errorMessage = null,
                 bannerMessage = null
             )
         }
-        viewModelScope.launch {
+        fun applyBillerInfo(info: BbpsBillerInfo) {
+            val state = _uiState.value
+            val enrichedLogoUrl = biller.logoUrl.ifBlank { info.logoUrl }
+            val resolvedBiller = if (
+                info.billerName.isNotBlank() &&
+                (biller.billerName.isBlank() || biller.billerName.equals(biller.billerId, ignoreCase = true))
+            ) {
+                biller.copy(
+                    billerName = info.billerName,
+                    isAdhoc = info.billerAdhoc,
+                    logoUrl = enrichedLogoUrl
+                )
+            } else {
+                biller.copy(
+                    isAdhoc = info.billerAdhoc,
+                    logoUrl = enrichedLogoUrl
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    selectedBbpsBiller = resolvedBiller,
+                    bbpsBillerInfo = info,
+                    autoFetchOnBillerReady = false
+                )
+            }
+            // Auto-fetch live bill immediately if ALL required params (including multi-param Credit Cards
+            // such as HDFC/HSBC Mobile + Last 4 digits) can be resolved cleanly.
+            if (info.isFetchSupported &&
+                state.autoFetchOnBillerReady &&
+                (state.prefillConsumerNumber.isNotBlank() || state.prefillSavedParams.isNotEmpty())
+            ) {
+                val mobile = state.prefillMobileNumber.ifBlank { state.userDefaultMobile }
+                if (Merchant247Validators.isValidTenDigitMobile(mobile)) {
+                    val mapped = BbpsBillHelpers.buildBbpsParams(
+                        specs = info.inputParams,
+                        savedParams = state.prefillSavedParams,
+                        primaryAccount = state.prefillConsumerNumber,
+                        mobileNumber = mobile,
+                        categoryHint = biller.categoryName.ifBlank { state.selectedBbpsCategory?.name.orEmpty() },
+                        billerName = biller.billerName
+                    )
+                    if (mapped.isNotEmpty() && BbpsBillHelpers.missingRequiredParams(info.inputParams, mapped).isEmpty()) {
+                        fetchBbpsBill(mobile, mapped)
+                    }
+                }
+            }
+        }
+
+        if (cachedInfo != null) {
+            applyBillerInfo(cachedInfo)
+            return
+        }
+
+        bbpsInfoJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             when (val res = repository.getBbpsBillerInfo(biller.billerId)) {
                 is Merchant247Result.Success -> {
-                    val info = res.data
-                    val state = _uiState.value
-                    val enrichedLogoUrl = biller.logoUrl.ifBlank { info.logoUrl }
-                    val resolvedBiller = if (
-                        info.billerName.isNotBlank() &&
-                        (biller.billerName.isBlank() || biller.billerName.equals(biller.billerId, ignoreCase = true))
-                    ) {
-                        biller.copy(
-                            billerName = info.billerName,
-                            isAdhoc = info.billerAdhoc,
-                            logoUrl = enrichedLogoUrl
-                        )
-                    } else {
-                        biller.copy(
-                            isAdhoc = info.billerAdhoc,
-                            logoUrl = enrichedLogoUrl
-                        )
-                    }
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            selectedBbpsBiller = resolvedBiller,
-                            bbpsBillerInfo = info,
-                            autoFetchOnBillerReady = false
-                        )
-                    }
-                    // Auto-fetch live bill immediately if opened from a saved/historical biller and fetch is supported!
-                    if (info.isFetchSupported && state.autoFetchOnBillerReady && state.prefillConsumerNumber.isNotBlank()) {
-                        val mobile = state.prefillMobileNumber.ifBlank { state.userDefaultMobile }
-                        if (Merchant247Validators.isValidTenDigitMobile(mobile)) {
-                            val firstParam = info.inputParams.firstOrNull()?.paramName ?: "Consumer Number"
-                            fetchBbpsBill(mobile, mapOf(firstParam to state.prefillConsumerNumber))
-                        }
-                    }
+                    billerInfoCache[cacheKey] = res.data
+                    applyBillerInfo(res.data)
                 }
                 is Merchant247Result.Error -> _uiState.update {
                     it.copy(isLoading = false, errorMessage = res.message)
@@ -1021,11 +1206,18 @@ class Merchant247ViewModel(
                         "Bill ready for ${fetched.customerName.ifBlank { biller.billerName }}."
                     }
                     _uiState.update { state ->
+                        val normAccount = BbpsBillHelpers.normalizeAccountKey(primaryAccount)
                         val withoutThis = state.prefetchedBills.filterNot {
                             it.billerId.equals(biller.billerId, ignoreCase = true) &&
-                                it.accountNumber.equals(primaryAccount, ignoreCase = true)
+                                BbpsBillHelpers.normalizeAccountKey(it.accountNumber) == normAccount
                         }
-                        val updatedPrefetched = if (dueAmount > 0.0 && fetched.requestId.isNotBlank() && savedRecord != null) {
+                        val isRecharge = savedRecord?.isRechargeBased == true ||
+                            BbpsBillHelpers.isRechargeBased(
+                                brand = savedRecord?.brand,
+                                categoryLabel = savedRecord?.categoryLabel ?: biller.categoryName,
+                                billerName = biller.billerName
+                            )
+                        val updatedPrefetched = if (!isRecharge && dueAmount > 0.0 && fetched.requestId.isNotBlank() && savedRecord != null) {
                             listOf(
                                 PrefetchedBillItem(
                                     billerRecordId = savedRecord.id,
@@ -1034,6 +1226,7 @@ class Merchant247ViewModel(
                                     categoryLabel = savedRecord.categoryLabel,
                                     accountNumber = primaryAccount,
                                     paramName = primaryParamName,
+                                    allParams = params.filterValues { it.isNotBlank() },
                                     mobileNumber = normalizedMobile,
                                     customerName = fetched.customerName,
                                     billAmount = dueAmount,
@@ -1050,10 +1243,17 @@ class Merchant247ViewModel(
                         } else {
                             withoutThis
                         }
+                        val updatedStatuses = if (savedRecord != null) {
+                            state.billerFetchStatuses - savedRecord.id
+                        } else state.billerFetchStatuses
                         state.copy(
                             isLoading = false,
                             bbpsFetchResult = fetched,
-                            prefetchedBills = Merchant247Validators.sortPrefetchedBillsByDueDate(updatedPrefetched),
+                            prefetchedBills = Merchant247Validators.sortPrefetchedBillsByDueDate(
+                                updatedPrefetched,
+                                excludeRechargeBased = true
+                            ),
+                            billerFetchStatuses = updatedStatuses,
                             bannerMessage = banner
                         )
                     }
@@ -1141,31 +1341,55 @@ class Merchant247ViewModel(
         amount: Double?,
         dueDate: String
     ): SavedBillerRecord? {
-        val primaryEntry = params.entries.firstOrNull { it.value.isNotBlank() } ?: return null
+        val cleanParams = params.filter { it.key.isNotBlank() && it.value.isNotBlank() }
+        val primaryEntry = cleanParams.entries.firstOrNull {
+            !BbpsBillHelpers.isMobileParamSpec(BbpsInputParamSpec(it.key))
+        } ?: cleanParams.entries.firstOrNull() ?: return null
         val categoryHint = _uiState.value.selectedBbpsCategory?.name ?: biller.categoryName
-        val inferredBrand = HistoricalBillerExtractor.inferBrandFromText("$categoryHint ${biller.billerName}")
-            ?: SavedBillerBrand.ELECTRICITY
-        val record = SavedBillerRecord(
-            nickname = customerName.ifBlank { biller.billerName }.take(24),
-            categoryLabel = categoryHint.ifBlank { inferredBrand.defaultCategory },
-            accountNumber = primaryEntry.value.trim(),
-            brand = inferredBrand,
-            bbpsCategoryHint = categoryHint.ifBlank { inferredBrand.bbpsCategoryHint },
-            billerId = biller.billerId,
-            billerName = biller.billerName,
-            paramName = primaryEntry.key,
-            customerMobile = HistoricalBillerExtractor.normalizeIndianMobile(mobileNumber),
-            customerName = customerName,
-            lastAmount = amount?.takeIf { it > 0.0 },
-            lastDueDate = dueDate,
-            logoUrl = biller.logoUrl,
-            isNew = false,
-            fromHistory = false,
-            verifiedFromApi = true
+        val inferredBrand = HistoricalBillerExtractor.inferBrandFromText("${biller.billerName} $categoryHint")
+            ?: when {
+                biller.billerName.contains("fastag", ignoreCase = true) ||
+                    categoryHint.contains("fastag", ignoreCase = true) -> SavedBillerBrand.FASTAG
+                biller.billerName.contains("credit", ignoreCase = true) ||
+                    categoryHint.contains("credit", ignoreCase = true) -> SavedBillerBrand.CREDIT_CARD
+                categoryHint.contains("dth", ignoreCase = true) -> SavedBillerBrand.DTH
+                categoryHint.contains("water", ignoreCase = true) -> SavedBillerBrand.WATER
+                categoryHint.contains("gas", ignoreCase = true) -> SavedBillerBrand.GAS
+                categoryHint.contains("broadband", ignoreCase = true) -> SavedBillerBrand.BROADBAND
+                categoryHint.contains("postpaid", ignoreCase = true) -> SavedBillerBrand.POSTPAID
+                categoryHint.contains("insurance", ignoreCase = true) -> SavedBillerBrand.INSURANCE
+                categoryHint.contains("loan", ignoreCase = true) -> SavedBillerBrand.LOAN
+                else -> SavedBillerBrand.OTHER
+            }
+        val effectiveBrand = if (inferredBrand == SavedBillerBrand.OTHER) SavedBillerBrand.ELECTRICITY else inferredBrand
+        val record = BbpsBillHelpers.repairMisclassifiedBrand(
+            SavedBillerRecord(
+                nickname = customerName.ifBlank { biller.billerName }.take(24),
+                categoryLabel = categoryHint.ifBlank { effectiveBrand.defaultCategory },
+                accountNumber = primaryEntry.value.trim(),
+                brand = effectiveBrand,
+                bbpsCategoryHint = categoryHint.ifBlank { effectiveBrand.bbpsCategoryHint },
+                billerId = biller.billerId,
+                billerName = biller.billerName,
+                paramName = primaryEntry.key,
+                savedParams = cleanParams,
+                customerMobile = HistoricalBillerExtractor.normalizeIndianMobile(mobileNumber),
+                customerName = customerName,
+                lastAmount = amount?.takeIf { it > 0.0 },
+                lastDueDate = dueDate,
+                logoUrl = biller.logoUrl,
+                isNew = false,
+                fromHistory = false,
+                verifiedFromApi = true
+            )
         )
         savedBillerStore.upsert(record)
+        val normAcc = BbpsBillHelpers.normalizeAccountKey(record.accountNumber)
         return savedBillers.value.firstOrNull {
-            it.accountNumber.equals(record.accountNumber, ignoreCase = true) && it.brand == record.brand
+            (record.billerId.isNotBlank() &&
+                it.billerId.equals(record.billerId, ignoreCase = true) &&
+                BbpsBillHelpers.normalizeAccountKey(it.accountNumber) == normAcc) ||
+                (BbpsBillHelpers.normalizeAccountKey(it.accountNumber) == normAcc && it.brand == record.brand)
         } ?: record
     }
 
@@ -2047,7 +2271,7 @@ class Merchant247ViewModel(
                         requestId = bill.requestId,
                         amount = bill.billAmount,
                         customerPan = null,
-                        params = mapOf(bill.paramName to bill.accountNumber),
+                        params = bill.effectivePaymentParams(),
                         rawBillerResponseJson = bill.rawBillerResponseJson,
                         rawAdditionalInfoJson = bill.rawAdditionalInfoJson
                     )
@@ -2242,6 +2466,7 @@ class Merchant247ViewModel(
 
     companion object {
         private const val PREFETCH_TTL_MS = 10L * 60L * 1000L
+        private const val PREFETCH_BILLER_TIMEOUT_MS = 12_000L
         private const val MAX_CONCURRENT_PREFETCH = 4
         private const val MAX_PREFETCH_BILLERS = 20
         private const val DEFAULT_LATITUDE = "17.3850"

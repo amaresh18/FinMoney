@@ -377,6 +377,60 @@ object BankSyncManager {
             return null
         }
 
+        // Self-Account & Peer-to-Peer (P2P) Transfer Detection
+        val transferDecision = try {
+            val activeProfile = kotlinx.coroutines.runBlocking { dao.getUserProfileDirect() }
+            val recon = kotlinx.coroutines.runBlocking { dao.getReconciliationForMonthDirect(month, year, activeUserIdForLearning) }
+            val reconAccounts = if (recon != null && recon.bankBalancesJson.isNotBlank() && recon.bankBalancesJson != "[]") {
+                FinMoneyRepository.parseBankBalances(recon.bankBalancesJson).map { it.accountNumberLast4 }
+            } else {
+                emptyList()
+            }
+            val recentAccounts = existingTxs.map { it.accountNumberLast4 }
+            val ownedAccounts = (reconAccounts + recentAccounts)
+                .map { it.filter(Char::isDigit).takeLast(4) }
+                .filter { it.length >= 3 }
+                .toSet()
+
+            com.example.data.bank.TransferClassifier.classify(
+                rawText = text,
+                merchantOrParty = parsed.merchantOrParty,
+                bankName = parsed.bankName,
+                accountLast4 = parsed.accountNumberLast4,
+                amount = parsed.amount,
+                type = parsed.type,
+                timestamp = parsed.timestamp,
+                currentCategory = parsed.category,
+                ownedAccountLast4s = ownedAccounts,
+                userDisplayName = activeProfile?.name.orEmpty(),
+                userPhoneDigits = activeProfile?.phoneNumber.orEmpty(),
+                recentTransactions = existingTxs
+            )
+        } catch (_: Exception) {
+            com.example.data.bank.TransferClassificationResult()
+        }
+
+        if (transferDecision.suggestedCategory != null && learningDecision.matchedRule == null) {
+            parsed = parsed.copy(category = transferDecision.suggestedCategory)
+            if (transferDecision.kind == com.example.data.bank.TransferKind.SELF_TRANSFER &&
+                transferDecision.matchedCounterpartId != null
+            ) {
+                val counterpartId = transferDecision.matchedCounterpartId
+                val counterpart = existingTxs.firstOrNull { it.id == counterpartId }
+                if (counterpart != null && !com.example.data.model.CategoryFallbackResolver.isSelfTransferCategory(counterpart.category)) {
+                    scope.launch {
+                        try {
+                            dao.updateBankTransactionCategoryAndMerchant(
+                                counterpart.id,
+                                DebitCategory.SELF_TRANSFER.name,
+                                counterpart.merchant
+                            )
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+        }
+
         processedTxSignatures.add(fingerprint)
         if (processedTxSignatures.size > 200) {
             val iterator = processedTxSignatures.iterator()
@@ -583,22 +637,45 @@ object BankSyncManager {
         val updatedTx = tx.copy(isConfirmed = true, status = "APPROVED", userId = ownerId, timestamp = txTs)
         val ledgerToken = "bankTx:${if (tx.cloudId.isNotBlank()) tx.cloudId else tx.id}"
 
+        val effectiveCategory = customCategory?.takeIf { it.isNotBlank() }
+            ?: updatedTx.category.ifBlank { DebitCategory.GENERAL.name }
+        val isSelfTransfer = com.example.data.model.CategoryFallbackResolver.isSelfTransferCategory(effectiveCategory)
         val isCredit = isCreditTransaction(updatedTx)
-        val resultMsg: String = if (isCredit) {
-            createIncomeFromApprovedTx(dao, updatedTx, ownerId, txMonth, txYear, monthYear, customCategory, ledgerToken)
-        } else {
-            createExpenseFromApprovedTx(
-                dao = dao,
-                tx = updatedTx,
-                ownerId = ownerId,
-                txMonth = txMonth,
-                txYear = txYear,
-                txDay = txDay,
-                monthYear = monthYear,
-                customCategory = customCategory,
-                matchPlannedDebit = matchPlannedDebit,
-                ledgerToken = ledgerToken
-            )
+        val resultMsg: String = when {
+            isSelfTransfer && isCredit -> {
+                "✓ Self Transfer of ₹${"%,.0f".format(updatedTx.amount)} recorded (excluded from income)."
+            }
+            isSelfTransfer -> {
+                createExpenseFromApprovedTx(
+                    dao = dao,
+                    tx = updatedTx.copy(category = DebitCategory.SELF_TRANSFER.name),
+                    ownerId = ownerId,
+                    txMonth = txMonth,
+                    txYear = txYear,
+                    txDay = txDay,
+                    monthYear = monthYear,
+                    customCategory = DebitCategory.SELF_TRANSFER.name,
+                    matchPlannedDebit = false,
+                    ledgerToken = ledgerToken
+                )
+            }
+            isCredit -> {
+                createIncomeFromApprovedTx(dao, updatedTx, ownerId, txMonth, txYear, monthYear, customCategory, ledgerToken)
+            }
+            else -> {
+                createExpenseFromApprovedTx(
+                    dao = dao,
+                    tx = updatedTx,
+                    ownerId = ownerId,
+                    txMonth = txMonth,
+                    txYear = txYear,
+                    txDay = txDay,
+                    monthYear = monthYear,
+                    customCategory = customCategory,
+                    matchPlannedDebit = matchPlannedDebit,
+                    ledgerToken = ledgerToken
+                )
+            }
         }
 
         dao.updateBankTransactionStatus(tx.id, true, "APPROVED")
@@ -793,7 +870,13 @@ object BankSyncManager {
             createdAt = tx.timestamp
         )
         dao.insertDebit(debitItem)
-        return "✓ Expense of ₹${"%,.0f".format(tx.amount)} added to $categoryToUse."
+        return if (com.example.data.model.CategoryFallbackResolver.isSelfTransferCategory(categoryToUse)) {
+            "✓ Self Transfer of ₹${"%,.0f".format(tx.amount)} recorded (excluded from spend)."
+        } else if (com.example.data.model.CategoryFallbackResolver.isPeerTransferCategory(categoryToUse)) {
+            "✓ Peer Transfer of ₹${"%,.0f".format(tx.amount)} recorded."
+        } else {
+            "✓ Expense of ₹${"%,.0f".format(tx.amount)} added to $categoryToUse."
+        }
     }
 
     private suspend fun createIncomeFromApprovedTx(

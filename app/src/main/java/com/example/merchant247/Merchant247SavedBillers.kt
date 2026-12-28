@@ -1,6 +1,7 @@
 package com.example.merchant247
 
 import android.content.Context
+import com.google.firebase.auth.FirebaseAuth
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,6 +50,7 @@ data class SavedBillerRecord(
     val billerId: String = "",
     val billerName: String = "",
     val paramName: String = "",
+    val savedParams: Map<String, String> = emptyMap(),
     val customerMobile: String = "",
     val customerName: String = "",
     val lastAmount: Double? = null,
@@ -69,6 +71,13 @@ data class SavedBillerRecord(
             accountNumber.isNotBlank() &&
             !fromHistory &&
             (verifiedFromApi || billerId.isNotBlank() || (operatorId ?: 0) > 0)
+
+    /**
+     * True for recharge/prepaid categories (FASTag, DTH, Mobile Prepaid, Metro/NCMC, EV Recharge)
+     * that are topped up on demand rather than generating mandatory due bills.
+     */
+    val isRechargeBased: Boolean
+        get() = BbpsBillHelpers.isRechargeBased(this)
 }
 
 /**
@@ -81,6 +90,7 @@ data class PrefetchedBillItem(
     val categoryLabel: String,
     val accountNumber: String,
     val paramName: String,
+    val allParams: Map<String, String> = emptyMap(),
     val mobileNumber: String,
     val customerName: String,
     val billAmount: Double,
@@ -93,7 +103,14 @@ data class PrefetchedBillItem(
     val rawBillerResponseJson: String? = null,
     val rawAdditionalInfoJson: String? = null,
     val fetchedAtEpochMs: Long = System.currentTimeMillis()
-)
+) {
+    val isRechargeBased: Boolean
+        get() = BbpsBillHelpers.isRechargeBased(this)
+
+    fun effectivePaymentParams(): Map<String, String> =
+        if (allParams.isNotEmpty()) allParams.filterValues { it.isNotBlank() }
+        else mapOf(paramName to accountNumber)
+}
 
 interface Merchant247SavedBillerPersistence {
     val billers: StateFlow<List<SavedBillerRecord>>
@@ -101,26 +118,52 @@ interface Merchant247SavedBillerPersistence {
     fun delete(id: String)
     fun clearAll()
     fun purgeUnsupported(allowedIds: Set<String>? = null) {}
+    fun reloadForUser(userId: String) {}
 }
 
-class SharedPrefsMerchant247SavedBillerStore(context: Context) : Merchant247SavedBillerPersistence {
+class SharedPrefsMerchant247SavedBillerStore(
+    context: Context,
+    private val userIdProvider: () -> String = {
+        runCatching { FirebaseAuth.getInstance().currentUser?.uid.orEmpty() }.getOrDefault("")
+    }
+) : Merchant247SavedBillerPersistence {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val gson = Gson()
     private val listType = object : TypeToken<List<SavedBillerRecord>>() {}.type
 
-    private val _billers = MutableStateFlow(loadPersisted())
+    private var activeUserId: String = sanitizeUid(userIdProvider())
+    private val _billers = MutableStateFlow(loadPersisted(activeUserId))
     override val billers: StateFlow<List<SavedBillerRecord>> = _billers.asStateFlow()
 
-    private fun loadPersisted(): List<SavedBillerRecord> {
-        val raw = prefs.getString(KEY_BILLERS_JSON, null) ?: return emptyList()
+    private fun keyForUser(uid: String): String? {
+        val clean = sanitizeUid(uid)
+        return if (clean.isBlank()) null else "${KEY_BILLERS_PREFIX}_$clean"
+    }
+
+    private fun ensureCurrentUser() {
+        val resolved = sanitizeUid(userIdProvider())
+        if (resolved != activeUserId) {
+            activeUserId = resolved
+            _billers.value = loadPersisted(activeUserId)
+        }
+    }
+
+    override fun reloadForUser(userId: String) {
+        val clean = sanitizeUid(userId)
+        activeUserId = clean
+        _billers.value = loadPersisted(clean)
+    }
+
+    private fun loadPersisted(uid: String): List<SavedBillerRecord> {
+        val key = keyForUser(uid) ?: return emptyList()
+        val raw = prefs.getString(key, null) ?: return emptyList()
         return try {
             val parsed: List<SavedBillerRecord>? = gson.fromJson(raw, listType)
             val sanitized = parsed.orEmpty().map { it.sanitizeFromGson() }
-            val cleaned = sanitized
-                .filter { it.isFromMerchant247Api }
-                .sortedByDescending { it.createdAtEpochMs }
+            val filtered = sanitized.filter { it.isFromMerchant247Api }
+            val cleaned = BbpsBillHelpers.deduplicateSavedBillers(filtered)
             if (cleaned.size != sanitized.size || raw.contains("null") || sanitized.any { it.logoUrl.isEmpty() && !raw.contains("\"logoUrl\"") }) {
-                prefs.edit().putString(KEY_BILLERS_JSON, gson.toJson(cleaned)).apply()
+                prefs.edit().putString(key, gson.toJson(cleaned)).apply()
             }
             cleaned
         } catch (_: Exception) {
@@ -129,37 +172,55 @@ class SharedPrefsMerchant247SavedBillerStore(context: Context) : Merchant247Save
     }
 
     private fun persist(items: List<SavedBillerRecord>) {
-        val sorted = items.sortedByDescending { it.createdAtEpochMs }.take(MAX_BILLERS)
+        val sorted = BbpsBillHelpers.deduplicateSavedBillers(items).take(MAX_BILLERS)
         _billers.value = sorted
-        prefs.edit().putString(KEY_BILLERS_JSON, gson.toJson(sorted)).apply()
+        val key = keyForUser(activeUserId) ?: return
+        prefs.edit().putString(key, gson.toJson(sorted)).apply()
     }
 
     override fun upsert(biller: SavedBillerRecord) {
+        ensureCurrentUser()
+        if (keyForUser(activeUserId) == null) return
         if (!biller.brand.isSupportedBiller) return
         val cleanAccount = biller.accountNumber.trim()
         if (cleanAccount.isBlank()) return
+        val normalized = BbpsBillHelpers.repairMisclassifiedBrand(biller.copy(accountNumber = cleanAccount))
+        val targetNormAcc = BbpsBillHelpers.normalizeAccountKey(cleanAccount)
         val existing = _billers.value.firstOrNull {
-            it.id == biller.id ||
-                (it.accountNumber.equals(cleanAccount, ignoreCase = true) && it.brand == biller.brand)
+            it.id == normalized.id ||
+                (normalized.billerId.isNotBlank() &&
+                    it.billerId.equals(normalized.billerId, ignoreCase = true) &&
+                    BbpsBillHelpers.normalizeAccountKey(it.accountNumber) == targetNormAcc) ||
+                (BbpsBillHelpers.normalizeAccountKey(it.accountNumber) == targetNormAcc && it.brand == normalized.brand)
         }
-        val merged = mergeSavedBiller(existing, biller.copy(accountNumber = cleanAccount))
+        val merged = mergeSavedBiller(existing, normalized)
         val remaining = _billers.value.filterNot {
-            it.id == biller.id ||
-                (it.accountNumber.equals(cleanAccount, ignoreCase = true) && it.brand == biller.brand)
+            it.id == normalized.id ||
+                it.id == merged.id ||
+                (normalized.billerId.isNotBlank() &&
+                    it.billerId.equals(normalized.billerId, ignoreCase = true) &&
+                    BbpsBillHelpers.normalizeAccountKey(it.accountNumber) == targetNormAcc) ||
+                (BbpsBillHelpers.normalizeAccountKey(it.accountNumber) == targetNormAcc && it.brand == normalized.brand)
         }
         persist(listOf(merged) + remaining)
     }
 
     override fun delete(id: String) {
+        ensureCurrentUser()
+        if (keyForUser(activeUserId) == null) return
         persist(_billers.value.filterNot { it.id == id })
     }
 
     override fun clearAll() {
+        ensureCurrentUser()
         _billers.value = emptyList()
-        prefs.edit().remove(KEY_BILLERS_JSON).apply()
+        val key = keyForUser(activeUserId) ?: return
+        prefs.edit().remove(key).apply()
     }
 
     override fun purgeUnsupported(allowedIds: Set<String>?) {
+        ensureCurrentUser()
+        if (keyForUser(activeUserId) == null) return
         val filtered = _billers.value.filter { item ->
             item.isFromMerchant247Api &&
                 (allowedIds == null || !item.fromHistory || allowedIds.contains(item.id))
@@ -171,31 +232,45 @@ class SharedPrefsMerchant247SavedBillerStore(context: Context) : Merchant247Save
 
     companion object {
         private const val PREFS_NAME = "finmoney_merchant247_saved_billers"
-        private const val KEY_BILLERS_JSON = "saved_billers_v1"
+        private const val KEY_BILLERS_PREFIX = "saved_billers_v2"
         private const val MAX_BILLERS = 40
+
+        private fun sanitizeUid(raw: String): String =
+            raw.trim().replace(Regex("[^A-Za-z0-9_-]"), "")
     }
 }
 
 class InMemoryMerchant247SavedBillerStore(
     initial: List<SavedBillerRecord> = emptyList()
 ) : Merchant247SavedBillerPersistence {
-    private val _billers = MutableStateFlow(initial.filter { it.brand.isSupportedBiller })
+    private val _billers = MutableStateFlow(
+        BbpsBillHelpers.deduplicateSavedBillers(initial.filter { it.brand.isSupportedBiller })
+    )
     override val billers: StateFlow<List<SavedBillerRecord>> = _billers.asStateFlow()
 
     override fun upsert(biller: SavedBillerRecord) {
         if (!biller.brand.isSupportedBiller) return
         val cleanAccount = biller.accountNumber.trim()
         if (cleanAccount.isBlank()) return
+        val normalized = BbpsBillHelpers.repairMisclassifiedBrand(biller.copy(accountNumber = cleanAccount))
+        val targetNormAcc = BbpsBillHelpers.normalizeAccountKey(cleanAccount)
         val existing = _billers.value.firstOrNull {
-            it.id == biller.id ||
-                (it.accountNumber.equals(cleanAccount, ignoreCase = true) && it.brand == biller.brand)
+            it.id == normalized.id ||
+                (normalized.billerId.isNotBlank() &&
+                    it.billerId.equals(normalized.billerId, ignoreCase = true) &&
+                    BbpsBillHelpers.normalizeAccountKey(it.accountNumber) == targetNormAcc) ||
+                (BbpsBillHelpers.normalizeAccountKey(it.accountNumber) == targetNormAcc && it.brand == normalized.brand)
         }
-        val merged = mergeSavedBiller(existing, biller.copy(accountNumber = cleanAccount))
+        val merged = mergeSavedBiller(existing, normalized)
         val remaining = _billers.value.filterNot {
-            it.id == biller.id ||
-                (it.accountNumber.equals(cleanAccount, ignoreCase = true) && it.brand == biller.brand)
+            it.id == normalized.id ||
+                it.id == merged.id ||
+                (normalized.billerId.isNotBlank() &&
+                    it.billerId.equals(normalized.billerId, ignoreCase = true) &&
+                    BbpsBillHelpers.normalizeAccountKey(it.accountNumber) == targetNormAcc) ||
+                (BbpsBillHelpers.normalizeAccountKey(it.accountNumber) == targetNormAcc && it.brand == normalized.brand)
         }
-        _billers.value = listOf(merged) + remaining
+        _billers.value = BbpsBillHelpers.deduplicateSavedBillers(listOf(merged) + remaining)
     }
 
     override fun delete(id: String) {
@@ -218,44 +293,56 @@ private fun mergeSavedBiller(
     existing: SavedBillerRecord?,
     incoming: SavedBillerRecord
 ): SavedBillerRecord {
-    if (existing == null) return incoming
-    return incoming.copy(
-        id = existing.id,
-        nickname = incoming.nickname.ifBlank { existing.nickname },
-        billerId = incoming.billerId.ifBlank { existing.billerId },
-        billerName = incoming.billerName.ifBlank { existing.billerName },
-        paramName = incoming.paramName.ifBlank { existing.paramName },
-        customerMobile = incoming.customerMobile.ifBlank { existing.customerMobile },
-        customerName = incoming.customerName.ifBlank { existing.customerName },
-        lastAmount = incoming.lastAmount ?: existing.lastAmount,
-        lastDueDate = incoming.lastDueDate.ifBlank { existing.lastDueDate },
-        operatorId = incoming.operatorId ?: existing.operatorId,
-        operatorName = incoming.operatorName.ifBlank { existing.operatorName },
-        regionCode = incoming.regionCode.ifBlank { existing.regionCode },
-        logoUrl = incoming.logoUrl.ifBlank { existing.logoUrl },
-        fromHistory = incoming.fromHistory && existing.fromHistory,
-        verifiedFromApi = incoming.verifiedFromApi || existing.verifiedFromApi
+    if (existing == null) return BbpsBillHelpers.repairMisclassifiedBrand(incoming)
+    val mergedParams = LinkedHashMap<String, String>().apply {
+        existing.savedParams.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) put(k.trim(), v.trim()) }
+        incoming.savedParams.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) put(k.trim(), v.trim()) }
+    }
+    return BbpsBillHelpers.repairMisclassifiedBrand(
+        incoming.copy(
+            id = existing.id,
+            nickname = incoming.nickname.ifBlank { existing.nickname },
+            billerId = incoming.billerId.ifBlank { existing.billerId },
+            billerName = incoming.billerName.ifBlank { existing.billerName },
+            paramName = incoming.paramName.ifBlank { existing.paramName },
+            savedParams = mergedParams,
+            customerMobile = incoming.customerMobile.ifBlank { existing.customerMobile },
+            customerName = incoming.customerName.ifBlank { existing.customerName },
+            lastAmount = incoming.lastAmount ?: existing.lastAmount,
+            lastDueDate = incoming.lastDueDate.ifBlank { existing.lastDueDate },
+            operatorId = incoming.operatorId ?: existing.operatorId,
+            operatorName = incoming.operatorName.ifBlank { existing.operatorName },
+            regionCode = incoming.regionCode.ifBlank { existing.regionCode },
+            logoUrl = incoming.logoUrl.ifBlank { existing.logoUrl },
+            fromHistory = incoming.fromHistory && existing.fromHistory,
+            verifiedFromApi = incoming.verifiedFromApi || existing.verifiedFromApi
+        )
     )
 }
 
 @Suppress("USELESS_ELVIS", "UNNECESSARY_SAFE_CALL")
 private fun SavedBillerRecord.sanitizeFromGson(): SavedBillerRecord {
     val safeBrand = (brand as SavedBillerBrand?) ?: SavedBillerBrand.OTHER
-    return copy(
-        id = (id as String?)?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
-        nickname = (nickname as String?).orEmpty(),
-        categoryLabel = (categoryLabel as String?).orEmpty().ifBlank { safeBrand.defaultCategory },
-        accountNumber = (accountNumber as String?).orEmpty(),
-        brand = safeBrand,
-        bbpsCategoryHint = (bbpsCategoryHint as String?).orEmpty().ifBlank { safeBrand.bbpsCategoryHint },
-        billerId = (billerId as String?).orEmpty(),
-        billerName = (billerName as String?).orEmpty(),
-        paramName = (paramName as String?).orEmpty(),
-        customerMobile = (customerMobile as String?).orEmpty(),
-        customerName = (customerName as String?).orEmpty(),
-        lastDueDate = Merchant247Validators.sanitizeBillDate((lastDueDate as String?).orEmpty()),
-        operatorName = (operatorName as String?).orEmpty(),
-        regionCode = (regionCode as String?).orEmpty(),
-        logoUrl = (logoUrl as String?).orEmpty()
+    val safeSavedParams = ((savedParams as Map<String, String>?) ?: emptyMap())
+        .filter { (k, v) -> k != null && v != null && k.isNotBlank() && v.isNotBlank() }
+    return BbpsBillHelpers.repairMisclassifiedBrand(
+        copy(
+            id = (id as String?)?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+            nickname = (nickname as String?).orEmpty(),
+            categoryLabel = (categoryLabel as String?).orEmpty().ifBlank { safeBrand.defaultCategory },
+            accountNumber = (accountNumber as String?).orEmpty(),
+            brand = safeBrand,
+            bbpsCategoryHint = (bbpsCategoryHint as String?).orEmpty().ifBlank { safeBrand.bbpsCategoryHint },
+            billerId = (billerId as String?).orEmpty(),
+            billerName = (billerName as String?).orEmpty(),
+            paramName = (paramName as String?).orEmpty(),
+            savedParams = safeSavedParams,
+            customerMobile = (customerMobile as String?).orEmpty(),
+            customerName = (customerName as String?).orEmpty(),
+            lastDueDate = Merchant247Validators.sanitizeBillDate((lastDueDate as String?).orEmpty()),
+            operatorName = (operatorName as String?).orEmpty(),
+            regionCode = (regionCode as String?).orEmpty(),
+            logoUrl = (logoUrl as String?).orEmpty()
+        )
     )
 }

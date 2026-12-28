@@ -322,7 +322,9 @@ data class BbpsInputParamSpec(
     val isOptional: Boolean = false,
     val minLength: Int? = null,
     val maxLength: Int? = null,
-    val regex: String? = null
+    val regex: String? = null,
+    val options: List<String> = emptyList(),
+    val visibility: String = ""
 )
 
 data class BbpsBillerInfo(
@@ -712,16 +714,20 @@ object Merchant247Validators {
      * Orders live prefetched bills by soonest real due date first; bills without a valid due date
      * (including filtered sentinel dates like `1900-01-01`) follow ordered by amount descending.
      */
-    fun sortPrefetchedBillsByDueDate(bills: List<PrefetchedBillItem>): List<PrefetchedBillItem> {
-        return bills.map { bill ->
-            val safeDue = sanitizeBillDate(bill.dueDate)
-            if (safeDue == bill.dueDate) bill else bill.copy(dueDate = safeDue)
-        }.sortedWith(
-            compareBy<PrefetchedBillItem>(
-                { parseBillDueDateEpochMs(it.dueDate) ?: Long.MAX_VALUE },
-                { -it.billAmount },
-                { it.billerName.lowercase(Locale.US) }
+    fun sortPrefetchedBillsByDueDate(
+        bills: List<PrefetchedBillItem>,
+        excludeRechargeBased: Boolean = true
+    ): List<PrefetchedBillItem> {
+        return BbpsBillHelpers.deduplicatePrefetchedBills(bills, excludeRechargeBased = excludeRechargeBased)
+            .map { bill ->
+                val safeDue = sanitizeBillDate(bill.dueDate)
+                if (safeDue == bill.dueDate) bill else bill.copy(dueDate = safeDue)
+            }.sortedWith(
+                compareBy<PrefetchedBillItem>(
+                    { parseBillDueDateEpochMs(it.dueDate) ?: Long.MAX_VALUE },
+                    { -it.billAmount },
+                    { it.billerName.lowercase(Locale.US) }
+                )
             )
-        )
     }
 }

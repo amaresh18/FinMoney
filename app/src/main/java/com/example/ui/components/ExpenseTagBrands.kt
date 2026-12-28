@@ -160,11 +160,13 @@ val expenseTagsByDebitCategory: Map<String, List<String>> = mapOf(
     ),
     DebitCategory.SCHOOL_FEES.name to listOf("byjus", "unacademy"),
     DebitCategory.HOSTEL_FEES.name to listOf("byjus", "unacademy"),
+    DebitCategory.SELF_TRANSFER.name to listOf("hdfc", "sbi", "icici", "axis", "kotak", "phonepe", "paytm", "googlepay"),
+    DebitCategory.PEER_TRANSFER.name to listOf("phonepe", "paytm", "googlepay", "cred"),
     DebitCategory.GENERAL.name to listOf("amazon", "flipkart", "phonepe", "paytm", "googlepay", "cred"),
 )
 
 fun expenseTagsForDebitCategory(categoryKey: String): List<KnownExpenseTag> {
-    val key = categoryKey.uppercase()
+    val key = com.example.data.model.CategoryFallbackResolver.resolveCategoryKey(categoryKey)
     val ids = expenseTagsByDebitCategory[key]
         ?: expenseTagsByDebitCategory[DebitCategory.GENERAL.name]
         ?: emptyList()

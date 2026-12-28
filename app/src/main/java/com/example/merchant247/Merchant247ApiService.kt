@@ -202,9 +202,9 @@ interface Merchant247ApiService {
                         .build()
                     chain.proceed(request)
                 }
-                .connectTimeout(20, TimeUnit.SECONDS)
-                .readTimeout(35, TimeUnit.SECONDS)
-                .writeTimeout(25, TimeUnit.SECONDS)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(25, TimeUnit.SECONDS)
+                .writeTimeout(20, TimeUnit.SECONDS)
                 .build()
 
             return Retrofit.Builder()

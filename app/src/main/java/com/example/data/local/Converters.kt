@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import androidx.room.TypeConverter
+import com.example.data.model.CategoryFallbackResolver
 import com.example.data.model.DebitCategory
 import com.example.data.model.IncomeCategory
 import com.example.data.model.LoanApprovalStatus
@@ -55,13 +56,7 @@ class Converters {
 
     @TypeConverter
     fun toDebitCategory(value: String?): DebitCategory? {
-        return value?.let {
-            try {
-                DebitCategory.valueOf(it)
-            } catch (_: Exception) {
-                DebitCategory.GENERAL
-            }
-        }
+        return value?.let { CategoryFallbackResolver.resolveCategory(it) }
     }
 
     @TypeConverter

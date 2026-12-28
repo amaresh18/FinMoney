@@ -190,7 +190,7 @@ fun debitItemToMultiAddRowState(item: DebitItem, todayDay: Int): MultiAddRowStat
 }
 
 fun getAlignedTagsForCategory(categoryKey: String): List<String> {
-    return when (categoryKey.uppercase()) {
+    return when (com.example.data.model.CategoryFallbackResolver.resolveCategoryKey(categoryKey)) {
         DebitCategory.OUTSIDE_FOOD.name -> listOf("Dinner", "Lunch", "Breakfast", "Snacks", "Party", "Drinks", "Cafe")
         DebitCategory.GROCERIES.name -> listOf("Supermarket", "Vegetables", "Fruits", "Dairy & Milk", "Provisions", "Blinkit/Zepto", "Organic")
         DebitCategory.FUEL.name -> listOf("Petrol", "Diesel", "EV Charging", "Car Fuel", "Bike Fuel", "Highway Toll")
@@ -216,6 +216,8 @@ fun getAlignedTagsForCategory(categoryKey: String): List<String> {
         DebitCategory.DEBT_REPAY.name -> listOf("Friend Repayment", "Borrowed Clear", "Credit Card Bill")
         DebitCategory.LENDING.name -> listOf("Given to Friend", "Given to Family", "Emergency Loan")
         DebitCategory.DONATION.name -> listOf("Charity", "Temple / Puja", "Social Cause")
+        DebitCategory.SELF_TRANSFER.name -> listOf("Own Bank Transfer", "Wallet Top-up", "UPI Lite Load", "Credit Card Bill")
+        DebitCategory.PEER_TRANSFER.name -> listOf("Friend / Split Bill", "Family Support", "Lent Money", "Repayment")
         else -> listOf("Personal", "Family", "Office", "Weekend", "Cash", "Online", "Emergency", "Miscellaneous")
     }
 }
@@ -286,6 +288,8 @@ fun QuickMultiAddSheet(
             CategoryMeta(DebitCategory.DEBT_REPAY.name, "Clearing Debt", "#EF4444", "ESSENTIALS"),
             CategoryMeta(DebitCategory.LENDING.name, "Lending to Someone", "#F97316", "ESSENTIALS"),
             CategoryMeta(DebitCategory.DONATION.name, "Donation & Charity", "#EC4899", "LIFESTYLE"),
+            CategoryMeta(DebitCategory.SELF_TRANSFER.name, "Self Transfer", "#0369A1", "TRANSFERS"),
+            CategoryMeta(DebitCategory.PEER_TRANSFER.name, "Peer Transfer", "#6D28D9", "TRANSFERS"),
             CategoryMeta(DebitCategory.GENERAL.name, "General Expenses", "#64748B", "DAILY")
         )
         val custom = customCategories.map {
@@ -1649,6 +1653,7 @@ private fun CategorySelectionModalDialog(
                     "ESSENTIALS" to "Essentials",
                     "BILLS" to "Bills",
                     "LIFESTYLE" to "Lifestyle",
+                    "TRANSFERS" to "Transfers",
                     "CUSTOM" to "Custom"
                 )
 
