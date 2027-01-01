@@ -184,13 +184,13 @@ fun KuberaAiScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
+                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             IconButton(
                                 onClick = onClose,
                                 modifier = Modifier
-                                    .size(40.dp)
                                     .testTag("kubera_close_button")
                             ) {
                                 Icon(
@@ -199,25 +199,28 @@ fun KuberaAiScreen(
                                     tint = KuberaGold
                                 )
                             }
-                            KuberaGuruAvatar(size = 42.dp)
+                            KuberaGuruAvatar(size = 40.dp)
 
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
                                         text = "Kubera AI",
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 18.sp,
-                                        color = KuberaGold
+                                        color = KuberaGold,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                     )
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
                                         color = if (groqApiKey.isNotBlank()) KuberaGreen.copy(alpha = 0.15f) else Color(0xFFFF9800).copy(alpha = 0.15f)
                                     ) {
                                         Text(
-                                            text = if (groqApiKey.isNotBlank()) "GROQ 70B" else "OFFLINE MODE",
+                                            text = if (groqApiKey.isNotBlank()) "GROQ 70B" else "OFFLINE",
                                             color = if (groqApiKey.isNotBlank()) KuberaGreen else Color(0xFFFFB74D),
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 9.sp,
+                                            maxLines = 1,
                                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                         )
                                     }
@@ -225,49 +228,48 @@ fun KuberaAiScreen(
                                 Text(
                                     text = "Divine Treasurer & Master Wealth Strategist",
                                     fontSize = 11.sp,
-                                    color = KuberaTextSecondary
+                                    color = KuberaTextSecondary,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                 )
                             }
                         }
 
                         // Top Action Icons
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                             // View Vedic Lore & Nava Nidhis Codex
                             IconButton(
-                                onClick = { showLoreCodexDialog = true },
-                                modifier = Modifier.size(34.dp)
+                                onClick = { showLoreCodexDialog = true }
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.AutoStories,
                                     contentDescription = "Vedic Lore & Nava Nidhis Codex",
                                     tint = KuberaGold,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
 
                             // View JSON Payload
                             IconButton(
-                                onClick = { showJsonContextDialog = true },
-                                modifier = Modifier.size(34.dp)
+                                onClick = { showJsonContextDialog = true }
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.DataObject,
                                     contentDescription = "View Context JSON",
                                     tint = KuberaTextSecondary,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
 
                             // Clear chat
                             IconButton(
-                                onClick = { viewModel.clearKuberaChat() },
-                                modifier = Modifier.size(34.dp)
+                                onClick = { viewModel.clearKuberaChat() }
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Refresh,
                                     contentDescription = "Reset Chat",
                                     tint = KuberaTextSecondary,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -393,7 +395,7 @@ fun KuberaAiScreen(
                             },
                             enabled = userQueryText.isNotBlank() && !isThinking,
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("kubera_send_button"),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = KuberaGold,

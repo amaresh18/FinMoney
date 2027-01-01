@@ -242,6 +242,12 @@ object EntryIntegrityEngine {
             return "Incorrect entry: Missing bank and merchant identity."
         }
 
+        // 8. On-Device SLM final validation gate (cached in O(1), blocks nuanced spam/promos/requests)
+        val slm = com.example.service.ai.OnDeviceMessageSlmEngine.predict(rawText = rawText, senderOrTitle = bankName)
+        if (slm.isInvalidEntry) {
+            return "Incorrect entry: ${slm.rejectReason ?: "Filtered by FinMoney On-Device SLM"}"
+        }
+
         return null
     }
 

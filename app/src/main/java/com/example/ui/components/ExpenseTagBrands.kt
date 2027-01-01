@@ -79,8 +79,8 @@ val knownExpenseTags: List<KnownExpenseTag> = listOf(
     tag("air_india", "Air India", R.drawable.brand_air_india, listOf("airindia")),
     tag("metro", "Metro", R.drawable.brand_metro, listOf("dmrc", "bmrc", "delhi metro")),
     tag("iocl", "Indian Oil", R.drawable.brand_iocl, listOf("indian oil", "ioc")),
-    tag("hpcl", "HPCL", R.drawable.brand_hpcl, listOf("hp petrol", "hindustan petroleum")),
-    tag("bpcl", "BPCL", R.drawable.brand_bpcl, listOf("bharat petroleum")),
+    tag("hpcl", "HPCL", R.drawable.brand_hpcl_crisp, listOf("hp petrol", "hindustan petroleum")),
+    tag("bpcl", "BPCL", R.drawable.brand_bpcl_crisp, listOf("bharat petroleum")),
     tag("shell", "Shell", R.drawable.brand_shell),
     tag("netflix", "Netflix", R.drawable.brand_netflix),
     tag("prime_video", "Prime Video", R.drawable.brand_prime_video, listOf("amazon prime", "prime")),
@@ -121,6 +121,64 @@ val knownExpenseTags: List<KnownExpenseTag> = listOf(
     tag("medanta", "Medanta", R.drawable.brand_max, listOf("medanta hospital", "medanta")),
     tag("rainbow", "Rainbow Children's Hospital", R.drawable.brand_manipal, listOf("rainbow hospital")),
     tag("cloudnine", "Cloudnine Hospital", R.drawable.brand_manipal, listOf("cloudnine")),
+
+    // Electricity & Gas Boards
+    tag("tata_power", "Tata Power", R.drawable.brand_tata_power, listOf("tata power", "tpddl")),
+    tag("bescom", "BESCOM", R.drawable.brand_bescom, listOf("bescom", "bangalore electricity")),
+    tag("msedcl", "MSEDCL", R.drawable.brand_msedcl, listOf("msedcl", "mahavitaran")),
+    tag("tgnpdcl", "TGNPDCL", R.drawable.brand_tgnpdcl, listOf("tgnpdcl", "tsnpdcl", "northern power")),
+    tag("tgspdcl", "TGSPDCL", R.drawable.brand_tgspdcl, listOf("tgspdcl", "tsspdcl")),
+    tag("adani_electricity", "Adani Electricity", R.drawable.brand_adani_electricity, listOf("adani electricity", "aeml")),
+    tag("bses", "BSES", R.drawable.brand_bses, listOf("bses", "brpl", "bypl")),
+    tag("torrent_power", "Torrent Power", R.drawable.brand_torrent_power, listOf("torrent power")),
+    tag("cesc", "CESC", R.drawable.brand_cesc, listOf("cesc")),
+    tag("tangedco", "TANGEDCO", R.drawable.brand_tangedco, listOf("tangedco", "tneb", "tnpdcl")),
+    tag("kseb", "KSEB", R.drawable.brand_kseb, listOf("kseb")),
+    tag("uppcl", "UPPCL", R.drawable.brand_uppcl, listOf("uppcl", "mvvnl", "pvvnl", "dvvnl", "puvvnl")),
+    tag("igl", "IGL", R.drawable.brand_igl, listOf("indraprastha gas", "igl")),
+    tag("mgl", "MGL", R.drawable.brand_mgl, listOf("mahanagar gas", "mgl")),
+    tag("gujarat_gas", "Gujarat Gas", R.drawable.brand_gujarat_gas, listOf("gujarat gas")),
+    tag("bharatgas", "Bharat Gas", R.drawable.brand_bharatgas, listOf("bharatgas", "bharat gas")),
+
+    // Insurance
+    tag("lic", "LIC", R.drawable.brand_lic, listOf("lic", "lic of india", "life insurance corporation")),
+    tag("star_health", "Star Health", R.drawable.brand_star_health, listOf("star health", "star health insurance")),
+    tag("max_life", "Max Life", R.drawable.brand_max_life, listOf("max life", "axis max life")),
+
+    // Broadband, DTH & OTT / Tech
+    tag("act_fibernet", "ACT Fibernet", R.drawable.brand_act_fibernet, listOf("act fibernet", "act broadband")),
+    tag("hathway", "Hathway", R.drawable.brand_hathway, listOf("hathway")),
+    tag("tata_play", "Tata Play", R.drawable.brand_tata_play, listOf("tata play", "tata sky")),
+    tag("dish_tv", "Dish TV", R.drawable.brand_dish_tv, listOf("dish tv", "dishtv")),
+    tag("sun_direct", "Sun Direct", R.drawable.brand_sun_direct, listOf("sun direct")),
+    tag("d2h", "d2h", R.drawable.brand_d2h, listOf("d2h", "videocon d2h")),
+    tag("zee5", "ZEE5", R.drawable.brand_zee5, listOf("zee5", "zee 5")),
+    tag("microsoft_365", "Microsoft 365", R.drawable.brand_microsoft_365, listOf("microsoft 365", "microsoft", "office 365")),
+    tag("apple", "Apple", R.drawable.brand_apple, listOf("apple", "itunes", "icloud")),
+    tag("google_play", "Google Play", R.drawable.brand_google_play, listOf("google play", "play store")),
+    tag("quickheal", "Quick Heal", R.drawable.brand_quickheal, listOf("quickheal", "quick heal")),
+
+    // Additional Banks, Cards, NBFCs & Transit/Civic
+    tag("idfc", "IDFC FIRST Bank", R.drawable.brand_idfc, listOf("idfc", "idfc first", "idfc bank")),
+    tag("indusind", "IndusInd Bank", R.drawable.brand_indusind, listOf("indusind", "indusind bank")),
+    tag("yes_bank", "YES Bank", R.drawable.brand_yes_bank, listOf("yes bank")),
+    tag("pnb", "Punjab National Bank", R.drawable.brand_pnb, listOf("pnb", "punjab national")),
+    tag("bob", "Bank of Baroda", R.drawable.brand_bob, listOf("bank of baroda", "bob", "bobcard")),
+    tag("canara", "Canara Bank", R.drawable.brand_canara, listOf("canara", "canara bank")),
+    tag("union_bank", "Union Bank", R.drawable.brand_union_bank, listOf("union bank")),
+    tag("federal", "Federal Bank", R.drawable.brand_federal, listOf("federal bank")),
+    tag("rbl", "RBL Bank", R.drawable.brand_rbl, listOf("rbl", "rbl bank")),
+    tag("hsbc", "HSBC", R.drawable.brand_hsbc, listOf("hsbc")),
+    tag("scb", "Standard Chartered", R.drawable.brand_scb, listOf("standard chartered", "scb")),
+    tag("amex", "American Express", R.drawable.brand_amex, listOf("amex", "american express")),
+    tag("onecard", "OneCard", R.drawable.brand_onecard, listOf("onecard", "one card")),
+    tag("muthoot", "Muthoot Finance", R.drawable.brand_muthoot, listOf("muthoot", "muthoot finance")),
+    tag("tata_capital", "Tata Capital", R.drawable.brand_tata_capital, listOf("tata capital")),
+    tag("idbi", "IDBI Bank", R.drawable.brand_idbi, listOf("idbi")),
+    tag("au_bank", "AU Small Finance Bank", R.drawable.brand_au_bank, listOf("au bank", "au small finance")),
+    tag("fastag_nhai", "FASTag", R.drawable.brand_fastag_nhai, listOf("fastag", "nhai", "netc")),
+    tag("parivahan", "Parivahan e-Challan", R.drawable.brand_parivahan, listOf("parivahan", "echallan", "challan")),
+    tag("water_board", "Water Board", R.drawable.brand_water_board, listOf("water board", "jal board"))
 )
 
 private val tagById = knownExpenseTags.associateBy { it.id }
@@ -136,22 +194,43 @@ val expenseTagsByDebitCategory: Map<String, List<String>> = mapOf(
     DebitCategory.OUTSIDE_FOOD.name to listOf(
         "zomato", "swiggy", "dominos", "mcdonalds", "kfc", "starbucks", "restaurant", "dunzo"
     ),
+    DebitCategory.DINING.name to listOf(
+        "zomato", "swiggy", "dominos", "mcdonalds", "kfc", "starbucks", "restaurant"
+    ),
     DebitCategory.TRAVEL.name to listOf(
         "uber", "ola", "rapido", "namma_yatri", "metro", "redbus", "irctc", "indigo", "air_india"
+    ),
+    DebitCategory.TRANSPORT.name to listOf(
+        "uber", "ola", "rapido", "namma_yatri", "metro", "redbus", "irctc"
     ),
     DebitCategory.TOURS.name to listOf(
         "makemytrip", "goibibo", "indigo", "air_india", "irctc", "redbus"
     ),
     DebitCategory.FUEL.name to listOf("iocl", "hpcl", "bpcl", "shell"),
     DebitCategory.OTT.name to listOf(
-        "netflix", "prime_video", "hotstar", "sonyliv", "spotify", "youtube"
+        "netflix", "prime_video", "hotstar", "sonyliv", "zee5", "spotify", "youtube", "apple", "google_play", "microsoft_365"
+    ),
+    DebitCategory.SUBSCRIPTION.name to listOf(
+        "netflix", "prime_video", "hotstar", "spotify", "youtube", "apple", "google_play", "microsoft_365", "quickheal"
     ),
     DebitCategory.EMI.name to listOf(
-        "hdfc", "sbi", "icici", "axis", "kotak", "bajaj", "cred", "paytm", "phonepe"
+        "hdfc", "sbi", "icici", "axis", "kotak", "bajaj", "idfc", "indusind", "muthoot", "tata_capital", "lic", "cred"
     ),
-    DebitCategory.RECHARGE.name to listOf("jio", "airtel", "vi", "bsnl"),
-    DebitCategory.INTERNET.name to listOf("jio", "airtel", "vi", "bsnl"),
-    DebitCategory.ELECTRICITY.name to listOf("paytm", "phonepe", "googlepay"),
+    DebitCategory.LOAN.name to listOf(
+        "hdfc", "sbi", "icici", "axis", "kotak", "bajaj", "idfc", "muthoot", "tata_capital"
+    ),
+    DebitCategory.INSURANCE.name to listOf(
+        "lic", "star_health", "max_life", "bajaj", "hdfc", "icici", "sbi"
+    ),
+    DebitCategory.RECHARGE.name to listOf("jio", "airtel", "vi", "bsnl", "tata_play", "dish_tv", "sun_direct", "d2h"),
+    DebitCategory.INTERNET.name to listOf("jio", "airtel", "act_fibernet", "hathway", "bsnl", "vi"),
+    DebitCategory.ELECTRICITY.name to listOf(
+        "tata_power", "bescom", "msedcl", "tgnpdcl", "tgspdcl", "adani_electricity", "bses", "torrent_power", "cesc", "tangedco", "kseb", "uppcl", "igl", "mgl", "gujarat_gas"
+    ),
+    DebitCategory.UTILITIES.name to listOf(
+        "tata_power", "bescom", "msedcl", "water_board", "igl", "mgl", "gujarat_gas", "bharatgas"
+    ),
+    DebitCategory.MAINTENANCE.name to listOf("water_board", "tata_power", "bescom"),
     DebitCategory.PHARMACY.name to listOf(
         "apollo", "medplus", "tata_1mg", "pharmeasy", "netmeds", "orange_health", "wellness_forever"
     ),
@@ -160,9 +239,11 @@ val expenseTagsByDebitCategory: Map<String, List<String>> = mapOf(
     ),
     DebitCategory.SCHOOL_FEES.name to listOf("byjus", "unacademy"),
     DebitCategory.HOSTEL_FEES.name to listOf("byjus", "unacademy"),
-    DebitCategory.SELF_TRANSFER.name to listOf("hdfc", "sbi", "icici", "axis", "kotak", "phonepe", "paytm", "googlepay"),
+    DebitCategory.INVESTMENT.name to listOf("hdfc", "sbi", "icici", "axis", "kotak", "bajaj", "tata_capital"),
+    DebitCategory.SAVING.name to listOf("sbi", "hdfc", "icici", "axis", "kotak"),
+    DebitCategory.SELF_TRANSFER.name to listOf("hdfc", "sbi", "icici", "axis", "kotak", "idfc", "indusind", "yes_bank", "pnb", "bob", "canara", "union_bank", "phonepe", "paytm", "googlepay"),
     DebitCategory.PEER_TRANSFER.name to listOf("phonepe", "paytm", "googlepay", "cred"),
-    DebitCategory.GENERAL.name to listOf("amazon", "flipkart", "phonepe", "paytm", "googlepay", "cred"),
+    DebitCategory.GENERAL.name to listOf("amazon", "flipkart", "phonepe", "paytm", "googlepay", "cred", "lic", "fastag_nhai"),
 )
 
 fun expenseTagsForDebitCategory(categoryKey: String): List<KnownExpenseTag> {
@@ -257,6 +338,20 @@ fun resolveExpenseTagVisual(
             foregroundColor = Color.White,
             storedIconName = custom.iconName,
             isKnownBrand = false
+        )
+    }
+
+    val enriched = com.example.data.bank.MerchantEnrichmentEngine.enrich(primary)
+    val bundledDrawable = com.example.ui.screens.merchant247.resolveOriginalBrandDrawable(primary, categoryKey)
+        ?: enriched.takeIf { it.isVerifiedBrand && it.cleanName.isNotBlank() }?.let {
+            com.example.ui.screens.merchant247.resolveOriginalBrandDrawable(it.cleanName, categoryKey)
+        }
+    if (bundledDrawable != null) {
+        return ExpenseTagVisual(
+            displayName = enriched.takeIf { it.isVerifiedBrand && it.cleanName.isNotBlank() }?.cleanName ?: primary,
+            brandIconRes = bundledDrawable,
+            backgroundColor = Color.White,
+            isKnownBrand = true
         )
     }
 

@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.util.Log
+import com.example.cloud.FirestoreCollections
 import com.example.model.ChitAuction
 import com.example.model.ChitGroup
 import com.example.model.ChitMember
@@ -14,12 +15,12 @@ import java.util.UUID
 
 class ChitFirestoreRepository(
     private val firestore: FirebaseFirestore = try {
-        FirebaseFirestore.getInstance("ai-studio-android-e20fef11-4f95-4b1d-be45-fa8c63567bfb")
+        FirebaseFirestore.getInstance(FirestoreCollections.DATABASE_ID)
     } catch (e: Exception) {
         FirebaseFirestore.getInstance()
     }
 ) {
-    private val chitsCollection = firestore.collection("chits")
+    private val chitsCollection = firestore.collection(FirestoreCollections.CHITS)
 
     fun observeChits(): Flow<List<ChitGroup>> = callbackFlow {
         var listener: ListenerRegistration? = null

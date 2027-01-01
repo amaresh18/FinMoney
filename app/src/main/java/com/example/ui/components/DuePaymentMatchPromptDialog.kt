@@ -1,13 +1,20 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -16,67 +23,115 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.learning.DueItemType
+import com.example.learning.DuePaymentMatchCandidate
 import com.example.learning.DuePaymentMatchPrompt
-import com.example.ui.theme.*
+import com.example.ui.theme.AppTheme
+import java.text.DecimalFormat
+import kotlin.math.abs
 
 /**
- * Axio-style Confirmation Dialog:
- * When a debit or credit arrives with the same amount as a pending/due expense,
- * lent money record, or pending income, prompts the user to confirm whether
- * this payment is towards that pending due item.
+ * Axio-style, Apple-sleek confirmation dialog:
+ * When approving an incoming debit or credit alert that matches one or more planned
+ * recurring/due expenses, recurring/planned incomes, or active loans, asks the user
+ * cleanly (e.g., "Is this your recurring Chit payment?") before settling & linking it.
  */
 @Composable
 fun DuePaymentMatchPromptDialog(
     prompt: DuePaymentMatchPrompt,
     currencySymbol: String = "₹",
-    onConfirmSettle: () -> Unit,
+    onConfirmSettle: (DuePaymentMatchCandidate) -> Unit,
     onRejectKeepSeparate: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val tx = prompt.transaction
-    val candidate = prompt.candidate
-    val isCredit = tx.type.equals("CREDIT", ignoreCase = true)
+    val candidates = prompt.candidates.ifEmpty { listOf(prompt.candidate) }
+    var selectedCandidateId by remember(prompt.transaction.id, candidates) {
+        mutableStateOf(candidates.first().id)
+    }
+    val selectedCandidate = candidates.firstOrNull { it.id == selectedCandidateId } ?: candidates.first()
+    val isCredit = tx.type.trim().uppercase() in setOf("CREDIT", "CR", "INCOME", "REFUND", "CASHBACK", "DEPOSIT")
 
-    val dialogTitle = when (candidate.itemType) {
-        DueItemType.DUE_EXPENSE -> "Payment for Due Expense?"
-        DueItemType.LENT_MONEY_RECOVERY -> "Lent Money Payment Received?"
-        DueItemType.BORROWED_MONEY_REPAY -> "Borrowed Money Repayment?"
-        DueItemType.PENDING_INCOME -> "Pending Credit Received?"
+    val amountFormatter = remember { DecimalFormat("#,##0.##") }
+    val txAmountFormatted = "$currencySymbol${amountFormatter.format(tx.amount)}"
+    val accentColor = if (isCredit) Color(0xFF16A34A) else Color(0xFFDC2626)
+    val accentContainer = if (isCredit) Color(0xFF16A34A).copy(alpha = 0.11f) else Color(0xFFDC2626).copy(alpha = 0.10f)
+    val recurringPillBg = Color(0xFF0A84FF).copy(alpha = 0.11f)
+    val recurringPillFg = Color(0xFF0066CC)
+
+    val dialogTitle = when {
+        selectedCandidate.itemType == DueItemType.DUE_EXPENSE && selectedCandidate.isRecurring ->
+            "Recurring ${selectedCandidate.title}?"
+        selectedCandidate.itemType == DueItemType.PENDING_INCOME && selectedCandidate.isRecurring ->
+            "Recurring ${selectedCandidate.title}?"
+        selectedCandidate.itemType == DueItemType.DUE_EXPENSE ->
+            "Payment for ${selectedCandidate.title}?"
+        selectedCandidate.itemType == DueItemType.PENDING_INCOME ->
+            "Received ${selectedCandidate.title}?"
+        selectedCandidate.itemType == DueItemType.LENT_MONEY_RECOVERY ->
+            "Lent Money Received?"
+        else -> "Loan Repayment?"
     }
 
-    val questionText = when (candidate.itemType) {
-        DueItemType.DUE_EXPENSE ->
-            "Is this $currencySymbol${String.format("%.2f", tx.amount)} debit to '${tx.merchant.ifBlank { tx.bankName }}' payment for your due expense '${candidate.title}'?"
-        DueItemType.LENT_MONEY_RECOVERY ->
-            "Did ${candidate.personOrCategoryName} pay back the $currencySymbol${String.format("%.2f", tx.amount)} lent money?"
-        DueItemType.BORROWED_MONEY_REPAY ->
-            "Is this $currencySymbol${String.format("%.2f", tx.amount)} payment towards your borrowed loan from ${candidate.personOrCategoryName}?"
-        DueItemType.PENDING_INCOME ->
-            "Is this $currencySymbol${String.format("%.2f", tx.amount)} credit towards your expected income '${candidate.title}'?"
+    val questionText = when {
+        selectedCandidate.itemType == DueItemType.DUE_EXPENSE && selectedCandidate.isRecurring ->
+            "Is this $txAmountFormatted debit your recurring ${selectedCandidate.title}?"
+        selectedCandidate.itemType == DueItemType.PENDING_INCOME && selectedCandidate.isRecurring ->
+            "Is this $txAmountFormatted credit your recurring ${selectedCandidate.title}?"
+        selectedCandidate.itemType == DueItemType.DUE_EXPENSE ->
+            "Is this $txAmountFormatted debit payment for your due expense '${selectedCandidate.title}'?"
+        selectedCandidate.itemType == DueItemType.PENDING_INCOME ->
+            "Is this $txAmountFormatted credit for your planned income '${selectedCandidate.title}'?"
+        selectedCandidate.itemType == DueItemType.LENT_MONEY_RECOVERY ->
+            "Did ${selectedCandidate.personOrCategoryName} repay your lent money of $txAmountFormatted?"
+        else ->
+            "Is this $txAmountFormatted payment towards your loan from ${selectedCandidate.personOrCategoryName}?"
     }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = AppTheme.colors.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+    val confirmLabel = when (selectedCandidate.itemType) {
+        DueItemType.PENDING_INCOME -> "Mark Received"
+        DueItemType.LENT_MONEY_RECOVERY -> "Mark Settled"
+        DueItemType.BORROWED_MONEY_REPAY -> "Mark Repaid"
+        DueItemType.DUE_EXPENSE -> "Mark Paid"
+    }
+
+    val subtitleText = when {
+        candidates.size > 1 -> "${candidates.size} matching planned items found"
+        selectedCandidate.matchReason.isNotBlank() -> selectedCandidate.matchReason
+        else -> "Matching planned entry detected"
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp)
-                .testTag("due_payment_match_prompt_dialog")
+                .padding(horizontal = 16.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Column(
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = AppTheme.colors.surface,
+                border = BorderStroke(0.5.dp, AppTheme.colors.border.copy(alpha = 0.7f)),
+                shadowElevation = 12.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .widthIn(max = 520.dp)
+                    .testTag("due_payment_match_prompt_dialog")
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                 // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -85,36 +140,46 @@ fun DuePaymentMatchPromptDialog(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(if (isCredit) AppTheme.colors.primary.copy(alpha = 0.15f) else AppTheme.colors.accent.copy(alpha = 0.15f)),
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(accentContainer),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = if (isCredit) Icons.Default.Savings else Icons.AutoMirrored.Filled.ReceiptLong,
-                            contentDescription = null,
-                            tint = if (isCredit) AppTheme.colors.primary else AppTheme.colors.accent,
-                            modifier = Modifier.size(24.dp)
+                            imageVector = when {
+                                selectedCandidate.isRecurring -> Icons.Default.Repeat
+                                isCredit -> Icons.Default.Savings
+                                else -> Icons.AutoMirrored.Filled.ReceiptLong
+                            },
+                            contentDescription = if (isCredit) "Matching income" else "Matching expense",
+                            tint = accentColor,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = dialogTitle,
-                            style = AppTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = AppTheme.colors.textPrimary
+                            style = AppTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.2).sp
+                            ),
+                            color = AppTheme.colors.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Same amount match detected",
+                            text = subtitleText,
                             style = AppTheme.typography.caption,
-                            color = AppTheme.colors.textSecondary
+                            color = AppTheme.colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.testTag("due_match_close_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -125,151 +190,241 @@ fun DuePaymentMatchPromptDialog(
                     }
                 }
 
-                // Comparison Box (Transaction Alert vs Due Item)
+                // Incoming alert summary card
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = AppTheme.colors.background,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, AppTheme.colors.border),
+                    border = BorderStroke(0.5.dp, AppTheme.colors.border.copy(alpha = 0.65f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Incoming Alert
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = if (isCredit) "INCOMING CREDIT" else "INCOMING DEBIT",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = accentColor,
+                                letterSpacing = 0.6.sp
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = tx.merchant.ifBlank { tx.bankName }.ifBlank { "Bank Alert" },
+                                style = AppTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AppTheme.colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (tx.bankName.isNotBlank() && !tx.merchant.equals(tx.bankName, ignoreCase = true)) {
                                 Text(
-                                    text = if (isCredit) "INCOMING CREDIT ALERT" else "INCOMING DEBIT ALERT",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isCredit) AppTheme.colors.primary else AppTheme.colors.accent,
-                                    letterSpacing = 0.5.sp
-                                )
-                                Text(
-                                    text = tx.merchant.ifBlank { tx.bankName },
-                                    style = AppTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AppTheme.colors.textPrimary,
+                                    text = tx.bankName,
+                                    style = AppTheme.typography.caption,
+                                    color = AppTheme.colors.textSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Text(
-                                text = "$currencySymbol${String.format("%.2f", tx.amount)}",
-                                style = AppTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isCredit) AppTheme.colors.primary else AppTheme.colors.textPrimary
-                            )
                         }
+                        Text(
+                            text = "${if (isCredit) "+" else "-"}$txAmountFormatted",
+                            style = AppTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = accentColor
+                        )
+                    }
+                }
 
-                        HorizontalDivider(color = AppTheme.colors.border.copy(alpha = 0.5f))
+                // Natural question prompt
+                Text(
+                    text = questionText,
+                    style = AppTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 20.sp
+                    ),
+                    color = AppTheme.colors.textPrimary,
+                    modifier = Modifier.testTag("due_match_question_text")
+                )
 
-                        // Matching Pending / Due Item
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "MATCHES PENDING DUE RECORD",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = AppTheme.colors.secondary,
-                                    letterSpacing = 0.5.sp
-                                )
-                                Text(
-                                    text = candidate.title,
-                                    style = AppTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AppTheme.colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (candidate.personOrCategoryName.isNotBlank()) {
-                                    Text(
-                                        text = candidate.personOrCategoryName,
-                                        style = AppTheme.typography.caption,
-                                        color = AppTheme.colors.textSecondary
+                // Candidate list (inset-grouped, radio selectable when multiple)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = AppTheme.colors.background,
+                    border = BorderStroke(0.5.dp, AppTheme.colors.border.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        candidates.forEachIndexed { index, item ->
+                            val isSelected = item.id == selectedCandidate.id
+                            val itemAmountText = "$currencySymbol${amountFormatter.format(item.amount)}"
+                            val hasDiff = abs(item.amount - tx.amount) > 2.0
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .background(
+                                        if (isSelected) accentColor.copy(alpha = 0.06f) else Color.Transparent
                                     )
+                                    .clickable { selectedCandidateId = item.id }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .testTag("due_match_candidate_${item.id}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                    contentDescription = if (isSelected) "Selected" else "Not selected",
+                                    tint = if (isSelected) accentColor else AppTheme.colors.textMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = item.title,
+                                            style = AppTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = AppTheme.colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (item.isRecurring) {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = recurringPillBg
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Repeat,
+                                                        contentDescription = null,
+                                                        tint = recurringPillFg,
+                                                        modifier = Modifier.size(10.dp)
+                                                    )
+                                                    Text(
+                                                        text = "Recurring",
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = recurringPillFg
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    val metaParts = listOfNotNull(
+                                        item.personOrCategoryName.takeIf { it.isNotBlank() },
+                                        item.dateInfo.takeIf { it.isNotBlank() }
+                                    ).joinToString(" · ")
+                                    if (metaParts.isNotBlank()) {
+                                        Text(
+                                            text = metaParts,
+                                            style = AppTheme.typography.caption,
+                                            color = AppTheme.colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = itemAmountText,
+                                        style = AppTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = AppTheme.colors.textPrimary
+                                    )
+                                    if (hasDiff) {
+                                        Text(
+                                            text = "Planned",
+                                            fontSize = 10.sp,
+                                            color = AppTheme.colors.textMuted
+                                        )
+                                    }
                                 }
                             }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = "$currencySymbol${String.format("%.2f", candidate.amount)}",
-                                    style = AppTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = AppTheme.colors.secondary
-                                )
-                                Text(
-                                    text = candidate.dateInfo,
-                                    style = AppTheme.typography.caption,
-                                    color = AppTheme.colors.textMuted
+
+                            if (index < candidates.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 44.dp),
+                                    thickness = 0.5.dp,
+                                    color = AppTheme.colors.border.copy(alpha = 0.55f)
                                 )
                             }
                         }
                     }
                 }
 
-                // Question Prompt Text
-                Text(
-                    text = questionText,
-                    style = AppTheme.typography.bodyMedium,
-                    color = AppTheme.colors.textPrimary,
-                    textAlign = TextAlign.Start,
-                    fontWeight = FontWeight.Medium
-                )
-
-                // Action Buttons
+                // Action buttons (both >= 48.dp touch target)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
                         onClick = onRejectKeepSeparate,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, AppTheme.colors.border),
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("due_match_keep_separate_button")
                     ) {
                         Text(
-                            text = "No, Keep Separate",
-                            style = AppTheme.typography.labelSmall,
-                            color = AppTheme.colors.textSecondary
+                            text = "Keep Separate",
+                            style = AppTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                            color = AppTheme.colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
                     Button(
-                        onClick = onConfirmSettle,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isCredit) AppTheme.colors.primary else AppTheme.colors.accent
-                        ),
-                        shape = RoundedCornerShape(10.dp),
+                        onClick = { onConfirmSettle(selectedCandidate) },
+                        colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
-                            .weight(1.3f)
-                            .heightIn(min = 44.dp)
+                            .weight(1.25f)
+                            .heightIn(min = 48.dp)
                             .testTag("due_match_confirm_settle_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.CheckCircle,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(18.dp),
                             tint = Color.White
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Yes, Mark Paid",
-                            style = AppTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            text = confirmLabel,
+                            style = AppTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
                 }
             }
         }

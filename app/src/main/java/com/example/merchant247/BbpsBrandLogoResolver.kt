@@ -29,9 +29,23 @@ object BbpsBrandLogoResolver {
     }
 
     /**
-     * Picks the best remote logo: official Merchant247 asset first, otherwise null (UI layer adds domain fallback).
+     * Picks the best raster/bitmap remote logo supported by Coil without coil-svg:
+     * official Merchant247 asset when renderable, otherwise empty so bundled/official fallbacks run.
      */
-    fun pickPartnerLogoUrl(apiLogoUrl: String): String = normalizePartnerLogoUrl(apiLogoUrl)
+    fun pickPartnerLogoUrl(apiLogoUrl: String): String {
+        val normalized = normalizePartnerLogoUrl(apiLogoUrl)
+        return if (isRenderableRemoteLogoUrl(normalized)) normalized else ""
+    }
+
+    fun isRenderableRemoteLogoUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) return false
+        val pathOnly = trimmed.substringBefore('?').substringBefore('#').lowercase()
+        if (pathOnly.endsWith(".svg") || trimmed.contains("image/svg+xml", ignoreCase = true)) {
+            return false
+        }
+        return true
+    }
 
     fun enhanceLogoUrlForHd(url: String): String {
         var u = url.trim()

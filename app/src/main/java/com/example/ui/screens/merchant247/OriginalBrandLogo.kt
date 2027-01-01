@@ -34,6 +34,9 @@ import com.example.merchant247.SavedBillerRecord
 import com.example.ui.theme.IndBorder
 import java.util.Locale
 
+private fun hasWord(text: String, word: String): Boolean =
+    Regex("""\b${Regex.escape(word)}\b""").containsMatchIn(text)
+
 /**
  * Resolves a merchant, utility board, telecom operator, bank, insurer, OTT, or transit provider
  * to its bundled original brand drawable ([R.drawable].brand_*).
@@ -48,9 +51,27 @@ fun resolveOriginalBrandDrawable(
     val hay = "$name $hint".trim()
     if (hay.isBlank()) return null
 
-    // 1. Specific multi-word or exact brand names BEFORE broad parent names (e.g. Tata Play before Tata Power)
+    // 0. Dedicated Insurance / Asset Management subsidiaries that have their own official brand marks
+    // MUST NOT inherit their parent bank's logo (resolved cleanly via OfficialBrandLogoDirectory or partner URL).
+    if (name.contains("icici prudential") || name.contains("icici pru") || name.contains("icici lombard") ||
+        name.contains("hdfc life") || name.contains("hdfc standard life") || name.contains("hdfc ergo") ||
+        name.contains("sbi life") || name.contains("sbi general") ||
+        name.contains("kotak life") || name.contains("kotak mahindra life") || name.contains("kotak general") ||
+        name.contains("bajaj allianz") || name.contains("tata aia") || name.contains("tata aig") ||
+        (name.contains("adani") && (name.contains("gas") || hint.contains("gas")))
+    ) {
+        return null
+    }
+
+    // 1. Specific multi-word or exact brand names BEFORE broad parent names (e.g. Axis Max Life before Axis, Tata Play before Tata Power)
     return when {
-        // OTT / Digital Subscriptions
+        // Insurance with bundled original drawables (BEFORE parent banks like Axis)
+        name.contains("star health") -> R.drawable.brand_star_health
+        name.contains("max life") || name.contains("axis max life") -> R.drawable.brand_max_life
+        name.contains("life insurance corporation") || name.contains("lic of india") ||
+            name == "lic" || name.startsWith("lic ") || name == "life insurance" -> R.drawable.brand_lic
+
+        // OTT / Digital Subscriptions (BEFORE Jio telecom / Amazon shopping)
         name.contains("hotstar") || name.contains("novi digital") || name.contains("disney+") || name.contains("disney plus") -> R.drawable.brand_hotstar
         name.contains("netflix") -> R.drawable.brand_netflix
         name.contains("prime video") || name.contains("amazon prime") -> R.drawable.brand_prime_video
@@ -61,7 +82,7 @@ fun resolveOriginalBrandDrawable(
         name.contains("microsoft") || name.contains("office 365") || name.contains("m365") -> R.drawable.brand_microsoft_365
         name.contains("quickheal") || name.contains("quick heal") -> R.drawable.brand_quickheal
         name.contains("google play") -> R.drawable.brand_google_play
-        name.contains("apple") || name.contains("itunes") -> R.drawable.brand_apple
+        (hasWord(name, "apple") || name.contains("itunes")) && !name.contains("pineapple") -> R.drawable.brand_apple
         name.contains("sun nxt") -> R.drawable.brand_sun_direct
 
         // DTH & Cable TV
@@ -88,19 +109,25 @@ fun resolveOriginalBrandDrawable(
         name.contains("uppcl") || name.contains("mvvnl") || name.contains("pvvnl") ||
             name.contains("dvvnl") || name.contains("puvvnl") -> R.drawable.brand_uppcl
 
-        // Broadband / Fiber (use strict word boundaries so "Activline" does not match ACT Fibernet)
-        Regex("""\bact\b""").containsMatchIn(name) ||
+        // Broadband / Fiber (strict word boundaries so "Activline" does not match ACT Fibernet)
+        hasWord(name, "act") ||
             name.contains("act fibernet") ||
             name.contains("act broadband") ||
             name.contains("act corp") ||
             name.contains("atria convergence") -> R.drawable.brand_act_fibernet
         name.contains("hathway") -> R.drawable.brand_hathway
 
+        // Commerce / Quick Commerce / Grocery / Retail BEFORE Jio telecom ("JioMart")
+        name.contains("jiomart") || name.contains("jio mart") -> R.drawable.brand_jiomart
+        name.contains("reliance digital") || name.contains("reliancedigital") -> R.drawable.brand_reliance_digital
+        name.contains("tatacliq") || name.contains("tata cliq") -> R.drawable.brand_tatacliq
+        name.contains("tata 1mg") || name.contains("1mg") -> R.drawable.brand_tata_1mg
+
         // Telecom / Mobile Prepaid & Postpaid
-        name.contains("jio") && !name.contains("jiosaavn") && !name.contains("saavn") -> R.drawable.brand_jio
+        hasWord(name, "jio") && !name.contains("jiosaavn") && !name.contains("saavn") -> R.drawable.brand_jio
         name.contains("airtel") -> R.drawable.brand_airtel
-        name == "vi" || name.startsWith("vi ") || name.contains(" vi ") ||
-            name.contains("vodafone") || name.contains("idea") -> R.drawable.brand_vi
+        name == "vi" || name.startsWith("vi ") || name.contains(" vi ") || hasWord(name, "vi") ||
+            name.contains("vodafone") || hasWord(name, "idea") || name.contains("idea cellular") -> R.drawable.brand_vi
         name.contains("bsnl") || name.contains("mtnl") -> R.drawable.brand_bsnl
 
         // LPG Gas & Piped Gas (split Bharat Petroleum Commercial vs domestic Bharatgas)
@@ -114,7 +141,7 @@ fun resolveOriginalBrandDrawable(
         name.contains("mgl") || name.contains("mahanagar gas") -> R.drawable.brand_mgl
         name.contains("gujarat gas") -> R.drawable.brand_gujarat_gas
 
-        // Banks, Credit Cards, FASTag Issuers & NBFCs (include insurance/card/loan subsidiaries sharing brand mark)
+        // Banks, Credit Cards, FASTag Issuers & NBFCs
         name.contains("hdfc") -> R.drawable.brand_hdfc
         name.contains("icici") -> R.drawable.brand_icici
         name.contains("sbi") || name.contains("state bank") -> R.drawable.brand_sbi
@@ -126,26 +153,26 @@ fun resolveOriginalBrandDrawable(
         name.contains("yes bank") || name == "yes" || name.startsWith("yes ") -> R.drawable.brand_yes_bank
         name.contains("au small") || name.contains("au bank") || name.startsWith("au ") -> R.drawable.brand_au_bank
         name.contains("pnb") || name.contains("punjab national") -> R.drawable.brand_pnb
-        name.contains("bank of baroda") || name.contains("bobcard") || name.startsWith("bob ") -> R.drawable.brand_bob
+        name.contains("bank of baroda") || name.contains("bobcard") || name.startsWith("bob ") || hasWord(name, "bob") -> R.drawable.brand_bob
         name.contains("bank of maharashtra") || name.contains("maharashtra bank") ||
-            Regex("""\bbom\b""").containsMatchIn(name) -> R.drawable.brand_bom
+            hasWord(name, "bom") -> R.drawable.brand_bom
         name.contains("canara") && !name.contains("hsbc") -> R.drawable.brand_canara
         name.contains("union bank") -> R.drawable.brand_union_bank
-        name.contains("south indian bank") || Regex("""\bsib\b""").containsMatchIn(name) -> R.drawable.brand_sib
+        name.contains("south indian bank") || hasWord(name, "sib") -> R.drawable.brand_sib
         name.contains("indian bank") -> R.drawable.brand_indian_bank
         name.contains("central bank") -> R.drawable.brand_cbi
         name.contains("bank of india") -> R.drawable.brand_boi
         name.contains("federal") && !name.contains("ageas") -> R.drawable.brand_federal
         name.contains("rbl") -> R.drawable.brand_rbl
         name.contains("bandhan") -> R.drawable.brand_bandhan
-        name.contains("city union") || Regex("""\bcub\b""").containsMatchIn(name) -> R.drawable.brand_cub
+        name.contains("city union") || hasWord(name, "cub") -> R.drawable.brand_cub
         name.contains("equitas") -> R.drawable.brand_equitas
-        name.contains("karur vysya") || Regex("""\bkvb\b""").containsMatchIn(name) -> R.drawable.brand_kvb
+        name.contains("karur vysya") || hasWord(name, "kvb") -> R.drawable.brand_kvb
         name.contains("karnataka bank") -> R.drawable.brand_karnataka_bank
         name.contains("jammu") || name.contains("j&k bank") || name.contains("j and k bank") -> R.drawable.brand_jk_bank
-        name.contains("uco bank") || Regex("""\buco\b""").containsMatchIn(name) -> R.drawable.brand_uco_bank
+        name.contains("uco bank") || hasWord(name, "uco") -> R.drawable.brand_uco_bank
         name.contains("hsbc") && !name.contains("canara") -> R.drawable.brand_hsbc
-        name.contains("standard chartered") || name.contains("scb ") -> R.drawable.brand_scb
+        name.contains("standard chartered") || name.contains("scb ") || hasWord(name, "scb") -> R.drawable.brand_scb
         name.contains("eroute") || name.contains("omnicard") -> R.drawable.brand_eroute
         name.contains("blackbuck") -> R.drawable.brand_blackbuck
         name.contains("livquik") || name.contains("quikwallet") -> R.drawable.brand_livquik
@@ -153,32 +180,46 @@ fun resolveOriginalBrandDrawable(
         name.contains("onecard") || name.contains("one card") -> R.drawable.brand_onecard
         name.contains("bajaj") -> R.drawable.brand_bajaj
         name.contains("muthoot") -> R.drawable.brand_muthoot
-        name.contains("tata capital") || name.contains("tata aia") || name.contains("tata card") || name.contains("tata aig") -> R.drawable.brand_tata_capital
+        name.contains("tata capital") || name.contains("tata card") -> R.drawable.brand_tata_capital
 
-        // Insurance
-        name.contains("star health") -> R.drawable.brand_star_health
-        name.contains("max life") || name.contains("axis max life") -> R.drawable.brand_max_life
-        name.contains("life insurance corporation") || name.contains("lic of india") ||
-            name == "lic" || name.startsWith("lic ") || name == "life insurance" -> R.drawable.brand_lic
-
-        // Hospitals & EdTech
-        name.contains("apollo") -> R.drawable.brand_apollo
+        // Hospitals, Pharmacy & EdTech
+        name.contains("apollo") && !name.contains("munich") -> R.drawable.brand_apollo
         name.contains("fortis") -> R.drawable.brand_fortis
         name.contains("max hospital") || name.contains("max health") -> R.drawable.brand_max
         name.contains("manipal") && !name.contains("cigna") -> R.drawable.brand_manipal
+        name.contains("orange health") || name.contains("orange lab") || name.contains("orange pharmacy") -> R.drawable.brand_orange
+        name.contains("pharmeasy") -> R.drawable.brand_pharmeasy
+        name.contains("medplus") -> R.drawable.brand_medplus
+        name.contains("netmeds") -> R.drawable.brand_netmeds
         name.contains("byju") -> R.drawable.brand_byjus
         name.contains("unacademy") -> R.drawable.brand_unacademy
 
-        // Wallets, Commerce & Everyday Brands
-        name.contains("cred") && !name.contains("credit") -> R.drawable.brand_cred
+        // Wallets, E-Commerce, Quick-Commerce, Food, Transit & Everyday Brands
+        hasWord(name, "cred") && !name.contains("credit") -> R.drawable.brand_cred
         name.contains("paytm") -> R.drawable.brand_paytm
         name.contains("phonepe") -> R.drawable.brand_phonepe
         name.contains("google pay") || name.contains("gpay") -> R.drawable.brand_googlepay
         name.contains("amazon") -> R.drawable.brand_amazon
-        name.contains("zomato") -> R.drawable.brand_zomato
-        name.contains("swiggy") -> R.drawable.brand_swiggy
         name.contains("flipkart") -> R.drawable.brand_flipkart
-        name.contains("shell") -> R.drawable.brand_shell
+        name.contains("myntra") -> R.drawable.brand_myntra
+        hasWord(name, "ajio") || name.contains("ajio") -> R.drawable.brand_ajio
+        name.contains("meesho") -> R.drawable.brand_meesho
+        name.contains("nykaa") -> R.drawable.brand_nykaa
+        hasWord(name, "croma") || name.contains("infiniti retail") -> R.drawable.brand_croma
+        name.contains("dmart") || name.contains("d-mart") || name.contains("avenue supermart") -> R.drawable.brand_dmart
+        name.contains("bigbasket") || name.contains("big basket") || name.contains("bbdaily") -> R.drawable.brand_bigbasket
+        name.contains("blinkit") || name.contains("grofers") -> R.drawable.brand_blinkit
+        name.contains("zepto") || name.contains("kiranakart") -> R.drawable.brand_zepto
+        name.contains("instamart") -> R.drawable.brand_instamart
+        name.contains("dunzo") -> R.drawable.brand_dunzo
+        name.contains("zomato") -> R.drawable.brand_zomato
+        name.contains("swiggy") || name.contains("bundl technologies") -> R.drawable.brand_swiggy
+        name.contains("domino") -> R.drawable.brand_dominos
+        name.contains("mcdonald") -> R.drawable.brand_mcdonalds
+        hasWord(name, "kfc") -> R.drawable.brand_kfc
+        name.contains("starbucks") -> R.drawable.brand_starbucks
+        name == "restaurant" || name == "dining" -> R.drawable.brand_restaurant
+        hasWord(name, "shell") -> R.drawable.brand_shell
         name.contains("irctc") -> R.drawable.brand_irctc
         name.contains("indigo") -> R.drawable.brand_indigo
         name.contains("air india") -> R.drawable.brand_air_india
@@ -186,25 +227,23 @@ fun resolveOriginalBrandDrawable(
         name.contains("goibibo") -> R.drawable.brand_goibibo
         name.contains("redbus") -> R.drawable.brand_redbus
         name.contains("uber") -> R.drawable.brand_uber
-        name.contains("ola ") || name == "ola" -> R.drawable.brand_ola
+        hasWord(name, "ola") || name.contains("olacabs") || name.contains("ani technologies") -> R.drawable.brand_ola
         name.contains("rapido") -> R.drawable.brand_rapido
-        name.contains("pharmeasy") -> R.drawable.brand_pharmeasy
-        name.contains("medplus") -> R.drawable.brand_medplus
-        name.contains("netmeds") -> R.drawable.brand_netmeds
-        name.contains("tata 1mg") || name.contains("1mg") -> R.drawable.brand_tata_1mg
+        name.contains("namma yatri") || name.contains("nammayatri") -> R.drawable.brand_namma_yatri
 
         // Transit, Civic, NHAI/NETC FASTag, Water, Traffic & BBPS Network
-        name.contains("metro") || name.contains("dmrc") || name.contains("bmrc") ||
-            name.contains("hmrl") || name.contains("ncmc") -> R.drawable.brand_metro
+        name.contains("metro") || hasWord(name, "dmrc") || hasWord(name, "bmrc") ||
+            hasWord(name, "hmrl") || hasWord(name, "ncmc") -> R.drawable.brand_metro
         name.contains("parivahan") || name.contains("challan") || name.contains("echallan") -> R.drawable.brand_parivahan
-        name.contains("water") || name.contains("jal board") || name.contains("hmwssb") ||
-            name.contains("bwssb") -> R.drawable.brand_water_board
+        name.contains("water board") || name.contains("water supply") || name.contains("water works") ||
+            name.contains("jal board") || name.contains("jal nigam") ||
+            name.contains("hmwssb") || name.contains("bwssb") || name.contains("cmwssb") ||
+            (hint.contains("water") && name.contains("water")) || name == "water" -> R.drawable.brand_water_board
         name.contains("nhai") || name.contains("ihmcl") || name == "fastag" ||
             name == "netc" || name == "netc fastag" -> R.drawable.brand_fastag_nhai
         name.contains("bharat connect") || name.contains("bbps") -> R.drawable.brand_bharat_connect
 
         // Category-level fallback ONLY for generic civic boards/transit
-        hint.contains("water") && name == "water" -> R.drawable.brand_water_board
         hint.contains("challan") && name.contains("challan") -> R.drawable.brand_parivahan
         (hint.contains("metro") || hint.contains("ncmc")) && name.contains("metro") -> R.drawable.brand_metro
         else -> null
@@ -256,8 +295,8 @@ fun categoryOriginalBrandDrawables(iconType: BillTileIconType): List<Int> = when
     BillTileIconType.PIPED_GAS -> listOf(
         R.drawable.brand_igl,
         R.drawable.brand_mgl,
-        R.drawable.brand_adani_electricity,
-        R.drawable.brand_gujarat_gas
+        R.drawable.brand_gujarat_gas,
+        R.drawable.brand_bharat_connect
     )
     BillTileIconType.CREDIT_CARD -> listOf(
         R.drawable.brand_hdfc,
@@ -347,8 +386,10 @@ fun categoryOriginalBrandDrawables(iconType: BillTileIconType): List<Int> = when
 }
 
 /**
- * Renders the authentic brand logo (API-supplied [logoUrl] via Coil with bundled original drawable fallback,
- * bundled [R.drawable.brand_*], or a clean tinted category icon when a local/regional entity has no brand mark).
+ * Renders the authentic brand logo:
+ * bundled original [R.drawable.brand_*] first (offline-safe & exact),
+ * otherwise supported API-supplied [logoUrl], then verified official domain mark,
+ * then clean tinted category icon or Bharat Connect emblem.
  */
 @Composable
 fun OriginalBrandImageBadge(
@@ -367,13 +408,14 @@ fun OriginalBrandImageBadge(
     val localRes = remember(lookupName, categoryHint) {
         resolveOriginalBrandDrawable(lookupName, categoryHint)
     }
-    val partnerUrl = remember(logoUrl) { BbpsBrandLogoResolver.pickPartnerLogoUrl(logoUrl) }
-    val officialUrl = remember(lookupName, categoryHint, partnerUrl) {
-        if (partnerUrl.isBlank()) resolveOfficialBrandLogoUrl(lookupName, categoryHint) else null
+    val partnerUrl = remember(logoUrl, localRes) {
+        if (localRes == null) BbpsBrandLogoResolver.pickPartnerLogoUrl(logoUrl) else ""
+    }
+    val officialUrl = remember(lookupName, categoryHint, localRes, partnerUrl) {
+        if (localRes == null && partnerUrl.isBlank()) resolveOfficialBrandLogoUrl(lookupName, categoryHint) else null
     }
     val remoteUrl = partnerUrl.ifBlank { officialUrl.orEmpty() }
-    val remotePlaceholder = localRes ?: R.drawable.brand_bharat_connect
-    var officialLoadFailed by remember(remoteUrl, lookupName) { mutableStateOf(false) }
+    var remoteLoadFailed by remember(remoteUrl, lookupName) { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -386,25 +428,23 @@ fun OriginalBrandImageBadge(
         contentAlignment = Alignment.Center
     ) {
         when {
-            remoteUrl.isNotBlank() && !officialLoadFailed -> {
-                AsyncImage(
-                    model = remoteUrl,
+            localRes != null -> {
+                Image(
+                    painter = painterResource(localRes),
                     contentDescription = lookupName,
-                    placeholder = painterResource(remotePlaceholder),
-                    error = painterResource(remotePlaceholder),
-                    onError = {
-                        if (partnerUrl.isBlank() && localRes == null) officialLoadFailed = true
-                    },
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .size(size * 0.78f)
                         .padding(1.dp)
                 )
             }
-            localRes != null -> {
-                Image(
-                    painter = painterResource(localRes),
+            remoteUrl.isNotBlank() && !remoteLoadFailed -> {
+                AsyncImage(
+                    model = remoteUrl,
                     contentDescription = lookupName,
+                    placeholder = painterResource(R.drawable.brand_bharat_connect),
+                    error = painterResource(R.drawable.brand_bharat_connect),
+                    onError = { remoteLoadFailed = true },
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .size(size * 0.78f)
@@ -461,7 +501,10 @@ fun Merchant247BillerLogoBadge(
             brandDisplayName = brand.displayName
         )
     }
-    val iconType = remember(categoryLabel) { resolveBillTileIconType(categoryLabel) }
+    val iconType = remember(categoryLabel, billerName) {
+        resolveBillTileIconType(categoryLabel).takeIf { it != BillTileIconType.OTHER_BILLER }
+            ?: resolveBillTileIconType(billerName)
+    }
     val (fallbackVector, fallbackTint, fallbackSoftBg) = billTileVisuals(iconType)
     OriginalBrandImageBadge(
         name = enrichedName,

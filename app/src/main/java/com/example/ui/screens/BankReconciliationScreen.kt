@@ -125,6 +125,7 @@ fun AccountReconciliationScreen(
         val rec = currentReconciliation
         if (rec != null && rec.bankBalancesJson.isNotBlank() && rec.bankBalancesJson != "[]") {
             val parsed = FinMoneyRepository.parseBankBalances(rec.bankBalancesJson)
+                .filter { !com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.isPrefixedNonBankBalance(it.bankName) }
             if (parsed.isNotEmpty()) {
                 bankBalances = parsed
                 manualAdjustmentText = if (rec.manualAdjustment != 0.0) rec.manualAdjustment.toString() else ""
@@ -160,12 +161,16 @@ fun AccountReconciliationScreen(
                             text = "Account Reconciliation",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
-                            color = IndNavyHeader
+                            color = IndNavyHeader,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "Account Verification • $monthName $currentYear",
                             style = MaterialTheme.typography.labelSmall,
-                            color = IndTextSecondary
+                            color = IndTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -236,10 +241,17 @@ fun AccountReconciliationScreen(
             )
         }
     ) { innerPadding ->
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+        LazyColumn(
+            modifier = Modifier
+                .widthIn(max = 840.dp)
+                .fillMaxWidth()
+                .fillMaxHeight()
                 .padding(horizontal = AppTheme.dimensions.screenHorizontal),
             verticalArrangement = Arrangement.spacedBy(AppTheme.dimensions.medium),
             contentPadding = PaddingValues(top = AppTheme.dimensions.medium, bottom = 48.dp)
@@ -649,6 +661,7 @@ fun AccountReconciliationScreen(
                 }
             }
         }
+        }
     }
 
     // Add Bank Account Dialog
@@ -684,6 +697,21 @@ fun AccountReconciliationScreen(
 
     // Auto-Synced Bank Transactions History Sheet
     if (showTransactionsSheet) {
+        val sheetOverview = remember(bankTransactions, currentDebits, incomeSources, currentReconciliation, currentMonth, currentYear) {
+            val balances = currentReconciliation?.let { recon ->
+                if (recon.bankBalancesJson.isNotBlank() && recon.bankBalancesJson != "[]") {
+                    com.example.data.repository.FinMoneyRepository.parseBankBalances(recon.bankBalancesJson)
+                } else emptyList()
+            } ?: emptyList()
+            com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.analyze(
+                bankTransactions = bankTransactions,
+                periodDebits = currentDebits,
+                incomeSources = incomeSources,
+                bankBalances = balances,
+                month = currentMonth,
+                year = currentYear
+            )
+        }
         BankTransactionsHistorySheet(
             transactions = bankTransactions,
             onDismiss = { showTransactionsSheet = false },
@@ -692,7 +720,11 @@ fun AccountReconciliationScreen(
             onClearAll = { viewModel.clearAllBankTransactions() },
             onSimulate = { viewModel.simulateBankAlert((0..4).random(), context) },
             onScanInbox = { viewModel.scanDeviceSms(context) },
-            onParseCustomAlert = { text, title -> viewModel.parseAndProcessCustomAlert(text, title, context) }
+            onParseCustomAlert = { text, title -> viewModel.parseAndProcessCustomAlert(text, title, context) },
+            accountsOverview = sheetOverview,
+            onChangeInstrument = { tx, type, name, last4 ->
+                viewModel.reassignBankTransactionInstrument(tx, type, name, last4)
+            }
         )
     }
 }
@@ -845,8 +877,8 @@ fun BankBalanceCard(
                         }
                     }
 
-                    IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Filled.DeleteOutline, contentDescription = "Remove Bank", tint = IndTextMuted, modifier = Modifier.size(16.dp))
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Filled.DeleteOutline, contentDescription = "Remove Bank", tint = IndTextMuted, modifier = Modifier.size(18.dp))
                     }
                 }
             }

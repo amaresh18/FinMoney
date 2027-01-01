@@ -48,8 +48,25 @@ object BankTransactionParser {
         "YES BANK" to "Yes Bank",
         "YESBNK" to "Yes Bank",
         "RBL" to "RBL Bank",
-        "PAYTM" to "Paytm Payments Bank",
-        "AIRTEL" to "Airtel Payments Bank",
+        "PAYTM PAYMENTS" to "Paytm Payments Bank",
+        "PAYTM BANK" to "Paytm Payments Bank",
+        "PYTMB" to "Paytm Payments Bank",
+        "PPBL" to "Paytm Payments Bank",
+        "AIRTEL PAYMENTS" to "Airtel Payments Bank",
+        "AIRTEL MONEY" to "Airtel Payments Bank",
+        "AIRPB" to "Airtel Payments Bank",
+        "AIRP" to "Airtel Payments Bank",
+        "NPS TRUST" to "NPS Account",
+        "PROTEAN CRA" to "NPS Account",
+        "NSDL CRA" to "NPS Account",
+        "CAMS CRA" to "NPS Account",
+        "KFINTECH" to "NPS Account",
+        "PFRDA" to "NPS Account",
+        "PRAN" to "NPS Account",
+        "NPS" to "NPS Account",
+        "EPFO" to "EPF Account",
+        "EPF" to "EPF Account",
+        "PPF" to "PPF Account",
         "AU SMALL" to "AU Small Finance Bank",
         "AUBANK" to "AU Small Finance Bank",
         "JUPITER" to "Jupiter (Federal Bank)",
@@ -98,12 +115,29 @@ object BankTransactionParser {
         "DBS" to "DBS Bank"
     )
 
+    private val WORD_BOUNDARY_KEYS = setOf(
+        "BOB", "PNB", "RBL", "CITI", "UNION", "BOI", "IOB", "UBI", "CUB",
+        "KVB", "PSB", "SCB", "DBS", "CRED", "NPS", "PRAN", "EPF", "PPF",
+        "AIRP", "PPBL", "SBI"
+    )
+
+    private val KNOWN_BANK_REGEXES: List<Pair<Regex?, Pair<String, String>>> by lazy {
+        KNOWN_BANKS.map { entry ->
+            val regex = if (entry.first in WORD_BOUNDARY_KEYS) {
+                Regex("""\b${Regex.escape(entry.first)}\b""")
+            } else null
+            regex to entry
+        }
+    }
+
     private val UPI_APPS = listOf(
         "GPAY" to "Google Pay",
         "GOOGLE PAY" to "Google Pay",
         "PHONEPE" to "PhonePe",
         "PAYTM" to "Paytm",
         "CRED" to "CRED",
+        "DREAMPLUG" to "CRED",
+        "CRED.CLUB" to "CRED",
         "BHIM" to "BHIM UPI",
         "PLUXEE" to "Pluxee",
         "SODEXO" to "Pluxee",
@@ -115,6 +149,15 @@ object BankTransactionParser {
         "TATA NEU" to "Tata Neu",
         "JIOFINANCE" to "JioFinance"
     )
+
+    private val UPI_APP_REGEXES: List<Pair<Regex?, Pair<String, String>>> by lazy {
+        UPI_APPS.map { entry ->
+            val regex = if (entry.first in WORD_BOUNDARY_KEYS) {
+                Regex("""\b${Regex.escape(entry.first)}\b""")
+            } else null
+            regex to entry
+        }
+    }
 
     fun isFinancialMessage(text: String, title: String = ""): Boolean {
         return com.example.service.TransactionParser.isFinancialText(text, title)
@@ -197,18 +240,47 @@ object BankTransactionParser {
     }
 
     fun identifyBank(senderOrTitle: String, text: String): String {
-        val combined = "$senderOrTitle $text".uppercase()
+        val rawTitle = senderOrTitle.trim()
+        val titleUpper = rawTitle.uppercase()
+        val hasExplicitPaymentsBankTitle = titleUpper.contains("PAYMENTS") ||
+            titleUpper.contains("AIRTEL MONEY") ||
+            titleUpper.contains("AIRPB") ||
+            Regex("""\bAIRP\b""").containsMatchIn(titleUpper) ||
+            titleUpper.contains("PPBL") ||
+            titleUpper.contains("PYTMB") ||
+            titleUpper.contains("PAYTM BANK") ||
+            titleUpper.contains("JIOFINANCE")
+        val safeSender = if (!hasExplicitPaymentsBankTitle && MerchantEnrichmentEngine.isCarrierNotificationTitle(rawTitle)) {
+            ""
+        } else {
+            rawTitle
+        }
+        val bodyUpper = text.uppercase()
+        val senderUpper = safeSender.uppercase()
+        val combined = "$senderUpper $bodyUpper"
 
-        for ((key, name) in KNOWN_BANKS) {
-            if (combined.contains(key)) return name
+        // 1. Prefer real banks / retirement accounts from message body first so carrier/app headers never override
+        for ((regex, entry) in KNOWN_BANK_REGEXES) {
+            val matched = if (regex != null) regex.containsMatchIn(bodyUpper) else bodyUpper.contains(entry.first)
+            if (matched) return entry.second
         }
 
-        for ((key, name) in UPI_APPS) {
-            if (combined.contains(key)) return name
+        // 2. Check safe sender / title for real banks / retirement accounts
+        if (senderUpper.isNotBlank()) {
+            for ((regex, entry) in KNOWN_BANK_REGEXES) {
+                val matched = if (regex != null) regex.containsMatchIn(senderUpper) else senderUpper.contains(entry.first)
+                if (matched) return entry.second
+            }
         }
 
-        // Clean sender ID fallback (e.g. "AD-HDFCBK" -> "HDFC Bank")
-        val cleanSender = senderOrTitle.replace(Regex("""^[A-Z]{2}-"""), "")
+        // 3. Fallback to UPI / wallet apps only with word-boundary safety (never matching "CREDITED" as "CRED")
+        for ((regex, entry) in UPI_APP_REGEXES) {
+            val matched = if (regex != null) regex.containsMatchIn(combined) else combined.contains(entry.first)
+            if (matched) return entry.second
+        }
+
+        // Clean sender ID fallback (e.g. "AD-HDFCBK" -> "HDFCBK")
+        val cleanSender = safeSender.replace(Regex("""^[A-Za-z]{2}-"""), "").trim()
         if (cleanSender.isNotBlank() && cleanSender.length >= 3) {
             return cleanSender
         }

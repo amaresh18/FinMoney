@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -101,6 +102,7 @@ fun BbpsBillPayScreen(
     onDismissAlert: () -> Unit,
     onLoadMoreBillers: (String?) -> Unit = {},
     onChangeBiller: () -> Unit = {},
+    onSwitchToBiller: (BbpsBiller, String, Map<String, String>) -> Unit = { target, _, _ -> onSelectBiller(target) },
     savedBillerIds: Set<String> = emptySet()
 ) {
     val defaultMobile = uiState.prefillMobileNumber.ifBlank { uiState.userDefaultMobile }
@@ -234,12 +236,20 @@ fun BbpsBillPayScreen(
         (uiState.bbpsFetchResult?.billAmount ?: 0.0) > 0.0
     val showPaySection = uiState.bbpsFetchResult != null || !isFetchMandatory || parsedAmount > 0.0
 
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier = Modifier.fillMaxSize()
+    ) {
+        val sidePad = when {
+            maxWidth > 840.dp -> (maxWidth - 840.dp) / 2 + 16.dp
+            maxWidth < 360.dp -> 12.dp
+            else -> 16.dp
+        }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .testTag("m247_bbps_screen"),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(horizontal = sidePad, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -494,55 +504,108 @@ fun BbpsBillPayScreen(
         } else {
             val selectedBiller = uiState.selectedBbpsBiller
             item {
+                val renewalCounterpart = remember(selectedBiller, uiState.bbpsBillers) {
+                    BbpsCatalogOrganizer.findRenewalCounterpart(selectedBiller, uiState.bbpsBillers)
+                }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = IndBlueLight),
                     border = BorderStroke(1.dp, IndBlue)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        BbpsBillerBrandIcon(
-                            biller = selectedBiller,
-                            categoryHint = selectedCategoryHint,
-                            size = 44.dp
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Selected Biller",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = IndBlue,
-                                fontWeight = FontWeight.SemiBold
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            BbpsBillerBrandIcon(
+                                biller = selectedBiller,
+                                categoryHint = selectedCategoryHint,
+                                size = 44.dp
                             )
-                            Text(
-                                text = selectedBiller.billerName,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = IndTextPrimary
-                            )
-                            val subtitle = listOfNotNull(
-                                selectedBiller.categoryName.takeIf { it.isNotBlank() }
-                                    ?: uiState.selectedBbpsCategory?.name,
-                                selectedBiller.coverage.takeIf { it.isNotBlank() }
-                            ).joinToString(" • ")
-                            if (subtitle.isNotBlank()) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = subtitle,
+                                    text = "Selected Biller",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = IndTextSecondary
+                                    color = IndBlue,
+                                    fontWeight = FontWeight.SemiBold
                                 )
+                                Text(
+                                    text = selectedBiller.billerName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = IndTextPrimary
+                                )
+                                val subtitle = listOfNotNull(
+                                    selectedBiller.categoryName.takeIf { it.isNotBlank() }
+                                        ?: uiState.selectedBbpsCategory?.name,
+                                    selectedBiller.coverage.takeIf { it.isNotBlank() }
+                                ).joinToString(" • ")
+                                if (subtitle.isNotBlank()) {
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = IndTextSecondary
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = onChangeBiller,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("m247_bbps_change_biller_btn")
+                            ) {
+                                Text("Change", fontWeight = FontWeight.Bold, color = IndBlue)
                             }
                         }
-                        TextButton(
-                            onClick = onChangeBiller,
-                            modifier = Modifier.testTag("m247_bbps_change_biller_btn")
-                        ) {
-                            Text("Change", fontWeight = FontWeight.Bold, color = IndBlue)
+
+                        if (renewalCounterpart != null) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = IndAmberLight,
+                                border = BorderStroke(1.dp, IndAmber.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Paying an existing policy instead of a new proposal?",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = IndNavyHeader,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            onSwitchToBiller(
+                                                renewalCounterpart,
+                                                mobileNumber,
+                                                paramValues.toMap()
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("m247_bbps_switch_to_renewal_btn")
+                                    ) {
+                                        Text(
+                                            text = "Switch to Renewal",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = IndBlue
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -947,6 +1010,7 @@ fun BbpsBillPayScreen(
 
         item { Spacer(modifier = Modifier.height(84.dp)) }
     }
+    }
 }
 
 @Composable
@@ -1001,12 +1065,20 @@ fun HighCommissionBbpsScreen(
 
     val parsedAmount = amountText.trim().toDoubleOrNull() ?: 0.0
 
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier = Modifier.fillMaxSize()
+    ) {
+        val sidePad = when {
+            maxWidth > 840.dp -> (maxWidth - 840.dp) / 2 + 16.dp
+            maxWidth < 360.dp -> 12.dp
+            else -> 16.dp
+        }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .testTag("m247_offline_bbps_screen"),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(horizontal = sidePad, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -1356,6 +1428,7 @@ fun HighCommissionBbpsScreen(
 
         item { Spacer(modifier = Modifier.height(84.dp)) }
     }
+    }
 }
 
 @Composable
@@ -1460,6 +1533,7 @@ private fun PopularBillerGridRow(
         ) {
             items.forEach { ranked ->
                 val biller = ranked.biller
+                val variantBadge = BbpsCatalogOrganizer.billerVariantBadge(biller.billerName)
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -1468,7 +1542,7 @@ private fun PopularBillerGridRow(
                         .padding(horizontal = 4.dp, vertical = 6.dp)
                         .testTag("m247_biller_${biller.billerId}"),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Box(
                         modifier = Modifier.height(54.dp),
@@ -1496,6 +1570,22 @@ private fun PopularBillerGridRow(
                             }
                         }
                     }
+                    if (!variantBadge.isNullOrBlank()) {
+                        val isRenewalBadge = variantBadge == "Renewal"
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = if (isRenewalBadge) IndGreenLight else IndAmberLight
+                        ) {
+                            Text(
+                                text = variantBadge,
+                                color = if (isRenewalBadge) IndGreenDark else IndAmber,
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                lineHeight = 10.sp,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                            )
+                        }
+                    }
                     Text(
                         text = biller.billerName,
                         style = MaterialTheme.typography.labelSmall,
@@ -1504,7 +1594,7 @@ private fun PopularBillerGridRow(
                         fontWeight = FontWeight.Medium,
                         color = IndTextPrimary,
                         textAlign = TextAlign.Center,
-                        maxLines = 2,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1524,6 +1614,7 @@ private fun BbpsBillerListCard(
     onSelectBiller: (BbpsBiller) -> Unit
 ) {
     val biller = ranked.biller
+    val variantBadge = BbpsCatalogOrganizer.billerVariantBadge(biller.billerName)
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -1568,7 +1659,21 @@ private fun BbpsBillerListCard(
                     )
                 }
             }
-            if (!badgeLabel.isNullOrBlank()) {
+            if (!variantBadge.isNullOrBlank()) {
+                val isRenewalBadge = variantBadge == "Renewal"
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isRenewalBadge) IndGreenLight else IndAmberLight
+                ) {
+                    Text(
+                        text = variantBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isRenewalBadge) IndGreenDark else IndAmber,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            } else if (!badgeLabel.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = if (ranked.tier == BbpsBillerTier.SAVED) IndGreenLight else IndBlueLight

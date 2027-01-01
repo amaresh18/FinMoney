@@ -77,6 +77,22 @@ class FinMoneyApplication : Application() {
             }
         }
 
+        // Lazy context registration only (0 bytes allocated until first message inference)
+        com.example.service.ai.OnDeviceMessageSlmEngine.init(this)
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) = Unit
+            override fun onActivityStarted(activity: android.app.Activity) {
+                com.example.service.ai.OnDeviceGenAiLlmEngine.onActivityStarted()
+            }
+            override fun onActivityResumed(activity: android.app.Activity) = Unit
+            override fun onActivityPaused(activity: android.app.Activity) = Unit
+            override fun onActivityStopped(activity: android.app.Activity) {
+                com.example.service.ai.OnDeviceGenAiLlmEngine.onActivityStopped()
+            }
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) = Unit
+            override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+        })
+
         // Schedule daily 10:30 PM expense & income review reminder by default
         try {
             if (com.example.util.FinMoneyPrefs.isDailyReminderEnabled(this)) {
@@ -85,5 +101,11 @@ class FinMoneyApplication : Application() {
         } catch (e: Exception) {
             Log.e(TAG, "Error scheduling daily 10:30 PM reminder: ${e.message}")
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        com.example.service.ai.OnDeviceMessageSlmEngine.onTrimMemory(level)
+        com.example.service.ai.OnDeviceGenAiLlmEngine.onTrimMemory(level)
     }
 }

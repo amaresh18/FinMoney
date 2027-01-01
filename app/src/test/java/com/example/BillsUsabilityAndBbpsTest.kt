@@ -566,6 +566,95 @@ class BillsUsabilityAndBbpsTest {
         assertEquals("dd-MMM-yyyy", com.example.merchant247.BbpsFieldCatalog.resolveField(offlineSpec).dateFormatPattern)
     }
 
+    @Test
+    fun insuranceRankingAndVariantBadges_placeRenewalBeforeFirstPremiumAndCarryOverInputs() {
+        val iciciFirst = com.example.merchant247.BbpsBiller(
+            billerId = "ICIC00000NATF1",
+            billerName = "ICICI Prudential Life Insurance First Premium",
+            categoryName = "Insurance",
+            coverage = "IND"
+        )
+        val iciciRenewal = com.example.merchant247.BbpsBiller(
+            billerId = "ICIC00000NATR1",
+            billerName = "ICICI Prudential Life Insurance Renewal",
+            categoryName = "Insurance",
+            coverage = "IND"
+        )
+        val hdfcFirst = com.example.merchant247.BbpsBiller(
+            billerId = "HDFC00000NATF1",
+            billerName = "HDFC Life Insurance First Premium",
+            categoryName = "Insurance",
+            coverage = "IND"
+        )
+        val hdfcRenewal = com.example.merchant247.BbpsBiller(
+            billerId = "HDFC00000NATR1",
+            billerName = "HDFC Life Insurance Renewal",
+            categoryName = "Insurance",
+            coverage = "IND"
+        )
+
+        val sorted = com.example.merchant247.BbpsCatalogOrganizer.sortBillersByPopularity(
+            listOf(iciciFirst, hdfcFirst, hdfcRenewal, iciciRenewal)
+        )
+        assertEquals(
+            listOf("HDFC00000NATR1", "ICIC00000NATR1", "HDFC00000NATF1", "ICIC00000NATF1"),
+            sorted.map { it.biller.billerId }
+        )
+        assertEquals("Renewal", com.example.merchant247.BbpsCatalogOrganizer.billerVariantBadge(iciciRenewal.billerName))
+        assertEquals("1st Premium", com.example.merchant247.BbpsCatalogOrganizer.billerVariantBadge(iciciFirst.billerName))
+
+        val counterpart = com.example.merchant247.BbpsCatalogOrganizer.findRenewalCounterpart(
+            selected = iciciFirst,
+            billers = listOf(iciciFirst, iciciRenewal, hdfcRenewal)
+        )
+        assertEquals("ICIC00000NATR1", counterpart?.billerId)
+
+        // Switching from First Premium ("Application Number" + "Date of Birth") to Renewal
+        // ("Policy Number" + "DOB (DD-MMM-YYYY)") preserves F4500739 and converts 18/08/1992 -> 18-Aug-1992
+        val renewalSpecs = listOf(
+            BbpsInputParamSpec("Policy Number", dataType = "ALPHANUMERIC", minLength = 8, maxLength = 16, regex = "^[A-Z0-9]{8,16}$"),
+            BbpsInputParamSpec("DOB (DD-MMM-YYYY)", dataType = "ALPHANUMERIC", minLength = 11, maxLength = 11)
+        )
+        val carriedOver = BbpsBillHelpers.buildBbpsParams(
+            specs = renewalSpecs,
+            savedParams = mapOf("Application Number" to "f4500739", "Date of Birth" to "18/08/1992"),
+            primaryAccount = "f4500739",
+            mobileNumber = "9493833887",
+            categoryHint = "Insurance",
+            billerName = iciciRenewal.billerName
+        )
+        val normalizedCarried = com.example.merchant247.BbpsFieldCatalog.normalizeParams(
+            specs = renewalSpecs,
+            params = carriedOver,
+            categoryHint = "Insurance",
+            billerName = iciciRenewal.billerName
+        )
+        assertEquals("F4500739", normalizedCarried["Policy Number"])
+        assertEquals("18-Aug-1992", normalizedCarried["DOB (DD-MMM-YYYY)"])
+        assertEquals(
+            null,
+            Merchant247Validators.validateBbpsInputParams(
+                specs = renewalSpecs,
+                params = normalizedCarried,
+                categoryHint = "Insurance",
+                billerName = iciciRenewal.billerName
+            )
+        )
+
+        // Entering 8-char Policy Number F4500739 on First Premium surfaces a clear Switch to Renewal hint
+        val firstPremiumSpecs = listOf(
+            BbpsInputParamSpec("Application Number", dataType = "ALPHANUMERIC", minLength = 10, maxLength = 15),
+            BbpsInputParamSpec("Date of Birth", dataType = "ALPHANUMERIC", minLength = 10, maxLength = 10)
+        )
+        val firstErr = Merchant247Validators.validateBbpsInputParams(
+            specs = firstPremiumSpecs,
+            params = mapOf("Application Number" to "F4500739", "Date of Birth" to "18/08/1992"),
+            categoryHint = "Insurance",
+            billerName = iciciFirst.billerName
+        )
+        assertTrue(firstErr != null && firstErr.contains("at least 10 characters") && firstErr.contains("Renewal"))
+    }
+
     private fun sampleBill(
         recordId: String,
         billerId: String,

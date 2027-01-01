@@ -15,8 +15,10 @@ import com.example.data.model.DebitItem
 import com.example.data.model.LearnedTransactionRule
 import com.example.ui.components.debitCategoryDisplayLabel
 import com.example.ui.components.debitCategoryFilterKey
+import androidx.compose.material.icons.filled.Category
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -227,5 +229,62 @@ class CategoriesAndTransfersTest {
         assertNotNull(DebitCategory.SELF_TRANSFER)
         assertTrue(CategoryFallbackResolver.isSelfTransferCategory("SELF_TRANSFER"))
         assertTrue(CategoryFallbackResolver.isPeerTransferCategory("PEER_TRANSFER"))
+    }
+
+    @Test
+    fun transactionCategoryIcons_mapEveryDebitIncomeDisplayLabelAndCustomChoice() {
+        val fallbackGeneric = androidx.compose.material.icons.Icons.Filled.Category
+
+        // Every built-in DebitCategory enum key AND its display label must map to a non-generic icon
+        DebitCategory.entries
+            .filter { it != DebitCategory.CUSTOM }
+            .forEach { cat ->
+                val byEnum = com.example.ui.components.getCategoryIcon(cat.name)
+                val displayLabel = CategoryFallbackResolver.displayLabel(cat.name)
+                val byLabel = com.example.ui.components.getCategoryIcon(displayLabel)
+                assertNotEquals("Expected specific icon for ${cat.name}", fallbackGeneric, byEnum)
+                assertEquals("Expected displayLabel '$displayLabel' icon to match ${cat.name}", byEnum, byLabel)
+            }
+
+        // Every CommonEntryValidator expense category display name must map cleanly
+        com.example.ui.entry.CommonEntryValidator.standardExpenseCategories().forEach { meta ->
+            val byKey = com.example.ui.components.getCategoryIcon(meta.key)
+            val byDisplay = com.example.ui.components.getCategoryIcon(meta.displayName)
+            assertNotEquals("Expected specific icon for ${meta.key}", fallbackGeneric, byKey)
+            assertNotEquals("Expected specific icon for ${meta.displayName}", fallbackGeneric, byDisplay)
+        }
+
+        // Every IncomeCategory enum key & label must map to a non-generic icon
+        com.example.data.model.IncomeCategory.entries.forEach { inc ->
+            val label = com.example.ui.entry.CommonEntryValidator.incomeCategoryLabel(inc)
+            assertNotEquals("Expected specific icon for income ${inc.name}", fallbackGeneric, com.example.ui.components.getCategoryIcon(inc.name))
+            assertNotEquals("Expected specific icon for income label $label", fallbackGeneric, com.example.ui.components.getCategoryIcon(label))
+        }
+        assertNotEquals(fallbackGeneric, com.example.ui.components.getCategoryIcon("Others"))
+        assertNotEquals(fallbackGeneric, com.example.ui.components.getCategoryIcon("Income"))
+
+        // Semantic distinctness between closely related categories
+        assertNotEquals(
+            com.example.ui.components.getCategoryIcon(DebitCategory.PHARMACY.name),
+            com.example.ui.components.getCategoryIcon(DebitCategory.HOSPITAL.name)
+        )
+        assertNotEquals(
+            com.example.ui.components.getCategoryIcon(DebitCategory.CHIT.name),
+            com.example.ui.components.getCategoryIcon(DebitCategory.SAVING.name)
+        )
+        assertNotEquals(
+            com.example.ui.components.getCategoryIcon(DebitCategory.EMI.name),
+            com.example.ui.components.getCategoryIcon("credit_card")
+        )
+        assertNotEquals(
+            com.example.ui.components.getCategoryIcon(DebitCategory.OTT.name),
+            com.example.ui.components.getCategoryIcon(DebitCategory.SUBSCRIPTION.name)
+        )
+
+        // Every customCategoryIconChoices entry (except intentional General "Category") must round-trip cleanly
+        com.example.ui.components.customCategoryIconChoices.forEach { choice ->
+            val resolved = com.example.ui.components.categoryIconFromStoredName(choice.iconName)
+            assertEquals("Mismatch for stored icon ${choice.iconName}", choice.icon, resolved)
+        }
     }
 }

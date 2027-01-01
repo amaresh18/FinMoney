@@ -22,22 +22,23 @@ object NotificationTransactionGate {
     )
 
     private val PROMO_PATTERNS = listOf(
-        // Loan & Credit Line Marketing
-        Regex("""\b(?:pre[- ]?approved|preapproved|personal\s+loan|instant\s+loan|loan\s+offer|apply\s+(?:for\s+)?loan|eligible\s+for\s+(?:a\s+)?loan|credit\s+line\s+of|instant\s+cash\s+up\s+to|zero\s+processing\s+fee|interest\s+rate\s+starting)\b""", RegexOption.IGNORE_CASE),
+        // Loan, EMI & Credit Line Marketing
+        Regex("""\b(?:pre[- ]?approved|pre[- ]?qualified|preapproved|prequalified|personal\s+loan|instant\s+loan|top[- ]?up\s+loan|loan\s+offer|loan\s+approved|instant\s+approval|apply\s+(?:for\s+)?loan|eligible\s+for\s+(?:a\s+)?loan|credit\s+line\s+of|instant\s+cash\s+up\s+to|zero\s+processing\s+fee|zero\s+fee|interest\s+rate\s+starting|no[\s-]?cost\s+emi|convert\s+to\s+emi|flexipay|smartemi|overdraft)\b""", RegexOption.IGNORE_CASE),
         // Credit Card Marketing & Limit Offers
-        Regex("""\b(?:apply\s+(?:for\s+)?(?:credit\s+)?card|lifetime\s+free\s+credit\s+card|upgrade\s+(?:your\s+)?(?:credit\s+)?card|credit\s+limit\s+increase|limit\s+increas(?:ed|e)\s+to|enhancement\s+on\s+your\s+card|annual\s+fee\s+waiver)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:apply\s+(?:for\s+)?(?:credit\s+)?card|lifetime\s+free\s+(?:credit\s+)?card|upgrade\s+(?:your\s+)?(?:credit\s+)?card|credit\s+limit\s+increase|limit\s+increas(?:ed|e)\s+(?:to|up)|enhance\s+your\s+limit|enhancement\s+on\s+your\s+card|annual\s+fee\s+waiver|welcome\s+benefit|zero\s+markup|lounge\s+access|complimentary\s+(?:lounge|membership|pass))\b""", RegexOption.IGNORE_CASE),
         // Cashback, Reward & Scratch Card Marketing
-        Regex("""\b(?:cashback\s+on\s+your|earn\s+(?:up\s+to\s+)?(?:cashback|rs|₹|inr)|win\s+(?:up\s+to\s+)?(?:cashback|rs|₹|inr)|won\s+a\s+(?:scratch|cashback|reward)|scratch\s+card|spin\s+to\s+win|lucky\s+draw|claim\s+(?:your\s+)?(?:cashback|reward|voucher)|rewards?\s+unlocked|exclusive\s+offer|special\s+offer|cashback\s+offer|stand\s+a\s+chance)\b""", RegexOption.IGNORE_CASE),
-        // Discount, Sale & Coupon Promos
-        Regex("""\b(?:flat\s+\d+%\s*off|\d+%\s*off|upto\s*₹|up to\s*rs|save\s+up\s+to|discount\s+on|use\s+code\b|coupon\s+code|voucher\s+inside|coupon\s+inside|deals\s+starting|festival\s+sale|mega\s+sale|best\s+deals?|hurry|don't\s+miss|limited\s+time|limited\s+period)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:cashback\s+on\s+your|cashback\s+up\s*to|cashback\s+upto|assured\s+cashback|earn\s+(?:up\s*to\s+|upto\s+)?(?:cashback|rs\.?|₹|inr)|win\s+(?:up\s*to\s+|upto\s+)?(?:cashback|rs\.?|₹|inr)|get\s+(?:flat\s+|up\s*to\s+|upto\s+)?(?:cashback|rs\.?|₹|inr)|won\s+a\s+(?:scratch|cashback|reward)|scratch\s+card|spin\s+to\s+win|lucky\s+draw|claim\s+(?:your\s+|now\b)?(?:cashback|reward|voucher|offer)?|rewards?\s+unlocked|reward\s+points?|bonus\s+points?|supercoins?|gift\s+(?:card|voucher)|wallet\s+bonus|exclusive\s+offer|exciting\s+offer|amazing\s+offer|special\s+offer|cashback\s+offer|stand\s+a\s+chance|unclaimed|waiting\s+for\s+you|bumper|jackpot)\b""", RegexOption.IGNORE_CASE),
+        // Discount, Sale & Coupon Promos (handles flat ₹500 off, flat 25% off, 15% cashback, enjoy Rs 300 off, etc.)
+        Regex("""(?:flat\s+(?:\d+\s*%|(?:rs\.?|₹|inr)\s*[\d,]+)|\b\d+\s*%\s*(?:off|discount|cashback|back)\b|\b(?:up\s*to|upto)\s*(?:rs\.?|₹|inr)\s*[\d,]+|\b(?:save|enjoy|grab|unlock|worth)\s+(?:flat\s+|up\s*to\s+|upto\s+)?(?:rs\.?|₹|inr)\s*[\d,]+|\b(?:starting\s+(?:at|from|@)|just|only)\s*(?:rs\.?|₹|inr)\s*[\d,]+)""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:instant\s+discount|extra\s+off|discount\s+on|discount\s+of|use\s+(?:promo\s+)?code\b|coupon\s+code|promo\s+code|voucher\s+inside|coupon\s+inside|deals\s+starting|deal\s+of\s+the\s+day|weekend\s+deal|festival\s+sale|festive\s+(?:sale|offer)|flash\s+sale|sale\s+is\s+live|mega\s+sale|best\s+deals?|hurry|don't\s+miss|miss\s+out|limited\s+time|limited\s+period|offer\s+valid|valid\s+till|expires\s+(?:today|tonight|soon)|ending\s+soon|t\s*&\s*c\s*(?:apply)?|free\s+delivery|when\s+you\s+spend|on\s+spends?\s+of|on\s+your\s+first|min(?:imum)?\s+(?:spend|order|txn))\b""", RegexOption.IGNORE_CASE),
         // Upcoming Bill Due & Bill Generation Notices (NOT yet paid)
         Regex("""\b(?:bill\s+generated|bill\s+is\s+generated|bill\s+of\s+(?:rs|₹|inr)|bill\s+due|bill\s+is\s+due|due\s+date\s+is|payment\s+due\s+of|due\s+on\b|pay\s+before\b|avoid\s+late\s+fee|statement\s+(?:is\s+)?ready|minimum\s+amount\s+due|total\s+amount\s+due|reminder:\s*pay)\b""", RegexOption.IGNORE_CASE),
         // Recharge, Plan Expiry & Data Pack Alerts
         Regex("""\b(?:recharge\s+with|recharge\s+now|recharge\s+of\s+(?:rs|₹|inr)|plan\s+expir(?:ed|ing|es)|pack\s+expir(?:ed|ing|es)|validity\s+expir(?:ed|ing|es)|daily\s+data\s+(?:pack\s+)?exhausted|100%\s+daily\s+data|quota\s+exhausted|unlimited\s+calls\s+and|topup\s+now)\b""", RegexOption.IGNORE_CASE),
-        // Referral Loops & Engagement
-        Regex("""\b(?:refer\s+(?:and\s+|&)?earn|refer\s+your\s+friend|invite\s+friend|rate\s+us|rate\s+our\s+app|update\s+available|new\s+features)\b""", RegexOption.IGNORE_CASE),
+        // Referral Loops, Engagement & Investment Ads
+        Regex("""\b(?:refer\s+(?:and\s+|&)?earn|refer\s+(?:your\s+)?friends?|invite\s+friends?|rate\s+us|rate\s+our\s+app|update\s+(?:available|app)|download\s+app|new\s+features|new\s+fund\s+offer|fd\s+rate|webinar|survey|open\s+account)\b""", RegexOption.IGNORE_CASE),
         // Call-to-action imperative marketing without actual debit/credit
-        Regex("""\b(?:click\s+here|tap\s+to\s+(?:claim|avail|apply|view|pay)|avail\s+(?:the\s+)?offer|complete\s+your\s+kyc\s+to)\b""", RegexOption.IGNORE_CASE)
+        Regex("""\b(?:click\s+here|know\s+more|check\s+eligibility|apply\s+now|avail\s+now|grab\s+now|shop\s+now|book\s+now|order\s+now|buy\s+now|invest\s+now|subscribe\s+now|activate\s+now|upgrade\s+now|unlock\s+now|tap\s+to\s+(?:claim|avail|apply|view|pay|unlock|know)|avail\s+(?:the\s+)?offer|complete\s+your\s+kyc\s+to|exclusive\s+for\s+you|just\s+for\s+you|only\s+for\s+you|congratulations|congrats)\b""", RegexOption.IGNORE_CASE)
     )
 
     private val UNSETTLED_REQUEST_MARKERS = listOf(
@@ -50,10 +51,14 @@ object NotificationTransactionGate {
 
     private val EXPLICIT_DEBIT_VERBS = listOf(
         "debited", "debit of", "is debited", "has been debited", "was debited",
-        "debited by", "debited with", "debited for", "debited from",
-        "paid to", "paid at", "paid for", "paid rs", "paid ₹", "paid inr",
-        "you paid", "payment successful", "successfully paid",
-        "spent on", "spent at", "spent rs", "spent ₹", "spent inr",
+        "debited by", "debited with", "debited for", "debited from", "debited towards",
+        "deducted", "deducted from", "is deducted", "was deducted", "has been deducted",
+        "utilized", "utilised", "used at", "used on", "used for",
+        "swiped", "swiped at", "swiped on", "billed", "settled",
+        "auto-debited", "auto debited", "auto debit", "nach", "ecs",
+        "paid to", "paid at", "paid for", "paid towards", "paid rs", "paid ₹", "paid inr",
+        "you paid", "payment successful", "successfully paid", "purchase of",
+        "spent on", "spent at", "spent via", "spent rs", "spent ₹", "spent inr",
         "sent to", "sent rs", "sent ₹", "sent inr", "money sent to",
         "transferred to", "transferred rs", "transferred inr", "transferred ₹",
         "withdrawn from", "withdrawal of", "cash withdrawal", "atm cash",
@@ -64,6 +69,7 @@ object NotificationTransactionGate {
     private val EXPLICIT_CREDIT_VERBS = listOf(
         "credited", "credit of", "is credited", "has been credited", "was credited",
         "credited with", "credited to", "credited by", "credited in", "inward credit",
+        "credited back", "settled to your", "reversed back",
         "received from", "received in", "received rs", "received ₹", "received inr",
         "recd rs", "recd ₹", "recd.", "rec'd rs", "rec'd ₹", "money received from", "payment received from",
         "you received", "you have received", "deposited to", "deposited in",
@@ -140,8 +146,9 @@ object NotificationTransactionGate {
             return Decision(Action.IGNORE, incorrect)
         }
 
-        if (!hasExplicitTx && !hasRef && parseResult.confidenceScore < 0.60f) {
-            return Decision(Action.IGNORE, "Low-confidence alert without UTR/reference or debit/credit verb")
+        val hasMaskedAccount = parseResult.accountEnding.isNotBlank()
+        if (!hasExplicitTx && !hasRef && !hasMaskedAccount) {
+            return Decision(Action.IGNORE, "No explicit debit/credit verb, UTR/reference, or masked account number")
         }
 
         if (isPromotionalCashbackWording(lower) && !hasExplicitCreditSettlement(lower)) {
@@ -183,26 +190,42 @@ object NotificationTransactionGate {
         // Uncompromising promotional markers that are NEVER actual bank debits or credits
         val strictPromos = listOf(
             "scratch card", "spin to win", "lucky draw", "win up to", "won a scratch",
-            "pre-approved", "preapproved", "personal loan", "instant loan", "apply now",
-            "eligible for loan", "discount on", "save up to", "use code", "coupon code",
-            "deals starting", "festival sale", "mega sale", "bill is due", "bill due",
+            "pre-approved", "preapproved", "pre-qualified", "prequalified", "personal loan",
+            "instant loan", "loan approved", "instant approval", "avail now",
+            "grab now", "shop now", "book now", "order now", "buy now",
+            "eligible for loan", "eligible for", "check eligibility",
+            "no cost emi", "no-cost emi",
+            "discount on", "instant discount", "extra off", "save up to", "save upto",
+            "use code", "coupon code", "promo code", "gift card", "gift voucher",
+            "deals starting", "festival sale", "flash sale",
+            "sale is live", "mega sale", "weekend deal", "bill is due", "bill due",
             "bill generated", "recharge with", "recharge now", "plan expires", "pack expired",
-            "data exhausted", "refer and earn", "refer your friend", "cashback on your next",
-            "earn cashback", "get cashback", "cashback offer", "claim your", "rewards unlocked"
+            "data exhausted", "refer and earn", "refer & earn", "refer your friend",
+            "refer friends", "invite friends", "cashback on your next", "cashback up to",
+            "cashback upto", "assured cashback", "earn cashback", "get cashback",
+            "win cashback", "cashback offer", "claim your", "rewards unlocked",
+            "when you spend", "on spends of", "min spend", "minimum spend",
+            "credited in 5 min", "credited instantly", "wallet bonus", "lounge access",
+            "zero markup", "lifetime free credit card", "limit increase"
         )
         if (strictPromos.any { lower.contains(it) }) {
             return true
         }
 
-        // Only permit through if there is an explicit settled bank account / card action
-        val hasSettledAccountDebitOrCredit = Regex("""\b(?:a\/c|account|acct|card)\b.*?\b(?:debited|credited)\b""").containsMatchIn(lower) ||
-            Regex("""\b(?:debited\s+from|credited\s+to|refund\s+credited)\b""").containsMatchIn(lower)
+        // Only permit through (e.g., alerts with footers like "Convert to EMI", "Earn reward points",
+        // "Know more", "Click here", "T&C apply") if there is an explicit settled account/card debit or credit.
+        val hasSettledAccountDebitOrCredit = Regex("""\b(?:a\/c|account|acct|card\s+(?:ending|xx|\*\*|x*\d{4}))\b.*?\b(?:debited|credited|deducted|spent|charged|withdrawn)\b""").containsMatchIn(lower) ||
+            Regex("""\b(?:debited|credited|deducted|spent|charged|withdrawn)\b.*?\b(?:a\/c|account|acct|card\s+(?:ending|xx|\*\*|x*\d{4}))\b""").containsMatchIn(lower) ||
+            Regex("""\b(?:debited\s+from|credited\s+to\s+(?:your\s+)?(?:a\/c|account|acct)|refund\s+credited|cashback\s+credited\s+to)\b""").containsMatchIn(lower)
 
         return !hasSettledAccountDebitOrCredit
     }
 
     private fun isPromotionalCashbackWording(lower: String): Boolean {
         return lower.contains("cashback on your next") ||
+            lower.contains("cashback up to") ||
+            lower.contains("cashback upto") ||
+            lower.contains("assured cashback") ||
             lower.contains("earn cashback") ||
             lower.contains("get cashback") ||
             lower.contains("cashback offer") ||
@@ -210,18 +233,22 @@ object NotificationTransactionGate {
             lower.contains("win cashback") ||
             lower.contains("claim cashback") ||
             lower.contains("cashback unlocked") ||
-            (lower.contains("cashback") && (lower.contains("next") || lower.contains("order") || lower.contains("offer")))
+            lower.contains("when you spend") ||
+            lower.contains("on spends of") ||
+            (lower.contains("cashback") && (lower.contains("next") || lower.contains("order") || lower.contains("offer") || lower.contains("upto") || lower.contains("up to") || lower.contains("t&c") || lower.contains("valid")))
     }
 
     private fun hasExplicitCreditSettlement(lower: String): Boolean {
-        return lower.contains("cashback credited") ||
-            lower.contains("cashback received") ||
+        return lower.contains("cashback credited to") ||
+            lower.contains("cashback received in") ||
             lower.contains("cashback of inr") ||
             lower.contains("cashback of rs") ||
             lower.contains("cashback of ₹") ||
             lower.contains("credited to your account") ||
+            lower.contains("credited to your a/c") ||
+            lower.contains("credited to a/c") ||
             lower.contains("credited to account") ||
-            lower.contains("has been credited")
+            lower.contains("has been credited to")
     }
 
     private fun isUnsettledPaymentRequest(lower: String): Boolean {

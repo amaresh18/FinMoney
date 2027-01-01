@@ -359,6 +359,7 @@ fun PremiumDashboardHeroHeader(
                             labelColor = IndGreenDark,
                             amountText = if (!isPrivacyVisible) "$currencySymbol••••"
                             else DashboardHeaderFormatter.formatCurrency(totalIncome, currencySymbol, includeDecimals = true),
+                            valueColor = IndGreenDark,
                             valueFontSize = statValueFontSize,
                             badgeColor = PremiumIncomeBadgeGreen,
                             badgeIcon = Icons.Filled.ArrowUpward,
@@ -371,14 +372,15 @@ fun PremiumDashboardHeroHeader(
                         )
                         HeroSummaryPillCard(
                             label = "Expenses",
-                            labelColor = IndTextSecondary,
+                            labelColor = IndRed,
                             amountText = if (!isPrivacyVisible) "$currencySymbol••••"
                             else DashboardHeaderFormatter.formatCurrency(totalExpenses, currencySymbol, includeDecimals = true),
+                            valueColor = IndRed,
                             valueFontSize = statValueFontSize,
                             badgeColor = PremiumExpenseBadgeCoral,
                             badgeIcon = Icons.Filled.ArrowDownward,
                             isSelected = activeLedgerTab == "DEBITS",
-                            selectedBorderColor = IndNavyHeader,
+                            selectedBorderColor = IndRed,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("dashboard_expense_summary_card"),
@@ -396,6 +398,7 @@ private fun HeroSummaryPillCard(
     label: String,
     labelColor: Color,
     amountText: String,
+    valueColor: Color = IndTextPrimary,
     valueFontSize: androidx.compose.ui.unit.TextUnit,
     badgeColor: Color,
     badgeIcon: ImageVector,
@@ -440,7 +443,7 @@ private fun HeroSummaryPillCard(
                     text = amountText,
                     fontSize = valueFontSize,
                     fontWeight = FontWeight.ExtraBold,
-                    color = IndTextPrimary,
+                    color = valueColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

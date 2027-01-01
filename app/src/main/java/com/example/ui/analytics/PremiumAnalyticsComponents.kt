@@ -515,16 +515,17 @@ fun AnalyticsSectionFilterBar(
                     color = if (isSelected) IndNavyHeader else Color.Transparent,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 42.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("analytics_filter_${tab.name}")
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 2.dp)) {
                         Text(
                             text = tab.label,
-                            style = MaterialTheme.typography.labelMedium,
+                            fontSize = 11.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                             color = if (isSelected) Color.White else IndTextSecondary,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -1015,7 +1016,11 @@ fun RankedCategoryRowCard(
                     }
 
                     CategoryIconBadge(
-                        categoryKey = category.categoryName,
+                        categoryKey = if (category.categoryKey.startsWith(com.example.ui.components.CUSTOM_CATEGORY_FILTER_PREFIX, ignoreCase = true)) {
+                            category.categoryName
+                        } else {
+                            category.categoryKey.ifBlank { category.categoryName }
+                        },
                         storedIconName = categorySummaryStoredIcon(category),
                         customColor = customCategoryTint(category.colorHex)
                     )

@@ -32,8 +32,17 @@ interface FinMoneyDao {
     @Query("UPDATE user_profiles SET isCurrentActive = 1, lastLoginAt = :now WHERE userId = :userId")
     suspend fun activateUserProfile(userId: String, now: Long = System.currentTimeMillis())
 
+    @Query("DELETE FROM user_profiles WHERE userId = :userId")
+    suspend fun deleteUserProfileById(userId: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdateUserProfile(profile: UserProfile): Long
+
+    @Transaction
+    suspend fun switchActiveUserProfile(profile: UserProfile) {
+        deactivateAllUserProfiles()
+        insertOrUpdateUserProfile(profile)
+    }
 
     // --- Salary Records ---
     @Query("SELECT * FROM salary_records WHERE ((:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId)) AND month = :month AND year = :year ORDER BY id DESC LIMIT 1")
@@ -332,6 +341,12 @@ interface FinMoneyDao {
     @Query("SELECT * FROM monthly_reconciliations WHERE cloudId = :cloudId AND cloudId != '' LIMIT 1")
     suspend fun getReconciliationByCloudId(cloudId: String): MonthlyReconciliation?
 
+    @Query("SELECT * FROM monthly_reconciliations WHERE ((:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId)) ORDER BY year DESC, month DESC, id DESC")
+    fun getAllReconciliations(userId: String = ""): Flow<List<MonthlyReconciliation>>
+
+    @Query("SELECT * FROM monthly_reconciliations WHERE ((:userId = '' AND (userId = '' OR userId = 'user_default')) OR (:userId != '' AND userId = :userId)) ORDER BY year DESC, month DESC, id DESC")
+    suspend fun getAllReconciliationsDirect(userId: String = ""): List<MonthlyReconciliation>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdateReconciliation(reconciliation: MonthlyReconciliation): Long
 
@@ -383,6 +398,15 @@ interface FinMoneyDao {
 
     @Query("UPDATE bank_transactions SET isConfirmed = :confirmed, status = :status WHERE id = :id")
     suspend fun updateBankTransactionStatus(id: Long, confirmed: Boolean, status: String)
+
+    @Query("UPDATE bank_transactions SET isConfirmed = :confirmed, status = :status, isDuplicate = :isDuplicate, duplicateReason = :duplicateReason WHERE id = :id")
+    suspend fun updateBankTransactionDuplicateState(
+        id: Long,
+        confirmed: Boolean,
+        status: String,
+        isDuplicate: Boolean,
+        duplicateReason: String?
+    )
 
     @Query("SELECT * FROM bank_transactions WHERE fingerprint = :fingerprint AND fingerprint != '' LIMIT 1")
     suspend fun getBankTransactionByFingerprint(fingerprint: String): BankTransactionRecord?

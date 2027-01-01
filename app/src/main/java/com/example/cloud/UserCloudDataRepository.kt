@@ -13,7 +13,7 @@ import kotlinx.coroutines.tasks.await
  */
 class UserCloudDataRepository(
     private val firestore: FirebaseFirestore = try {
-        FirebaseFirestore.getInstance("ai-studio-android-e20fef11-4f95-4b1d-be45-fa8c63567bfb")
+        FirebaseFirestore.getInstance(FirestoreCollections.DATABASE_ID)
     } catch (_: Exception) {
         FirebaseFirestore.getInstance()
     }
@@ -36,9 +36,9 @@ class UserCloudDataRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             val merge = SetOptions.merge()
-            firestore.collection("users").document(context.userId).set(payload, merge).await()
-            firestore.collection("users").document(context.userId)
-                .collection("account")
+            firestore.collection(FirestoreCollections.USERS).document(context.userId).set(payload, merge).await()
+            firestore.collection(FirestoreCollections.USERS).document(context.userId)
+                .collection(FirestoreCollections.ACCOUNT)
                 .document("profile")
                 .set(payload, merge)
                 .await()
@@ -64,7 +64,7 @@ class UserCloudDataRepository(
             enriched.putAll(context.ownerFields())
             enriched["cloudSyncedAt"] = System.currentTimeMillis()
             val merge = SetOptions.merge()
-            firestore.collection("users").document(context.userId)
+            firestore.collection(FirestoreCollections.USERS).document(context.userId)
                 .collection(subcollection)
                 .document(documentId)
                 .set(enriched, merge)
@@ -89,7 +89,7 @@ class UserCloudDataRepository(
             return Result.failure(IllegalStateException("Cloud sync requires a signed-in Firebase user."))
         }
         return try {
-            firestore.collection("users").document(context.userId)
+            firestore.collection(FirestoreCollections.USERS).document(context.userId)
                 .collection(subcollection)
                 .document(documentId)
                 .delete()
@@ -98,7 +98,7 @@ class UserCloudDataRepository(
                 "isDeleted" to true,
                 "deletedAt" to System.currentTimeMillis()
             )
-            firestore.collection("users").document(context.userId)
+            firestore.collection(FirestoreCollections.USERS).document(context.userId)
                 .collection(subcollection)
                 .document(documentId)
                 .set(tombstone, SetOptions.merge())
@@ -120,9 +120,9 @@ class UserCloudDataRepository(
             return Result.failure(IllegalArgumentException("Invalid inbox address"))
         }
         return try {
-            firestore.collection("loan_inbox_by_phone")
+            firestore.collection(FirestoreCollections.LOAN_INBOX_BY_PHONE)
                 .document(phone10)
-                .collection("items")
+                .collection(FirestoreCollections.ITEMS)
                 .document(documentId)
                 .set(data, SetOptions.merge())
                 .await()
@@ -136,9 +136,9 @@ class UserCloudDataRepository(
     suspend fun deletePhoneInboxItem(phone10: String, documentId: String): Result<Unit> {
         if (phone10.length != 10 || documentId.isBlank()) return Result.success(Unit)
         return try {
-            firestore.collection("loan_inbox_by_phone")
+            firestore.collection(FirestoreCollections.LOAN_INBOX_BY_PHONE)
                 .document(phone10)
-                .collection("items")
+                .collection(FirestoreCollections.ITEMS)
                 .document(documentId)
                 .delete()
                 .await()
@@ -152,7 +152,7 @@ class UserCloudDataRepository(
     suspend fun listUserSubcollection(userId: String, subcollection: String): List<Pair<String, Map<String, Any?>>> {
         if (userId.isBlank()) return emptyList()
         return try {
-            val snap = firestore.collection("users").document(userId)
+            val snap = firestore.collection(FirestoreCollections.USERS).document(userId)
                 .collection(subcollection)
                 .get()
                 .await()
@@ -166,9 +166,9 @@ class UserCloudDataRepository(
     suspend fun listPhoneInbox(phone10: String): List<Map<String, Any?>> {
         if (phone10.length != 10) return emptyList()
         return try {
-            val snap = firestore.collection("loan_inbox_by_phone")
+            val snap = firestore.collection(FirestoreCollections.LOAN_INBOX_BY_PHONE)
                 .document(phone10)
-                .collection("items")
+                .collection(FirestoreCollections.ITEMS)
                 .get()
                 .await()
             snap.documents.map { doc ->
@@ -185,9 +185,9 @@ class UserCloudDataRepository(
     fun observePhoneInbox(phone10: String, onUpdate: () -> Unit): ListenerRegistration? {
         if (phone10.length != 10) return null
         return try {
-            firestore.collection("loan_inbox_by_phone")
+            firestore.collection(FirestoreCollections.LOAN_INBOX_BY_PHONE)
                 .document(phone10)
-                .collection("items")
+                .collection(FirestoreCollections.ITEMS)
                 .addSnapshotListener { snap, error ->
                     if (error != null) {
                         Log.w(TAG, "Phone inbox listener error: ${error.message}")
@@ -200,6 +200,77 @@ class UserCloudDataRepository(
         } catch (e: Exception) {
             Log.w(TAG, "Unable to attach phone inbox listener: ${e.message}")
             null
+        }
+    }
+
+    suspend fun deleteAllUserCloudData(uid: String): Result<Unit> {
+        if (uid.isBlank()) return Result.success(Unit)
+        return try {
+            val userSubcollections = listOf(
+                FirestoreCollections.ACCOUNT,
+                FirestoreCollections.SALARY_RECORDS,
+                FirestoreCollections.DEBIT_ITEMS,
+                FirestoreCollections.EXPENSES,
+                FirestoreCollections.INCOME_RECORDS,
+                FirestoreCollections.INCOMES,
+                FirestoreCollections.CUSTOM_CATEGORIES,
+                FirestoreCollections.LOANS,
+                FirestoreCollections.NOTIFICATIONS,
+                FirestoreCollections.BANK_TRANSACTIONS,
+                FirestoreCollections.CHIT_GROUPS,
+                FirestoreCollections.CHITS
+            )
+            val userRef = firestore.collection(FirestoreCollections.USERS).document(uid)
+            for (sub in userSubcollections) {
+                try {
+                    val snap = userRef.collection(sub).get().await()
+                    for (doc in snap.documents) {
+                        doc.reference.delete().await()
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed clearing subcollection $sub during account deletion: ${e.message}")
+                }
+            }
+            val legacyOwnedCollections = listOf(
+                FirestoreCollections.LOANS,
+                FirestoreCollections.NOTIFICATIONS,
+                FirestoreCollections.DEBIT_ITEMS,
+                FirestoreCollections.EXPENSES,
+                FirestoreCollections.INCOME_RECORDS,
+                FirestoreCollections.INCOMES,
+                FirestoreCollections.SALARY_RECORDS,
+                FirestoreCollections.CUSTOM_CATEGORIES,
+                FirestoreCollections.BANK_TRANSACTIONS
+            )
+            for (col in legacyOwnedCollections) {
+                try {
+                    val snap = firestore.collection(col).whereEqualTo("userId", uid).get().await()
+                    for (doc in snap.documents) {
+                        doc.reference.delete().await()
+                    }
+                } catch (_: Exception) {}
+            }
+            try {
+                firestore.collection(FirestoreCollections.CHITS)
+                    .whereEqualTo("managerUid", uid)
+                    .get()
+                    .await()
+                    .documents
+                    .forEach { it.reference.delete().await() }
+            } catch (_: Exception) {}
+            try {
+                firestore.collection(FirestoreCollections.IDENTITY_REGISTRY)
+                    .document(FirestoreCollections.USERS)
+                    .collection(FirestoreCollections.ENTRIES)
+                    .document(uid)
+                    .delete()
+                    .await()
+            } catch (_: Exception) {}
+            userRef.delete().await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.w(TAG, "Cloud account deletion failed: ${e.message}")
+            Result.failure(e)
         }
     }
 

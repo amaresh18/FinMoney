@@ -638,6 +638,11 @@ object Merchant247Validators {
                             regex = spec.regex
                         )
                         "${spec.paramName} must be in ${resolved.dateFormatPattern.uppercase(Locale.US)} format (e.g. $sample, $minLen characters)."
+                    } else if (BbpsCatalogOrganizer.isFirstPremiumBiller(billerName) ||
+                        ((spec.paramName.contains("application", ignoreCase = true) ||
+                            spec.paramName.contains("proposal", ignoreCase = true)) && value.length >= 6)
+                    ) {
+                        "${spec.paramName} must be at least $minLen characters. Paying an existing Policy Number ($value)? Switch to the Renewal biller above."
                     } else {
                         "${spec.paramName} must be at least $minLen characters."
                     }
@@ -649,7 +654,11 @@ object Merchant247Validators {
                 }
             }
             spec.regex?.takeIf { it.isNotBlank() }?.let { pattern ->
-                val matched = runCatching { Regex(pattern).matches(value) }.getOrDefault(true)
+                val regex = runCatching { Regex(pattern) }.getOrNull()
+                val matched = regex?.let { rx ->
+                    rx.matches(value) ||
+                        (resolved.controlType == BbpsFieldControlType.ALPHANUMERIC_ID && rx.matches(value.uppercase(Locale.US)))
+                } ?: true
                 if (!matched) {
                     return if (resolved.controlType == BbpsFieldControlType.DATE) {
                         val sample = BbpsFieldCatalog.formatDateForPattern(

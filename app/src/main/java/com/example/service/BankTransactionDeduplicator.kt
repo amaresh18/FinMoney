@@ -44,6 +44,8 @@ object BankTransactionDeduplicator {
     const val RAPID_BROADCAST_WINDOW_MS = 180_000L     // 3 minutes (SMS + Push dual alert window)
     /** One real payment often arrives as SMS + UPI app + carrier retry with different refs/banks. */
     const val SAME_PAYMENT_BURST_MS = 120_000L
+    /** Biller/UPI confirmation push/SMS often trails bank SMS by several minutes with different merchant wording. */
+    const val BILLER_CONFIRMATION_WINDOW_MS = 30 * 60_000L
     const val REPEAT_SUSPICION_WINDOW_MS = 3_600_000L   // 1 hour (Suspicious repeat without UTR)
     const val DEDUPLICATION_MAX_AGE_MS = 86_400_000L * 2 // 48 hours
 
@@ -76,12 +78,14 @@ object BankTransactionDeduplicator {
     }
 
     /**
-     * Checks if a new parsed transaction is a duplicate against recent database records and confirmed debits.
+     * Checks if a new parsed transaction is a duplicate against recent database records, confirmed debits, and income.
      */
     fun evaluate(
         newTx: ParsedBankTransaction,
         existingRecords: List<BankTransactionRecord>,
-        existingDebits: List<DebitItem> = emptyList()
+        existingDebits: List<DebitItem> = emptyList(),
+        existingIncomeSources: List<com.example.data.model.IncomeSource> = emptyList(),
+        isSecondaryConfirmation: Boolean = false
     ): DeduplicationResult {
         val newRef = cleanReference(newTx.referenceNumber)
         val newFingerprint = computeFingerprint(
@@ -101,7 +105,9 @@ object BankTransactionDeduplicator {
 
             // SCENARIO 1: REJECTED TRANSACTION PRESERVATION
             // If user previously rejected this exact transaction, never re-ingest or re-alert
-            if (existing.status.equals("REJECTED", ignoreCase = true)) {
+            if (existing.status.equals("REJECTED", ignoreCase = true) ||
+                existing.status.equals("DUPLICATE", ignoreCase = true)
+            ) {
                 val isFingerprintMatch = existing.fingerprint.isNotBlank() && existing.fingerprint == newFingerprint
                 val isRefMatch = newRef.isNotBlank() && cleanReference(existing.referenceNumber) == newRef
                 val isRapidMatch = isBankMatch(newTx.bankName, existing.bankName) &&
@@ -112,7 +118,7 @@ object BankTransactionDeduplicator {
                     return DeduplicationResult(
                         isDuplicate = true,
                         confidence = DuplicateConfidence.REJECTED_TX_DISCARD,
-                        reason = "Discarded: Transaction was previously rejected by user.",
+                        reason = "Discarded: Transaction was previously rejected or flagged as duplicate.",
                         matchedTxId = existing.id
                     )
                 }
@@ -167,7 +173,20 @@ object BankTransactionDeduplicator {
                 )
             }
 
-            // SCENARIO 6: Different UTRs outside the burst window are separate payments
+            // SCENARIO 5c: Secondary biller/wallet confirmation paired with a bank/card alert (30-min window)
+            if (isSameAmount && timeDiff <= BILLER_CONFIRMATION_WINDOW_MS) {
+                val existingLooksSecondary = looksLikeSecondaryConfirmationText(existing.originalText, existing.bankName)
+                if (isSecondaryConfirmation || existingLooksSecondary) {
+                    return DeduplicationResult(
+                        isDuplicate = true,
+                        confidence = DuplicateConfidence.RAPID_BROADCAST_MATCH,
+                        reason = "Duplicate biller/app confirmation: ₹${"%,.0f".format(newTx.amount)} already captured from ${existing.bankName}.",
+                        matchedTxId = existing.id
+                    )
+                }
+            }
+
+            // SCENARIO 6: Different UTRs outside the burst/secondary window are separate payments
             if (newRef.isNotBlank() && existingRef.isNotBlank() && !newRef.equals(existingRef, ignoreCase = true)) {
                 continue
             }
@@ -220,28 +239,194 @@ object BankTransactionDeduplicator {
                     return DeduplicationResult(
                         isDuplicate = true,
                         confidence = DuplicateConfidence.ALREADY_RECORDED_DEBIT,
-                        reason = "Duplicate: Transaction with Reference/UTR $newRef is already recorded as confirmed expense '${debit.title}'.",
+                        reason = "Duplicate: Transaction with Reference/UTR $newRef is already recorded as expense '${debit.title}'.",
                         matchedTxId = debit.id
                     )
                 }
 
-                // If reference number is absent: check same amount and merchant within 3 minutes
                 val isSameAmount = abs(debit.amount - newTx.amount) < 0.01
-                if (isSameAmount && newRef.isBlank()) {
-                    val debitTime = debit.createdAt.takeIf { it > 0 } ?: debit.dueDate ?: 0L
-                    if (debitTime > 0) {
+                if (isSameAmount && debit.isPaid) {
+                    val debitTime = debit.paidDateTimestamp?.takeIf { it > 0L }
+                        ?: debit.createdAt.takeIf { it > 0L }
+                        ?: debit.dueDate ?: 0L
+                    if (debitTime > 0L) {
                         val timeDiff = abs(newTx.timestamp - debitTime)
-                        if (timeDiff <= RAPID_BROADCAST_WINDOW_MS) {
-                            val merchant = newTx.merchantOrParty.ifBlank { newTx.bankName }
-                            if (debit.title.contains(merchant, ignoreCase = true) || merchant.contains(debit.title, ignoreCase = true)) {
-                                return DeduplicationResult(
-                                    isDuplicate = true,
-                                    confidence = DuplicateConfidence.ALREADY_RECORDED_DEBIT,
-                                    reason = "Duplicate: Expense for ₹${"%,.0f".format(newTx.amount)} already confirmed as '${debit.title}'.",
-                                    matchedTxId = debit.id
-                                )
-                            }
+                        val merchant = newTx.merchantOrParty.ifBlank { newTx.bankName }
+                        val sameParty = isMerchantOverlap(debit.title, merchant) || isMerchantOverlap(debit.notes, merchant)
+                        val withinBurst = newRef.isBlank() && timeDiff <= RAPID_BROADCAST_WINDOW_MS
+                        val withinSecondary = timeDiff <= BILLER_CONFIRMATION_WINDOW_MS && (isSecondaryConfirmation || sameParty)
+                        if (withinBurst && (sameParty || timeDiff <= SAME_PAYMENT_BURST_MS)) {
+                            return DeduplicationResult(
+                                isDuplicate = true,
+                                confidence = DuplicateConfidence.ALREADY_RECORDED_DEBIT,
+                                reason = "Duplicate: Expense for ₹${"%,.0f".format(newTx.amount)} already recorded as '${debit.title}'.",
+                                matchedTxId = debit.id
+                            )
                         }
+                        if (withinSecondary && sameParty) {
+                            return DeduplicationResult(
+                                isDuplicate = true,
+                                confidence = DuplicateConfidence.ALREADY_RECORDED_DEBIT,
+                                reason = "Duplicate biller/app confirmation: ₹${"%,.0f".format(newTx.amount)} already confirmed as '${debit.title}'.",
+                                matchedTxId = debit.id
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Cross-table check against already confirmed income entries
+        if (newTx.type == BankTxType.CREDIT && existingIncomeSources.isNotEmpty()) {
+            for (inc in existingIncomeSources) {
+                val incTs = inc.receivedDateTimestamp ?: 0L
+                if (abs(inc.amount - newTx.amount) >= 0.01 || incTs <= 0L) continue
+                val timeDiff = abs(newTx.timestamp - incTs)
+                val merchant = newTx.merchantOrParty.ifBlank { newTx.bankName }
+                if (timeDiff <= SAME_PAYMENT_BURST_MS ||
+                    (timeDiff <= BILLER_CONFIRMATION_WINDOW_MS && (isSecondaryConfirmation || isMerchantOverlap(inc.name, merchant)))
+                ) {
+                    return DeduplicationResult(
+                        isDuplicate = true,
+                        confidence = DuplicateConfidence.ALREADY_RECORDED_DEBIT,
+                        reason = "Duplicate: Income of ₹${"%,.0f".format(newTx.amount)} already recorded as '${inc.name}'.",
+                        matchedTxId = null
+                    )
+                }
+            }
+        }
+
+        return DeduplicationResult(
+            isDuplicate = false,
+            confidence = DuplicateConfidence.UNIQUE,
+            reason = "Unique transaction"
+        )
+    }
+
+    /**
+     * Final approval-time duplicate guard shared across System Notification "Approve" and In-App "Approve".
+     * Prevents double-counting when two separate alerts (e.g. bank SMS + delayed biller alert) slipped into Pending.
+     */
+    fun evaluateApprovalDuplicate(
+        tx: BankTransactionRecord,
+        ledgerToken: String,
+        existingBankTransactions: List<BankTransactionRecord>,
+        existingDebits: List<DebitItem>,
+        existingIncomeSources: List<com.example.data.model.IncomeSource>,
+        isSecondaryConfirmation: Boolean = false
+    ): DeduplicationResult {
+        val txRef = cleanReference(tx.referenceNumber)
+        val txType = if (tx.type.equals("CREDIT", ignoreCase = true)) BankTxType.CREDIT else BankTxType.DEBIT
+        val txSecondary = isSecondaryConfirmation || looksLikeSecondaryConfirmationText(tx.originalText, tx.bankName)
+
+        // 1. Check already approved bank_transactions (excluding this exact record)
+        for (other in existingBankTransactions) {
+            if (other.id == tx.id) continue
+            if (!other.isConfirmed && !other.status.equals("APPROVED", ignoreCase = true)) continue
+            if (!other.status.equals("APPROVED", ignoreCase = true)) continue
+
+            val otherType = if (other.type.equals("CREDIT", ignoreCase = true)) BankTxType.CREDIT else BankTxType.DEBIT
+            if (otherType != txType) continue
+
+            if (tx.accountNumberLast4.isNotBlank() &&
+                other.accountNumberLast4.isNotBlank() &&
+                !tx.accountNumberLast4.equals(other.accountNumberLast4, ignoreCase = true)
+            ) {
+                continue
+            }
+
+            if (abs(other.amount - tx.amount) >= 0.01) continue
+
+            val otherRef = cleanReference(other.referenceNumber)
+            if (txRef.isNotBlank() && otherRef.isNotBlank() && txRef.equals(otherRef, ignoreCase = true)) {
+                return DeduplicationResult(
+                    isDuplicate = true,
+                    confidence = DuplicateConfidence.EXACT_REF_MATCH,
+                    reason = "UTR $txRef already approved from ${other.bankName}.",
+                    matchedTxId = other.id
+                )
+            }
+
+            val timeDiff = abs(tx.timestamp - other.timestamp)
+            val otherSecondary = looksLikeSecondaryConfirmationText(other.originalText, other.bankName)
+            val sameParty = isMerchantOverlap(other.merchant, tx.merchant) || isBankMatch(other.bankName, tx.bankName)
+            if (timeDiff <= RAPID_BROADCAST_WINDOW_MS ||
+                (timeDiff <= BILLER_CONFIRMATION_WINDOW_MS && (txSecondary || otherSecondary || sameParty))
+            ) {
+                val label = other.merchant.ifBlank { other.bankName }
+                return DeduplicationResult(
+                    isDuplicate = true,
+                    confidence = DuplicateConfidence.ALREADY_RECORDED_DEBIT,
+                    reason = "₹${"%,.0f".format(tx.amount)} already approved from '$label'.",
+                    matchedTxId = other.id
+                )
+            }
+        }
+
+        // 2. Check saved DebitItem rows for DEBIT transactions
+        if (txType == BankTxType.DEBIT) {
+            for (debit in existingDebits) {
+                if (debit.notes.contains(ledgerToken)) {
+                    return DeduplicationResult(
+                        isDuplicate = true,
+                        confidence = DuplicateConfidence.EXACT_FINGERPRINT_MATCH,
+                        reason = "Expense already recorded as '${debit.title}'.",
+                        matchedTxId = debit.id
+                    )
+                }
+                if (txRef.isNotBlank() && debit.notes.contains(txRef, ignoreCase = true)) {
+                    return DeduplicationResult(
+                        isDuplicate = true,
+                        confidence = DuplicateConfidence.EXACT_REF_MATCH,
+                        reason = "UTR $txRef already recorded under '${debit.title}'.",
+                        matchedTxId = debit.id
+                    )
+                }
+                if (abs(debit.amount - tx.amount) < 0.01 && debit.isPaid) {
+                    val debitTime = debit.paidDateTimestamp?.takeIf { it > 0L }
+                        ?: debit.createdAt.takeIf { it > 0L }
+                        ?: debit.dueDate ?: 0L
+                    if (debitTime > 0L) {
+                        val timeDiff = abs(tx.timestamp - debitTime)
+                        val sameParty = isMerchantOverlap(debit.title, tx.merchant.ifBlank { tx.bankName }) ||
+                            isMerchantOverlap(debit.notes, tx.merchant.ifBlank { tx.bankName })
+                        if (timeDiff <= SAME_PAYMENT_BURST_MS ||
+                            (timeDiff <= BILLER_CONFIRMATION_WINDOW_MS && (txSecondary || sameParty))
+                        ) {
+                            return DeduplicationResult(
+                                isDuplicate = true,
+                                confidence = DuplicateConfidence.ALREADY_RECORDED_DEBIT,
+                                reason = "₹${"%,.0f".format(tx.amount)} already recorded as '${debit.title}'.",
+                                matchedTxId = debit.id
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            // 3. Check saved IncomeSource rows for CREDIT transactions
+            for (inc in existingIncomeSources) {
+                if (inc.id == ledgerToken) {
+                    return DeduplicationResult(
+                        isDuplicate = true,
+                        confidence = DuplicateConfidence.EXACT_FINGERPRINT_MATCH,
+                        reason = "Income already recorded as '${inc.name}'.",
+                        matchedTxId = null
+                    )
+                }
+                val incTs = inc.receivedDateTimestamp ?: 0L
+                if (abs(inc.amount - tx.amount) < 0.01 && incTs > 0L) {
+                    val timeDiff = abs(tx.timestamp - incTs)
+                    val sameParty = isMerchantOverlap(inc.name, tx.merchant.ifBlank { tx.bankName })
+                    if (timeDiff <= SAME_PAYMENT_BURST_MS ||
+                        (timeDiff <= BILLER_CONFIRMATION_WINDOW_MS && (txSecondary || sameParty))
+                    ) {
+                        return DeduplicationResult(
+                            isDuplicate = true,
+                            confidence = DuplicateConfidence.ALREADY_RECORDED_DEBIT,
+                            reason = "₹${"%,.0f".format(tx.amount)} already recorded as '${inc.name}'.",
+                            matchedTxId = null
+                        )
                     }
                 }
             }
@@ -252,6 +437,27 @@ object BankTransactionDeduplicator {
             confidence = DuplicateConfidence.UNIQUE,
             reason = "Unique transaction"
         )
+    }
+
+    fun looksLikeSecondaryConfirmationText(rawText: String, bankOrSender: String): Boolean {
+        val lower = "$bankOrSender $rawText".lowercase(Locale.ROOT)
+        val hasPrimaryBankLedger = (lower.contains("a/c") || lower.contains("acct") || lower.contains("account")) &&
+            (lower.contains("debited") || lower.contains("credited") || lower.contains("withdrawn") || lower.contains("deposited"))
+        if (hasPrimaryBankLedger) return false
+        return lower.contains("bill payment") ||
+            lower.contains("payment successful") ||
+            lower.contains("payment confirmed") ||
+            lower.contains("payment received") ||
+            lower.contains("successfully paid") ||
+            lower.contains("you paid") ||
+            lower.contains("paid via upi") ||
+            lower.contains("paid using") ||
+            lower.contains("bbps") ||
+            lower.contains("billdesk") ||
+            lower.contains("google pay") ||
+            lower.contains("phonepe") ||
+            lower.contains("paytm") ||
+            Regex("""\bcred\b""").containsMatchIn(lower)
     }
 
     fun cleanReference(ref: String): String {
@@ -270,9 +476,17 @@ object BankTransactionDeduplicator {
     }
 
     private fun isBankMatch(bankA: String, bankB: String): Boolean {
+        if (bankA.isBlank() || bankB.isBlank()) return false
         if (bankA.equals(bankB, ignoreCase = true)) return true
         val a = bankA.lowercase(Locale.ROOT)
         val b = bankB.lowercase(Locale.ROOT)
         return a.contains(b) || b.contains(a)
+    }
+
+    private fun isMerchantOverlap(a: String, b: String): Boolean {
+        val ca = a.trim().lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+        val cb = b.trim().lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+        if (ca.length < 3 || cb.length < 3) return false
+        return ca.contains(cb) || cb.contains(ca)
     }
 }

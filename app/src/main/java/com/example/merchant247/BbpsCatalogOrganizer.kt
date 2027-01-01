@@ -107,8 +107,12 @@ object BbpsCatalogOrganizer {
 
         // Major Insurance
         "life insurance corporation" to 10, "lic of india" to 10, "lic " to 10,
+        "icici prudential" to 11, "hdfc life" to 12, "sbi life" to 13,
+        "kotak life" to 14, "aditya birla" to 14,
         "max life" to 15, "bajaj allianz" to 16, "tata aia" to 17, "star health" to 18,
         "care health" to 19, "niva bupa" to 20, "new india assurance" to 21,
+        "pnb metlife" to 22, "canara hsbc" to 22, "reliance nippon" to 23,
+        "acko" to 24, "go digit" to 25, "shriram life" to 26,
 
         // Major Water Boards & OTT
         "delhi jal" to 12, "bwssb" to 13, "hmwssb" to 14, "hyderabad metropolitan water" to 14,
@@ -123,6 +127,73 @@ object BbpsCatalogOrganizer {
         "nidhi", "samiti", "parishad", "cantonment", "nagarpalika", "nagar palika",
         "municipal council", "local cable", "pathlab", "hospital", "clinic"
     )
+
+    /**
+     * Adjusts score within the same insurer/brand so everyday Renewal / Regular bills
+     * appear ahead of First Premium / New Policy proposal billers.
+     */
+    private fun variantPriorityDelta(hayLower: String): Int = when {
+        hayLower.contains("renewal") || hayLower.contains("regular premium") -> -2
+        hayLower.contains("first premium") ||
+            hayLower.contains("new business") ||
+            hayLower.contains("new policy") ||
+            hayLower.contains("proposal") -> 10
+        else -> 0
+    }
+
+    /**
+     * Returns a short distinguishing tag when an insurer or lender exposes separate BBPS billers
+     * for different payment stages (e.g. Renewal vs First Premium).
+     */
+    fun billerVariantBadge(billerName: String): String? {
+        val lower = billerName.trim().lowercase()
+        return when {
+            lower.contains("renewal") -> "Renewal"
+            lower.contains("first premium") ||
+                lower.contains("new business") ||
+                lower.contains("new policy") ||
+                lower.contains("proposal") -> "1st Premium"
+            else -> null
+        }
+    }
+
+    fun isFirstPremiumBiller(billerName: String): Boolean {
+        val lower = billerName.trim().lowercase()
+        return lower.contains("first premium") ||
+            lower.contains("new business") ||
+            lower.contains("new policy") ||
+            lower.contains("proposal")
+    }
+
+    /**
+     * Finds the matching Renewal biller for a selected First Premium / New Policy biller
+     * from the loaded category/search list so users can switch with a single tap.
+     */
+    fun findRenewalCounterpart(selected: BbpsBiller, billers: List<BbpsBiller>): BbpsBiller? {
+        if (!isFirstPremiumBiller(selected.billerName)) return null
+        val normalizedPrefix = selected.billerName
+            .lowercase()
+            .replace("first premium", "")
+            .replace("new business", "")
+            .replace("new policy", "")
+            .replace("proposal", "")
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
+        val significantTokens = normalizedPrefix.split(" ")
+            .filter { it.length >= 3 && it !in setOf("life", "insurance", "general", "ltd", "limited", "india") }
+        val renewalCandidates = billers.filter { candidate ->
+            !candidate.billerId.equals(selected.billerId, ignoreCase = true) &&
+                candidate.billerName.contains("renewal", ignoreCase = true)
+        }
+        if (renewalCandidates.isEmpty()) return null
+        return renewalCandidates.firstOrNull { candidate ->
+            val candLower = candidate.billerName.lowercase()
+            significantTokens.isNotEmpty() && significantTokens.all { tok -> candLower.contains(tok) }
+        } ?: renewalCandidates.firstOrNull { candidate ->
+            val firstToken = significantTokens.firstOrNull() ?: return@firstOrNull false
+            candidate.billerName.contains(firstToken, ignoreCase = true)
+        }
+    }
 
     fun categoryRank(name: String, slug: String = ""): Pair<Int, BbpsCategoryTier> {
         val hay = "${name.trim()} ${slug.trim()}".lowercase()
@@ -155,6 +226,7 @@ object BbpsCatalogOrganizer {
 
         val hay = "${biller.billerName} ${biller.billerId}".lowercase()
         val cov = biller.coverage.trim().uppercase()
+        val variantDelta = variantPriorityDelta(hay)
 
         // Check major/popular national & flagship state billers first
         var bestPopularScore: Int? = null
@@ -167,25 +239,25 @@ object BbpsCatalogOrganizer {
         }
         if (bestPopularScore != null) {
             // Demote obvious rare sub-entities (e.g., a tiny cooperative with "bank" in its name) only if not matched explicitly
-            return RankedBbpsBiller(biller, BbpsBillerTier.POPULAR, bestPopularScore)
+            return RankedBbpsBiller(biller, BbpsBillerTier.POPULAR, bestPopularScore * 10 + variantDelta)
         }
 
         // Explicitly rare/niche billers go to the bottom tier
         if (RARE_BILLER_HINTS.any { hint -> hay.contains(hint) }) {
-            return RankedBbpsBiller(biller, BbpsBillerTier.RARE, 800)
+            return RankedBbpsBiller(biller, BbpsBillerTier.RARE, 8000 + variantDelta)
         }
 
         // Pan-India billers are generally more broadly useful than hyper-local ones
         if (cov == "IND" || cov == "INDIA" || cov == "PAN INDIA" || cov == "ALL INDIA") {
-            return RankedBbpsBiller(biller, BbpsBillerTier.STANDARD, 200)
+            return RankedBbpsBiller(biller, BbpsBillerTier.STANDARD, 2000 + variantDelta)
         }
 
         // State/city billers sit above rare/unclassified ones
         if (cov.isNotBlank()) {
-            return RankedBbpsBiller(biller, BbpsBillerTier.STANDARD, 400)
+            return RankedBbpsBiller(biller, BbpsBillerTier.STANDARD, 4000 + variantDelta)
         }
 
-        return RankedBbpsBiller(biller, BbpsBillerTier.RARE, 900)
+        return RankedBbpsBiller(biller, BbpsBillerTier.RARE, 9000 + variantDelta)
     }
 
     /**

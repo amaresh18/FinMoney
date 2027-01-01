@@ -45,7 +45,7 @@ object SleekTxTokens {
     val MutedSlate = Color(0xFF94A3B8)
     val SectionHeaderSlate = Color(0xFF64748B)
 
-    val ExpenseAmountInk = Color(0xFF0F172A)
+    val ExpenseAmountInk = Color(0xFFDC2626)
     val IncomeAmountEmerald = Color(0xFF059669)
     val FailedAmountRose = Color(0xFFDC2626)
 
@@ -177,7 +177,8 @@ fun SleekTransactionIconDisc(
 fun SleekTransactionStatusPill(
     label: String,
     tone: SleekTxStatusTone,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     Surface(
         modifier = modifier,
@@ -185,21 +186,25 @@ fun SleekTransactionStatusPill(
         color = tone.bg
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.5.dp),
+            modifier = Modifier.padding(
+                horizontal = if (compact) 7.dp else 9.dp,
+                vertical = if (compact) 2.dp else 3.5.dp
+            ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 5.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(6.dp)
+                    .size(if (compact) 5.dp else 6.dp)
                     .clip(CircleShape)
                     .background(tone.dot)
             )
             Text(
                 text = label.uppercase(),
-                fontSize = 10.sp,
+                fontSize = if (compact) 9.sp else 10.sp,
+                lineHeight = if (compact) 11.sp else 13.sp,
                 fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 0.45.sp,
+                letterSpacing = if (compact) 0.35.sp else 0.45.sp,
                 color = tone.text,
                 maxLines = 1,
                 softWrap = false

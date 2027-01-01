@@ -208,8 +208,8 @@ private fun AuditLogItemCard(log: UserActionAuditLog, onCopyRaw: (String) -> Uni
                 Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFF1F5F9), modifier = Modifier.fillMaxWidth()) {
                     Row(modifier = Modifier.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(log.originalMessage.trim(), fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF1E293B), modifier = Modifier.weight(1f))
-                        IconButton(onClick = { onCopyRaw(log.originalMessage) }, modifier = Modifier.size(24.dp)) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = Color(0xFF64748B), modifier = Modifier.size(12.dp))
+                        IconButton(onClick = { onCopyRaw(log.originalMessage) }) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = Color(0xFF64748B), modifier = Modifier.size(16.dp))
                         }
                     }
                 }

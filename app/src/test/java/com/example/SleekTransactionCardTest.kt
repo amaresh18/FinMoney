@@ -1,11 +1,32 @@
 package com.example
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.model.BankTransactionRecord
 import com.example.data.model.DebitItem
 import com.example.data.model.IncomeSource
@@ -319,5 +340,245 @@ class SleekTransactionCardTest {
         composeRule.onNodeWithTag("reject_tx_401").performClick()
         assertTrue(approved)
         assertTrue(rejected)
+    }
+
+    @Test
+    fun lentBorrowPhoneVerificationGate_compactHeight_keepsVerifyButtonDisplayedAndClickable() {
+        var verifyClicked = false
+        var backClicked = false
+
+        composeRule.setContent {
+            FinMoneyTheme {
+                androidx.compose.foundation.layout.Box(
+                    modifier = androidx.compose.ui.Modifier
+                        .height(480.dp)
+                ) {
+                    com.example.ui.screens.LentBorrowPhoneVerificationGate(
+                        onBack = { backClicked = true },
+                        onVerifyClicked = { verifyClicked = true }
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("gate_verify_phone_button").assertIsDisplayed()
+        composeRule.onNodeWithText("Verify Mobile Number with OTP").assertIsDisplayed()
+        composeRule.onNodeWithTag("gate_verify_phone_button").performClick()
+        composeRule.onNodeWithTag("gate_return_dashboard_button").performClick()
+
+        assertTrue(verifyClicked)
+        assertTrue(backClicked)
+    }
+
+    @Test
+    fun hugeAmount_inBoundedCategoryRow_preservesHorizontalTitleLayout() {
+        var titleLineCount = 0
+        var titleWidthPx = 0
+        var amountWidthPx = 0
+
+        composeRule.setContent {
+            FinMoneyTheme {
+                BoxWithConstraints(
+                    modifier = Modifier.width(360.dp)
+                ) {
+                    val maxAmountWidth = (maxWidth * 0.40f).coerceAtLeast(88.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "General",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = {
+                                titleLineCount = it.lineCount
+                                titleWidthPx = it.size.width
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            modifier = Modifier.widthIn(max = maxAmountWidth)
+                        ) {
+                            com.example.ui.components.AutoSizeAmountText(
+                                text = "₹1,462,185,177,096",
+                                color = Color.Black,
+                                baseFontSize = 15.5.sp,
+                                minFontSize = 10.sp,
+                                modifier = Modifier.onSizeChanged {
+                                    amountWidthPx = it.width
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("General").assertIsDisplayed()
+        composeRule.onNodeWithText("₹1,462,185,177,096").assertIsDisplayed()
+        assertEquals("Title must stay on a single horizontal line", 1, titleLineCount)
+        assertTrue("Title must keep substantial horizontal space (got ${titleWidthPx}px vs amount ${amountWidthPx}px)", titleWidthPx > amountWidthPx)
+    }
+
+    @Test
+    fun pendingTransactionCard_trillionAmount_preservesMerchantTitleWidth() {
+        val hugeTx = BankTransactionRecord(
+            id = 501L,
+            bankName = "HDFC Bank",
+            merchant = "General",
+            type = "DEBIT",
+            amount = 1_462_185_177_096.0,
+            accountNumberLast4 = "4321"
+        )
+
+        composeRule.setContent {
+            FinMoneyTheme {
+                Box(
+                    modifier = Modifier.width(360.dp)
+                ) {
+                    PendingTransactionCard(
+                        transaction = hugeTx,
+                        currencySymbol = "₹",
+                        dateFormatted = "30 Dec",
+                        onApprove = {},
+                        onReject = {}
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        val merchantNode = composeRule.onAllNodesWithText("General").onFirst().fetchSemanticsNode()
+        val layoutResults = mutableListOf<TextLayoutResult>()
+        merchantNode.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layoutResults)
+        assertTrue("Expected text layout result for merchant title", layoutResults.isNotEmpty())
+        assertEquals("Merchant title must stay on a single line", 1, layoutResults.first().lineCount)
+
+        val amountBounds = composeRule.onNodeWithText("-₹1,462,185,177,096.00").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Amount column must be bounded (got ${amountBounds.width}px on 360px card)",
+            amountBounds.width <= 360f * 0.45f
+        )
+    }
+
+    @Test
+    fun debitItemCard_unpaidJanAndFebRecurring_showsMonthDueDateWithoutOverflowAndCompactHeight() {
+        val nov2026Millis = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.NOVEMBER, 4, 12, 44, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val janItem = DebitItem(
+            id = 601L,
+            category = "EMI",
+            title = "PlotLoan",
+            amount = 22333.0,
+            month = 1,
+            year = 2027,
+            dueDateDay = 5,
+            dueDate = nov2026Millis,
+            createdAt = nov2026Millis,
+            isPaid = false,
+            isRecurring = true,
+            currentMonthTenure = 20,
+            totalTenureMonths = 180
+        )
+        val febOverflowItem = DebitItem(
+            id = 602L,
+            category = "EMI",
+            title = "Monthly EMI",
+            amount = 33090.0,
+            month = 2,
+            year = 2027,
+            dueDateDay = 31,
+            dueDate = nov2026Millis,
+            createdAt = nov2026Millis,
+            isPaid = false,
+            isRecurring = true
+        )
+
+        var janCardHeightDp = 0f
+        composeRule.setContent {
+            FinMoneyTheme {
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                Column(modifier = Modifier.width(360.dp)) {
+                    Box(modifier = Modifier.onSizeChanged {
+                        janCardHeightDp = with(density) { it.height.toDp().value }
+                    }) {
+                        DebitItemCard(
+                            item = janItem,
+                            currencySymbol = "₹",
+                            onTogglePaid = {},
+                            onToggleCreditCard = {},
+                            onEdit = {}
+                        )
+                    }
+                    DebitItemCard(
+                        item = febOverflowItem,
+                        currencySymbol = "₹",
+                        onTogglePaid = {},
+                        onToggleCreditCard = {},
+                        onEdit = {}
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Due on: 05 Jan 2027").assertIsDisplayed()
+        composeRule.onNodeWithText("Due on: 28 Feb 2027").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("04 Nov 2026", substring = true).fetchSemanticsNodes().size)
+        val cardBounds = composeRule.onNodeWithTag("debit_card_item_601", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val badgeBounds = composeRule.onNodeWithTag("debit_instrument_badge_601", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val titleBounds = composeRule.onNodeWithText("PlotLoan", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val amountBounds = composeRule.onNodeWithText("₹22,333", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val dateBounds = composeRule.onNodeWithText("Due on: 05 Jan 2027", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val metaBounds = composeRule.onNodeWithText("EMI • EMI 19/180", substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+
+        assertTrue("Expected card height > 0, got $janCardHeightDp", janCardHeightDp > 0f)
+        assertTrue("Title must sit to the left of amount (title=${titleBounds.right}, amount=${amountBounds.left})", titleBounds.right <= amountBounds.left + 1f)
+        assertTrue("Row 2 instrument badge must sit below Row 1 date (dateBottom=${dateBounds.bottom}, badgeTop=${badgeBounds.top})", badgeBounds.top >= dateBounds.bottom - 1f)
+        assertTrue("Meta line and instrument badge must share Row 2 without overlap (metaRight=${metaBounds.right}, badgeLeft=${badgeBounds.left})", metaBounds.right <= badgeBounds.left + 1f)
+        assertTrue("Instrument badge must fit within card width (badgeRight=${badgeBounds.right}, cardRight=${cardBounds.right})", badgeBounds.right <= cardBounds.right + 1f)
+    }
+
+    @Test
+    fun pendingTransactionCard_incomingCredit_showsIncomeLabelsInsteadOfExpense() {
+        val creditTx = BankTransactionRecord(
+            id = 701L,
+            bankName = "HDFC Bank",
+            merchant = "Acme Payroll",
+            type = "CR",
+            category = "GENERAL",
+            amount = 15000.0,
+            accountNumberLast4 = "0989",
+            matchedDebitId = 99L,
+            matchedDebitTitle = "Monthly Salary"
+        )
+
+        composeRule.setContent {
+            FinMoneyTheme {
+                Box(modifier = Modifier.width(360.dp)) {
+                    PendingTransactionCard(
+                        transaction = creditTx,
+                        currencySymbol = "₹",
+                        dateFormatted = "05 Jan, 09:00 AM",
+                        onApprove = {},
+                        onReject = {}
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("INCOME").assertIsDisplayed()
+        composeRule.onNodeWithText("Income").assertIsDisplayed()
+        composeRule.onNodeWithText("Approve Income").assertIsDisplayed()
+        composeRule.onNodeWithText("Matches Planned Income: 'Monthly Salary'", substring = true).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("Approve Expense").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("Expense").fetchSemanticsNodes().size)
     }
 }

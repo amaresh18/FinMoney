@@ -34,3 +34,54 @@ workflows:
     artifacts:
       - app/build/outputs/bundle/release/*.aab
       - app/build/outputs/apk/release/*.apk
+
+  ios-parity-check:
+    name: iOS Shared Logic & Parity Tests
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    scripts:
+      - name: Run FinMoney iOS Swift Package Tests
+        script: |
+          swift test --package-path ios
+
+  ios-appstore-release:
+    name: iOS App Store Release Build
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: FinMoneyAppStoreKey
+    environment:
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.aistudio.finmoney.vqpz
+    scripts:
+      - name: Run Shared Swift Parity Tests
+        script: |
+          swift test --package-path ios
+      - name: Generate Xcode Project & Apply Signing
+        script: |
+          cd ios
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen generate
+          xcode-project use-profiles
+      - name: Archive & Export IPA for App Store Connect
+        script: |
+          cd ios
+          xcodebuild archive \
+            -project FinMoney.xcodeproj \
+            -scheme FinMoney \
+            -configuration Release \
+            -archivePath "$CM_BUILD_DIR/FinMoney.xcarchive"
+          xcodebuild -exportArchive \
+            -archivePath "$CM_BUILD_DIR/FinMoney.xcarchive" \
+            -exportPath "$CM_BUILD_DIR/ipa" \
+            -exportOptionsPlist App/ExportOptions.plist
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - $CM_BUILD_DIR/ipa/*.ipa
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
+        submit_to_app_store: false

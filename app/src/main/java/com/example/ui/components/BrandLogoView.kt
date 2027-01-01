@@ -113,51 +113,47 @@ enum class BrandType {
     GENERIC_MERCHANT
 }
 
+private fun containsBrandWord(text: String, word: String): Boolean =
+    Regex("""\b${Regex.escape(word)}\b""").containsMatchIn(text)
+
 /**
  * Detects the specific brand from bank name, merchant name, description, or package.
  */
 fun identifyBrand(nameOrText: String, fallbackCategory: String = ""): BrandType {
     val enriched = com.example.data.bank.MerchantEnrichmentEngine.enrich(nameOrText)
     val lower = "$nameOrText ${enriched.cleanName} $fallbackCategory".lowercase(Locale.ROOT)
+    val rawLower = nameOrText.trim().lowercase(Locale.ROOT)
+
+    // Dedicated Insurance / Asset Management subsidiaries must NOT be hijacked by parent bank marks.
+    val isSeparateFinancialSubsidiary =
+        lower.contains("icici prudential") || lower.contains("icici pru") || lower.contains("icici lombard") ||
+            lower.contains("hdfc life") || lower.contains("hdfc standard life") || lower.contains("hdfc ergo") ||
+            lower.contains("sbi life") || lower.contains("sbi general") ||
+            lower.contains("kotak life") || lower.contains("kotak mahindra life") || lower.contains("kotak general") ||
+            lower.contains("bajaj allianz") || lower.contains("max life") ||
+            lower.contains("tata aia") || lower.contains("tata aig") ||
+            lower.contains("canara hsbc") || lower.contains("ageas federal")
 
     return when {
         // App Brand
         lower.contains("finmoney") || lower.contains("fin money") -> BrandType.FINMONEY
 
-        // Banks
-        lower.contains("hdfc") -> BrandType.HDFC
-        lower.contains("sbi") || lower.contains("state bank") -> BrandType.SBI
-        lower.contains("icici") -> BrandType.ICICI
-        lower.contains("axis") -> BrandType.AXIS
-        lower.contains("kotak") || lower.contains("811") -> BrandType.KOTAK
-        lower.contains("pnb") || lower.contains("punjab national") -> BrandType.PNB
-        lower.contains("baroda") || lower.contains("bob") -> BrandType.BOB
-        lower.contains("canara") -> BrandType.CANARA
-        lower.contains("union bank") || lower.contains("union") -> BrandType.UNION_BANK
-        lower.contains("idfc") -> BrandType.IDFC_FIRST
-        lower.contains("indusind") -> BrandType.INDUSIND
-        lower.contains("yes bank") -> BrandType.YES_BANK
-        lower.contains("jupiter") -> BrandType.JUPITER
-        lower.contains("fi money") || lower.contains("co.fi") -> BrandType.FI_MONEY
-        lower.contains("federal") -> BrandType.FEDERAL_BANK
-        lower.contains("rbl") -> BrandType.RBL_BANK
-
         // Food & Quick Commerce
         lower.contains("swiggy") -> BrandType.SWIGGY
         lower.contains("zomato") -> BrandType.ZOMATO
-        lower.contains("blinkit") -> BrandType.BLINKIT
-        lower.contains("zepto") -> BrandType.ZEPTO
-        lower.contains("bigbasket") || lower.contains("bbdaily") -> BrandType.BIGBASKET
+        lower.contains("blinkit") || lower.contains("grofers") -> BrandType.BLINKIT
+        lower.contains("zepto") || lower.contains("kiranakart") -> BrandType.ZEPTO
+        lower.contains("bigbasket") || lower.contains("big basket") || lower.contains("bbdaily") -> BrandType.BIGBASKET
         lower.contains("instamart") -> BrandType.INSTAMART
-        lower.contains("dmart") -> BrandType.DMART
+        lower.contains("dmart") || lower.contains("d-mart") || lower.contains("avenue supermart") -> BrandType.DMART
         lower.contains("smart supermarket") || lower.contains("smart bazaar") || lower.contains("smart point") || lower.contains("reliance smart") -> BrandType.SMART_SUPERMARKET
         lower.contains("mcdonald") -> BrandType.MCDONALDS
         lower.contains("domino") -> BrandType.DOMINOS
-        lower.contains("starbuck") -> BrandType.STARBUCKS
+        lower.contains("starbucks") -> BrandType.STARBUCKS
 
         // Travel
         lower.contains("uber") -> BrandType.UBER
-        lower.contains("ola") || lower.contains("olacabs") -> BrandType.OLA
+        containsBrandWord(lower, "ola") || lower.contains("olacabs") || lower.contains("ani technologies") -> BrandType.OLA
         lower.contains("rapido") -> BrandType.RAPIDO
         lower.contains("irctc") || lower.contains("train ticket") -> BrandType.IRCTC
 
@@ -166,15 +162,16 @@ fun identifyBrand(nameOrText: String, fallbackCategory: String = ""): BrandType 
         lower.contains("amazon") -> BrandType.AMAZON
         lower.contains("flipkart") -> BrandType.FLIPKART
         lower.contains("myntra") -> BrandType.MYNTRA
-        lower.contains("ajio") -> BrandType.AJIO
+        containsBrandWord(lower, "ajio") || lower.contains("ajio") -> BrandType.AJIO
 
         // UPI & Wallets
         lower.contains("super money") || lower.contains("supermoney") || lower.contains("super.money") -> BrandType.SUPER_MONEY
-        lower.contains("gpay") || lower.contains("google pay") || lower.contains("paisa") -> BrandType.GPAY
+        lower.contains("gpay") || lower.contains("google pay") || containsBrandWord(lower, "tez") ||
+            lower.contains("okaxis") || lower.contains("okhdfcbank") || lower.contains("okicici") || lower.contains("oksbi") -> BrandType.GPAY
         lower.contains("phonepe") -> BrandType.PHONEPE
         lower.contains("paytm") -> BrandType.PAYTM
-        lower.contains("cred") -> BrandType.CRED
-        lower.contains("bhim") -> BrandType.BHIM
+        containsBrandWord(lower, "cred") && !lower.contains("credit") -> BrandType.CRED
+        containsBrandWord(lower, "bhim") -> BrandType.BHIM
         lower.contains("pluxee") || lower.contains("sodexo") -> BrandType.PLUXEE
 
         // Entertainment
@@ -184,14 +181,34 @@ fun identifyBrand(nameOrText: String, fallbackCategory: String = ""): BrandType 
 
         // Telecom & Power
         lower.contains("airtel") -> BrandType.AIRTEL
-        lower.contains("jio") -> BrandType.JIO
-        lower.contains("vodafone") || lower.contains("vi ") -> BrandType.VI
-        lower.contains("bescom") || lower.contains("cesc") || lower.contains("electricity") || lower.contains("power") -> BrandType.ELECTRICITY_BESCOM
+        containsBrandWord(lower, "jio") && !lower.contains("jiosaavn") && !lower.contains("jiomart") -> BrandType.JIO
+        containsBrandWord(lower, "vi") || lower.contains("vodafone") || containsBrandWord(lower, "idea") || lower.contains("idea cellular") -> BrandType.VI
+        lower.contains("bescom") || (lower.contains("cesc") && !lower.contains("mysore")) ||
+            lower.contains("electricity") || lower.contains("tata power") || lower.contains("adani power") ||
+            containsBrandWord(lower, "discom") -> BrandType.ELECTRICITY_BESCOM
 
         // Fuel
         lower.contains("hpcl") || lower.contains("hindustan petroleum") -> BrandType.HPCL
         lower.contains("bpcl") || lower.contains("bharat petroleum") -> BrandType.BPCL
         lower.contains("iocl") || lower.contains("indian oil") -> BrandType.IOCL
+
+        // Banks (guarded against insurance/AMC subsidiary leaks and noisy common words)
+        !isSeparateFinancialSubsidiary && lower.contains("hdfc") -> BrandType.HDFC
+        !isSeparateFinancialSubsidiary && (lower.contains("sbi") || lower.contains("state bank")) -> BrandType.SBI
+        !isSeparateFinancialSubsidiary && lower.contains("icici") -> BrandType.ICICI
+        !isSeparateFinancialSubsidiary && lower.contains("axis") -> BrandType.AXIS
+        !isSeparateFinancialSubsidiary && (lower.contains("kotak") || containsBrandWord(lower, "811")) -> BrandType.KOTAK
+        !isSeparateFinancialSubsidiary && (lower.contains("pnb") || lower.contains("punjab national")) -> BrandType.PNB
+        lower.contains("bank of baroda") || lower.contains("bobcard") || containsBrandWord(lower, "bob") -> BrandType.BOB
+        !isSeparateFinancialSubsidiary && lower.contains("canara") -> BrandType.CANARA
+        lower.contains("union bank") -> BrandType.UNION_BANK
+        lower.contains("idfc") -> BrandType.IDFC_FIRST
+        lower.contains("indusind") -> BrandType.INDUSIND
+        lower.contains("yes bank") || rawLower == "yes" -> BrandType.YES_BANK
+        lower.contains("jupiter") -> BrandType.JUPITER
+        lower.contains("fi money") || lower.contains("co.fi") -> BrandType.FI_MONEY
+        !isSeparateFinancialSubsidiary && lower.contains("federal") -> BrandType.FEDERAL_BANK
+        lower.contains("rbl") -> BrandType.RBL_BANK
 
         // General bank keywords
         lower.contains("bank") || lower.contains("a/c") || lower.contains("account") || lower.contains("card") -> BrandType.GENERIC_BANK
@@ -218,7 +235,8 @@ fun BrandLogoView(
 }
 
 /**
- * Renders the authentic, recognizable brand logo with official brand colors and vector geometry.
+ * Renders the authentic, recognizable brand logo using bundled original [R.drawable.brand_*] assets
+ * first (including enriched merchant titles), falling back to bespoke vector badges where needed.
  */
 @Composable
 fun BrandLogo(
@@ -228,7 +246,22 @@ fun BrandLogo(
     shape: Shape = RoundedCornerShape(10.dp),
     fallbackCategory: String = ""
 ) {
+    val enriched = remember(name) { com.example.data.bank.MerchantEnrichmentEngine.enrich(name) }
     val brand = remember(name, fallbackCategory) { identifyBrand(name, fallbackCategory) }
+    val bundledDrawable = remember(name, enriched.cleanName, fallbackCategory, brand) {
+        if (brand == BrandType.FINMONEY || brand == BrandType.AMAZON_PAY ||
+            brand == BrandType.SUPER_MONEY || brand == BrandType.BHIM ||
+            brand == BrandType.PLUXEE || brand == BrandType.SMART_SUPERMARKET ||
+            brand == BrandType.JUPITER || brand == BrandType.FI_MONEY
+        ) {
+            null
+        } else {
+            com.example.ui.screens.merchant247.resolveOriginalBrandDrawable(name, fallbackCategory)
+                ?: enriched.takeIf { it.isVerifiedBrand && it.cleanName.isNotBlank() }?.let {
+                    com.example.ui.screens.merchant247.resolveOriginalBrandDrawable(it.cleanName, fallbackCategory)
+                }
+        }
+    }
 
     Box(
         modifier = modifier
@@ -236,71 +269,92 @@ fun BrandLogo(
             .clip(shape),
         contentAlignment = Alignment.Center
     ) {
-        when (brand) {
-            BrandType.FINMONEY -> FinMoneyAppLogo(badgeSize, shape)
-            BrandType.HDFC -> HdfcLogo(badgeSize)
-            BrandType.SBI -> SbiLogo(badgeSize)
-            BrandType.ICICI -> IciciLogo(badgeSize)
-            BrandType.AXIS -> AxisLogo(badgeSize)
-            BrandType.KOTAK -> KotakLogo(badgeSize)
-            BrandType.PNB -> PnbLogo(badgeSize)
-            BrandType.BOB -> BobLogo(badgeSize)
-            BrandType.CANARA -> CanaraLogo(badgeSize)
-            BrandType.UNION_BANK -> UnionBankLogo(badgeSize)
-            BrandType.IDFC_FIRST -> IdfcFirstLogo(badgeSize)
-            BrandType.INDUSIND -> IndusIndLogo(badgeSize)
-            BrandType.YES_BANK -> YesBankLogo(badgeSize)
-            BrandType.FEDERAL_BANK -> FederalBankLogo(badgeSize)
-            BrandType.JUPITER -> JupiterLogo(badgeSize)
-            BrandType.FI_MONEY -> FiMoneyLogo(badgeSize)
-            BrandType.RBL_BANK -> RblLogo(badgeSize)
+        when {
+            brand == BrandType.FINMONEY -> FinMoneyAppLogo(badgeSize, shape)
+            bundledDrawable != null -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.White, shape)
+                        .border(0.8.dp, Color(0xFFE2E8F0), shape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(id = bundledDrawable),
+                        contentDescription = name,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding((badgeSize * 0.10f).coerceAtLeast(2.dp))
+                    )
+                }
+            }
+            else -> when (brand) {
+                BrandType.FINMONEY -> FinMoneyAppLogo(badgeSize, shape)
+                BrandType.HDFC -> HdfcLogo(badgeSize)
+                BrandType.SBI -> SbiLogo(badgeSize)
+                BrandType.ICICI -> IciciLogo(badgeSize)
+                BrandType.AXIS -> AxisLogo(badgeSize)
+                BrandType.KOTAK -> KotakLogo(badgeSize)
+                BrandType.PNB -> PnbLogo(badgeSize)
+                BrandType.BOB -> BobLogo(badgeSize)
+                BrandType.CANARA -> CanaraLogo(badgeSize)
+                BrandType.UNION_BANK -> UnionBankLogo(badgeSize)
+                BrandType.IDFC_FIRST -> IdfcFirstLogo(badgeSize)
+                BrandType.INDUSIND -> IndusIndLogo(badgeSize)
+                BrandType.YES_BANK -> YesBankLogo(badgeSize)
+                BrandType.FEDERAL_BANK -> FederalBankLogo(badgeSize)
+                BrandType.JUPITER -> JupiterLogo(badgeSize)
+                BrandType.FI_MONEY -> FiMoneyLogo(badgeSize)
+                BrandType.RBL_BANK -> RblLogo(badgeSize)
 
-            BrandType.SWIGGY -> SwiggyLogo(badgeSize)
-            BrandType.ZOMATO -> ZomatoLogo(badgeSize)
-            BrandType.BLINKIT -> BlinkitLogo(badgeSize)
-            BrandType.ZEPTO -> ZeptoLogo(badgeSize)
-            BrandType.BIGBASKET -> BigBasketLogo(badgeSize)
-            BrandType.INSTAMART -> InstamartLogo(badgeSize)
-            BrandType.DMART -> DmartLogo(badgeSize)
-            BrandType.SMART_SUPERMARKET -> SmartSupermarketLogo(badgeSize)
-            BrandType.MCDONALDS -> McDonaldsLogo(badgeSize)
-            BrandType.DOMINOS -> DominosLogo(badgeSize)
-            BrandType.STARBUCKS -> StarbucksLogo(badgeSize)
+                BrandType.SWIGGY -> SwiggyLogo(badgeSize)
+                BrandType.ZOMATO -> ZomatoLogo(badgeSize)
+                BrandType.BLINKIT -> BlinkitLogo(badgeSize)
+                BrandType.ZEPTO -> ZeptoLogo(badgeSize)
+                BrandType.BIGBASKET -> BigBasketLogo(badgeSize)
+                BrandType.INSTAMART -> InstamartLogo(badgeSize)
+                BrandType.DMART -> DmartLogo(badgeSize)
+                BrandType.SMART_SUPERMARKET -> SmartSupermarketLogo(badgeSize)
+                BrandType.MCDONALDS -> McDonaldsLogo(badgeSize)
+                BrandType.DOMINOS -> DominosLogo(badgeSize)
+                BrandType.STARBUCKS -> StarbucksLogo(badgeSize)
 
-            BrandType.UBER -> UberLogo(badgeSize)
-            BrandType.OLA -> OlaLogo(badgeSize)
-            BrandType.RAPIDO -> RapidoLogo(badgeSize)
-            BrandType.IRCTC -> IrctcLogo(badgeSize)
+                BrandType.UBER -> UberLogo(badgeSize)
+                BrandType.OLA -> OlaLogo(badgeSize)
+                BrandType.RAPIDO -> RapidoLogo(badgeSize)
+                BrandType.IRCTC -> IrctcLogo(badgeSize)
 
-            BrandType.AMAZON -> AmazonLogo(badgeSize)
-            BrandType.AMAZON_PAY -> AmazonPayLogo(badgeSize)
-            BrandType.FLIPKART -> FlipkartLogo(badgeSize)
-            BrandType.MYNTRA -> MyntraLogo(badgeSize)
-            BrandType.AJIO -> AjioLogo(badgeSize)
+                BrandType.AMAZON -> AmazonLogo(badgeSize)
+                BrandType.AMAZON_PAY -> AmazonPayLogo(badgeSize)
+                BrandType.FLIPKART -> FlipkartLogo(badgeSize)
+                BrandType.MYNTRA -> MyntraLogo(badgeSize)
+                BrandType.AJIO -> AjioLogo(badgeSize)
 
-            BrandType.GPAY -> GPayLogo(badgeSize)
-            BrandType.PHONEPE -> PhonePeLogo(badgeSize)
-            BrandType.PAYTM -> PaytmLogo(badgeSize)
-            BrandType.SUPER_MONEY -> SuperMoneyLogo(badgeSize)
-            BrandType.CRED -> CredLogo(badgeSize)
-            BrandType.BHIM -> BhimLogo(badgeSize)
-            BrandType.PLUXEE -> PluxeeLogo(badgeSize)
+                BrandType.GPAY -> GPayLogo(badgeSize)
+                BrandType.PHONEPE -> PhonePeLogo(badgeSize)
+                BrandType.PAYTM -> PaytmLogo(badgeSize)
+                BrandType.SUPER_MONEY -> SuperMoneyLogo(badgeSize)
+                BrandType.CRED -> CredLogo(badgeSize)
+                BrandType.BHIM -> BhimLogo(badgeSize)
+                BrandType.PLUXEE -> PluxeeLogo(badgeSize)
 
-            BrandType.NETFLIX -> NetflixLogo(badgeSize)
-            BrandType.SPOTIFY -> SpotifyLogo(badgeSize)
-            BrandType.YOUTUBE -> YouTubeLogo(badgeSize)
+                BrandType.NETFLIX -> NetflixLogo(badgeSize)
+                BrandType.SPOTIFY -> SpotifyLogo(badgeSize)
+                BrandType.YOUTUBE -> YouTubeLogo(badgeSize)
 
-            BrandType.AIRTEL -> AirtelLogo(badgeSize)
-            BrandType.JIO -> JioLogo(badgeSize)
-            BrandType.VI -> ViLogo(badgeSize)
-            BrandType.ELECTRICITY_BESCOM -> ElectricityLogo(badgeSize)
+                BrandType.AIRTEL -> AirtelLogo(badgeSize)
+                BrandType.JIO -> JioLogo(badgeSize)
+                BrandType.VI -> ViLogo(badgeSize)
+                BrandType.ELECTRICITY_BESCOM -> ElectricityLogo(badgeSize)
 
-            BrandType.HPCL -> FuelBrandLogo(badgeSize, "HP", Color(0xFF003882), Color(0xFFDA291C))
-            BrandType.BPCL -> FuelBrandLogo(badgeSize, "BP", Color(0xFF005696), Color(0xFFFFD100))
-            BrandType.IOCL -> FuelBrandLogo(badgeSize, "IO", Color(0xFFF37021), Color(0xFF004386))
+                BrandType.HPCL -> FuelBrandLogo(badgeSize, "HP", Color(0xFF003882), Color(0xFFDA291C))
+                BrandType.BPCL -> FuelBrandLogo(badgeSize, "BP", Color(0xFF005696), Color(0xFFFFD100))
+                BrandType.IOCL -> FuelBrandLogo(badgeSize, "IO", Color(0xFFF37021), Color(0xFF004386))
 
-            BrandType.GENERIC_BANK -> GenericBankLogo(name, badgeSize)
-            BrandType.GENERIC_MERCHANT -> GenericMerchantLogo(name, fallbackCategory, badgeSize)
+                BrandType.GENERIC_BANK -> GenericBankLogo(name, badgeSize)
+                BrandType.GENERIC_MERCHANT -> GenericMerchantLogo(name, fallbackCategory, badgeSize)
+            }
         }
     }
 }
@@ -1564,13 +1618,35 @@ fun GenericBankLogo(name: String, size: Dp) {
 
 @Composable
 fun GenericMerchantLogo(name: String, category: String, size: Dp) {
+    val trimmedCategory = category.trim()
+    if (trimmedCategory.isNotBlank()) {
+        val (icon, bgColor, tintColor) = getCategoryStyling(trimmedCategory)
+        if (icon != Icons.Filled.Category) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(bgColor)
+                    .border(1.dp, tintColor.copy(alpha = 0.22f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = trimmedCategory,
+                    tint = tintColor,
+                    modifier = Modifier.size(size * 0.50f)
+                )
+            }
+            return
+        }
+    }
+
     val initial = name.firstOrNull()?.uppercase() ?: "M"
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFFF1F5F9))
-            .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(10.dp)),
+            .border(1.dp, Color(0xFFE2E8F0), CircleShape),
         contentAlignment = Alignment.Center
     ) {
         Text(

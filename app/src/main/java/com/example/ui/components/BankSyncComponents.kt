@@ -372,9 +372,12 @@ fun BankTransactionsHistorySheet(
     onClearAll: () -> Unit,
     onSimulate: () -> Unit,
     onScanInbox: (() -> Unit)? = null,
-    onParseCustomAlert: ((String, String) -> Unit)? = null
+    onParseCustomAlert: ((String, String) -> Unit)? = null,
+    accountsOverview: com.example.ui.analytics.AnalyticsAccountsAndP2pOverview? = null,
+    onChangeInstrument: ((BankTransactionRecord, com.example.ui.analytics.TransactionInstrumentType, String, String) -> Unit)? = null
 ) {
     var editingTx by remember { mutableStateOf<BankTransactionRecord?>(null) }
+    var reassignTarget by remember { mutableStateOf<BankTransactionRecord?>(null) }
     var showPasteBox by remember { mutableStateOf(false) }
     var customSmsInput by remember { mutableStateOf("") }
     var customSenderInput by remember { mutableStateOf("AD-HDFCBK") }
@@ -606,7 +609,10 @@ fun BankTransactionsHistorySheet(
                         BankTransactionCard(
                             tx = tx,
                             onDelete = { onDelete(tx.id) },
-                            onEdit = { editingTx = tx }
+                            onEdit = { editingTx = tx },
+                            onChangeInstrument = if (onChangeInstrument != null) {
+                                { reassignTarget = tx }
+                            } else null
                         )
                     }
                 }
@@ -665,6 +671,26 @@ fun BankTransactionsHistorySheet(
                             label = { Text("Credit (+)") }
                         )
                     }
+                    if (onChangeInstrument != null) {
+                        val currentInst = remember(target) {
+                            com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.resolveInstrumentForBankTx(target)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            com.example.ui.analytics.TransactionInstrumentLogoBadge(
+                                instrument = currentInst,
+                                onClick = {
+                                    reassignTarget = target
+                                }
+                            )
+                            TextButton(onClick = { reassignTarget = target }) {
+                                Text("Change", fontWeight = FontWeight.Bold, color = IndBlue)
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -692,13 +718,55 @@ fun BankTransactionsHistorySheet(
             }
         )
     }
+
+    if (reassignTarget != null && onChangeInstrument != null) {
+        val target = reassignTarget!!
+        val initialInst = remember(target) {
+            com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.resolveInstrumentForBankTx(target)
+        }
+        val fallbackOverview = remember(transactions) {
+            accountsOverview ?: com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.analyze(
+                bankTransactions = transactions,
+                periodDebits = emptyList(),
+                incomeSources = emptyList(),
+                bankBalances = emptyList(),
+                month = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1,
+                year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR),
+                includeAllPeriods = true
+            )
+        }
+        com.example.ui.analytics.ReassignInstrumentDialog(
+            txTitle = target.merchant.ifBlank { target.bankName },
+            txAmountText = "₹${"%,.2f".format(target.amount)}",
+            isCredit = target.type.equals("CREDIT", ignoreCase = true),
+            initialInstrument = initialInst,
+            overview = fallbackOverview,
+            onConfirm = { pickedType, pickedName, pickedLast4 ->
+                onChangeInstrument(target, pickedType, pickedName, pickedLast4)
+                val updatedTag = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine
+                    .upsertInstrumentTagInNotes(target.originalText, pickedType, pickedName, pickedLast4)
+                if (editingTx?.id == target.id) {
+                    editingTx = editingTx?.copy(
+                        bankName = if (pickedType == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER &&
+                            !com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.isKnownBankIssuer(target.bankName)
+                        ) "P2P Transfer" else pickedName.ifBlank { target.bankName },
+                        accountNumberLast4 = if (pickedType == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) target.accountNumberLast4 else pickedLast4,
+                        originalText = updatedTag
+                    )
+                }
+                reassignTarget = null
+            },
+            onDismiss = { reassignTarget = null }
+        )
+    }
 }
 
 @Composable
 fun BankTransactionCard(
     tx: BankTransactionRecord,
     onDelete: () -> Unit,
-    onEdit: (() -> Unit)? = null
+    onEdit: (() -> Unit)? = null,
+    onChangeInstrument: (() -> Unit)? = null
 ) {
     val isCredit = tx.type == "CREDIT"
     val dateStr = remember(tx.timestamp) {
@@ -706,32 +774,21 @@ fun BankTransactionCard(
         sdf.format(Date(tx.timestamp))
     }
 
-    val classLabel = if (tx.isCreditCardRecord()) {
-        "Credit Card"
-    } else if (tx.classification.equals("Credit Card", true)) {
-        "Bank"
-    } else {
-        tx.classification.ifBlank { "Bank" }
-    }
-    val (classBg, classFg) = when (classLabel) {
-        "Credit Card" -> Color(0xFFF3E8FF) to Color(0xFF7E22CE)
-        "Merchant" -> Color(0xFFFFEDD5) to Color(0xFFC2410C)
-        else -> Color(0xFFE0E7FF) to Color(0xFF3730A3)
-    }
-
     SleekTransactionCardShell(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val maxAmountWidth = (maxWidth * 0.42f).coerceAtLeast(96.dp)
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
                 Box(
                     modifier = Modifier.size(44.dp),
                     contentAlignment = Alignment.BottomEnd
@@ -774,32 +831,29 @@ fun BankTransactionCard(
                     )
 
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = classBg
-                        ) {
-                            Text(
-                                text = classLabel,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = classFg,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
-                            )
+                        val resolvedInst = remember(tx) {
+                            com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.resolveInstrumentForBankTx(tx)
                         }
+                        com.example.ui.analytics.TransactionInstrumentLogoBadge(
+                            instrument = resolvedInst,
+                            onClick = onChangeInstrument,
+                            modifier = Modifier.testTag("bank_tx_instrument_badge_${tx.id}")
+                        )
                         if (tx.accountNumberLast4.isNotBlank()) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = SleekTxTokens.IconDiscBg
+                                color = IndCardSecondary
                             ) {
                                 Text(
                                     text = "••${tx.accountNumberLast4}",
                                     fontSize = 9.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = SleekTxTokens.SubtitleSlate,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
                         }
@@ -828,41 +882,42 @@ fun BankTransactionCard(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Text(
-                    text = "${if (isCredit) "+" else "-"} ₹${"%,.2f".format(tx.amount)}",
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 15.sp,
-                    color = if (isCredit) SleekTxTokens.IncomeAmountEmerald else SleekTxTokens.ExpenseAmountInk,
-                    maxLines = 1,
-                    softWrap = false
-                )
-
-                SleekTransactionStatusPill(
-                    label = if (isCredit) "CREDITED" else "DEBITED",
-                    tone = if (isCredit) SleekTxStatusTone.SUCCESS else SleekTxStatusTone.FAILED
-                )
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.widthIn(max = maxAmountWidth)
                 ) {
-                    if (onEdit != null) {
-                        IconButton(
-                            onClick = onEdit,
-                            modifier = Modifier.size(28.dp).testTag("edit_bank_tx_${tx.id}")
-                        ) {
-                            Icon(Icons.Filled.Edit, contentDescription = "Edit Transaction", tint = IndBlue, modifier = Modifier.size(14.dp))
-                        }
-                    }
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier.size(28.dp).testTag("delete_bank_tx_${tx.id}")
+                    AutoSizeAmountText(
+                        text = "${if (isCredit) "+" else "-"} ₹${"%,.2f".format(tx.amount)}",
+                        color = if (isCredit) SleekTxTokens.IncomeAmountEmerald else SleekTxTokens.ExpenseAmountInk,
+                        baseFontSize = 15.sp,
+                        minFontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+
+                    SleekTransactionStatusPill(
+                        label = if (isCredit) "CREDITED" else "DEBITED",
+                        tone = if (isCredit) SleekTxStatusTone.SUCCESS else SleekTxStatusTone.FAILED
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.Close, contentDescription = "Delete Transaction", tint = SleekTxTokens.MutedSlate, modifier = Modifier.size(14.dp))
+                        if (onEdit != null) {
+                            IconButton(
+                                onClick = onEdit,
+                                modifier = Modifier.testTag("edit_bank_tx_${tx.id}")
+                            ) {
+                                Icon(Icons.Filled.Edit, contentDescription = "Edit Transaction", tint = IndBlue, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.testTag("delete_bank_tx_${tx.id}")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Delete Transaction", tint = SleekTxTokens.MutedSlate, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }

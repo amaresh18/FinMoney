@@ -49,3 +49,28 @@ data class Dimensions(
 )
 
 val LocalDimensions = staticCompositionLocalOf { Dimensions() }
+
+/**
+ * Computes responsive layout dimensions from the available container width
+ * so screens adapt seamlessly across narrow phones (<360dp), standard phones,
+ * foldables, and tablets (>=600dp) without relying on static device configs.
+ */
+fun adaptiveDimensionsForWidth(maxWidth: Dp): Dimensions = when {
+    maxWidth < 360.dp -> Dimensions(
+        screenHorizontal = 12.dp,
+        screenVertical = 12.dp,
+        cardPadding = 12.dp,
+        paddingLarge = 12.dp,
+        paddingMedium = 10.dp,
+        containerMaxWidth = 600.dp
+    )
+    maxWidth >= 600.dp -> Dimensions(
+        screenHorizontal = 24.dp,
+        screenVertical = 18.dp,
+        cardPadding = 18.dp,
+        paddingLarge = 18.dp,
+        containerMaxWidth = 840.dp
+    )
+    else -> Dimensions()
+}
+

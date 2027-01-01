@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -150,7 +152,19 @@ fun LoanLedgerScreen(
         if (entries.isNotEmpty()) listState.animateScrollToItem(entries.size)
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(IndBackground)) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(IndBackground)
+            .imePadding(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = 840.dp)
+            .fillMaxWidth()
+            .fillMaxHeight()
+    ) {
         // Top header bar
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
@@ -166,12 +180,16 @@ fun LoanLedgerScreen(
                 Text(
                     text = loan.personName.ifBlank { "Payment record" },
                     fontWeight = FontWeight.Bold,
-                    color = IndTextPrimary
+                    color = IndTextPrimary,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
                 Text(
                     text = "Pending $currencySymbol${"%,.0f".format(outstanding)} · Principal $currencySymbol${"%,.0f".format(loan.totalAmount)} · Returned $currencySymbol${"%,.0f".format(cleared)}",
                     fontSize = 12.sp,
-                    color = IndTextSecondary
+                    color = IndTextSecondary,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
             }
         }
@@ -422,6 +440,7 @@ fun LoanLedgerScreen(
                 }
             }
         }
+    }
     }
 
     // Confirmation dialogs

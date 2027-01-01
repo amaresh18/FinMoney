@@ -9,7 +9,8 @@ enum class AnalyticsSectionFilter(val label: String) {
     ALL("Overview"),
     CASH_FLOW("Cash Flow"),
     CALENDAR("Calendar"),
-    CATEGORIES("Categories")
+    CATEGORIES("Categories"),
+    ACCOUNTS("Accounts")
 }
 
 enum class SavingsHealthTier(val label: String) {

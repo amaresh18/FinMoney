@@ -2,7 +2,7 @@ FROM node:20-alpine
 WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev
-COPY auth.js server.js ./
+COPY auth.js server.js walletUpi.js razorpayPg.js contract.js legal.js ./
 ENV NODE_ENV=production
 EXPOSE 8080
 CMD ["npm", "start"]

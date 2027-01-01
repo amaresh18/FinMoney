@@ -37,6 +37,7 @@ import com.example.service.BankSyncManager
 import com.example.service.EntryAuditResult
 import com.example.service.EntryIntegrityEngine
 import com.example.ui.FinMoneyViewModel
+import com.example.ui.components.AutoSizeAmountText
 import com.example.ui.components.BrandLogoView
 import com.example.ui.components.IndCard
 import com.example.ui.components.NotificationAccessRequestDialog
@@ -74,21 +75,37 @@ fun PendingTransactionsScreen(
     val context = LocalContext.current
     val isListenerConnected by BankSyncManager.isListenerConnected.collectAsStateWithLifecycle()
     val learnedRules by viewModel.learnedRules.collectAsStateWithLifecycle()
+    val aiDuplicateMap by viewModel.aiDuplicateAuditMap.collectAsStateWithLifecycle()
     var isPermissionGranted by remember { mutableStateOf(BankSyncManager.isNotificationAccessGranted(context)) }
     var showPermissionDialog by remember { mutableStateOf(false) }
     var showAuditLogsDialog by remember { mutableStateOf(false) }
     var showLearnedRulesDialog by remember { mutableStateOf(false) }
+    var reassignTxTarget by remember { mutableStateOf<Pair<BankTransactionRecord, com.example.ui.analytics.ResolvedTransactionInstrument>?>(null) }
+    val accountsOverviewForPicker by viewModel.allKnownInstrumentsOverview.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableStateOf("PENDING") } // PENDING, DUPLICATES, INCORRECT
+    var selectedInstrumentFilter by remember { mutableStateOf<com.example.ui.analytics.TransactionInstrumentType?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     val dateFormatter = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
 
-    // Automated deep audit for duplicate and incorrect entries
+    // Automated deep audit for duplicate and incorrect entries (rule-based + foreground Gemini Nano)
     val unconfirmedTransactions = remember(allTransactions) {
         allTransactions.filter { !it.isConfirmed }
     }
-    val auditMap = remember(unconfirmedTransactions) {
-        EntryIntegrityEngine.auditPendingTransactions(unconfirmedTransactions)
+    val auditMap = remember(unconfirmedTransactions, aiDuplicateMap) {
+        val base = EntryIntegrityEngine.auditPendingTransactions(unconfirmedTransactions).toMutableMap()
+        aiDuplicateMap.forEach { (id, aiAudit) ->
+            val current = base[id]
+            if (aiAudit.isDuplicate && current?.isDuplicate != true) {
+                base[id] = (current ?: EntryAuditResult()).copy(
+                    isDuplicate = true,
+                    duplicateConfidence = aiAudit.duplicateConfidence,
+                    duplicateReason = aiAudit.duplicateReason,
+                    matchedTxId = aiAudit.matchedTxId
+                )
+            }
+        }
+        base
     }
 
     val duplicateList = remember(unconfirmedTransactions, auditMap) {
@@ -109,19 +126,36 @@ fun PendingTransactionsScreen(
         }
     }
 
-    val filteredList = remember(standardPendingList, duplicateList, incorrectList, selectedTab, searchQuery) {
-        val baseList = when (selectedTab) {
+    val activeTabList = remember(standardPendingList, duplicateList, incorrectList, selectedTab) {
+        when (selectedTab) {
             "DUPLICATES" -> duplicateList
             "INCORRECT" -> incorrectList
             else -> standardPendingList
         }
+    }
 
-        baseList.filter { tx ->
-            searchQuery.isBlank() ||
-                    tx.bankName.contains(searchQuery, ignoreCase = true) ||
-                    tx.merchant.contains(searchQuery, ignoreCase = true) ||
-                    tx.originalText.contains(searchQuery, ignoreCase = true) ||
-                    tx.amount.toString().contains(searchQuery)
+    val txInstrumentMap = remember(unconfirmedTransactions) {
+        unconfirmedTransactions.associate { tx ->
+            tx.id to com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.resolveInstrumentForBankTx(tx)
+        }
+    }
+
+    val instrumentCounts = remember(activeTabList, txInstrumentMap) {
+        activeTabList
+            .mapNotNull { txInstrumentMap[it.id]?.type }
+            .groupingBy { it }
+            .eachCount()
+    }
+
+    val filteredList = remember(activeTabList, selectedInstrumentFilter, txInstrumentMap, searchQuery) {
+        activeTabList.filter { tx ->
+            val matchesInstrument = selectedInstrumentFilter == null || txInstrumentMap[tx.id]?.type == selectedInstrumentFilter
+            val matchesSearch = searchQuery.isBlank() ||
+                tx.bankName.contains(searchQuery, ignoreCase = true) ||
+                tx.merchant.contains(searchQuery, ignoreCase = true) ||
+                tx.originalText.contains(searchQuery, ignoreCase = true) ||
+                tx.amount.toString().contains(searchQuery)
+            matchesInstrument && matchesSearch
         }
     }
 
@@ -137,12 +171,16 @@ fun PendingTransactionsScreen(
                         Text(
                             text = "Pending Transactions",
                             style = AppTheme.typography.titleLarge,
-                            color = AppTheme.colors.secondary
+                            color = AppTheme.colors.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Review, approve or reject extracted financial SMS/alerts",
+                            text = "Review, approve or reject extracted alerts",
                             style = AppTheme.typography.caption,
-                            color = AppTheme.colors.textSecondary
+                            color = AppTheme.colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -159,63 +197,6 @@ fun PendingTransactionsScreen(
                     }
                 },
                 actions = {
-                    if (unreadNotifications.isNotEmpty()) {
-                        TextButton(
-                            onClick = { viewModel.markAllNotificationsRead() },
-                            modifier = Modifier.testTag("mark_all_notifications_read_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.DoneAll,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = AppTheme.colors.primary
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Mark all read",
-                                style = AppTheme.typography.labelSmall,
-                                color = AppTheme.colors.primary,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    if (pendingTransactions.isNotEmpty()) {
-                        IconButton(
-                            onClick = { viewModel.batchRefineWithGemini() },
-                            modifier = Modifier
-                                .padding(end = AppTheme.dimensions.extraSmall)
-                                .testTag("gemini_refine_all_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = "Refine all with Gemini AI",
-                                tint = AppTheme.colors.primary
-                            )
-                        }
-
-                        Button(
-                            onClick = { viewModel.approveAllPendingTransactions() },
-                            colors = ButtonDefaults.buttonColors(containerColor = AppTheme.colors.primary),
-                            contentPadding = PaddingValues(horizontal = AppTheme.dimensions.paddingMedium, vertical = AppTheme.dimensions.paddingExtraSmall),
-                            shape = RoundedCornerShape(AppTheme.dimensions.chipCornerRadius),
-                            modifier = Modifier
-                                .padding(end = AppTheme.dimensions.small)
-                                .testTag("approve_all_pending_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DoneAll,
-                                contentDescription = null,
-                                modifier = Modifier.size(AppTheme.dimensions.iconSmall),
-                                tint = Color.White
-                            )
-                            Spacer(modifier = Modifier.width(AppTheme.dimensions.extraSmall))
-                            Text(
-                                text = "Approve All (${pendingTransactions.size})",
-                                style = AppTheme.typography.labelSmall,
-                                color = Color.White
-                            )
-                        }
-                    }
                     IconButton(
                         onClick = { showLearnedRulesDialog = true },
                         modifier = Modifier.testTag("open_learned_rules_action_button")
@@ -254,14 +235,104 @@ fun PendingTransactionsScreen(
             )
         }
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 840.dp)
+                .fillMaxWidth()
+                .fillMaxHeight()
                 .padding(horizontal = AppTheme.dimensions.screenHorizontal),
             verticalArrangement = Arrangement.spacedBy(AppTheme.dimensions.medium)
         ) {
             Spacer(modifier = Modifier.height(AppTheme.dimensions.extraSmall))
+
+            if (unreadNotifications.isNotEmpty() || pendingTransactions.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (pendingTransactions.isNotEmpty()) {
+                        Button(
+                            onClick = { viewModel.approveAllPendingTransactions() },
+                            colors = ButtonDefaults.buttonColors(containerColor = AppTheme.colors.primary),
+                            contentPadding = PaddingValues(horizontal = AppTheme.dimensions.paddingMedium, vertical = AppTheme.dimensions.paddingSmall),
+                            shape = RoundedCornerShape(AppTheme.dimensions.chipCornerRadius),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("approve_all_pending_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DoneAll,
+                                contentDescription = null,
+                                modifier = Modifier.size(AppTheme.dimensions.iconSmall),
+                                tint = Color.White
+                            )
+                            Spacer(modifier = Modifier.width(AppTheme.dimensions.extraSmall))
+                            Text(
+                                text = "Approve All (${pendingTransactions.size})",
+                                style = AppTheme.typography.labelSmall,
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { viewModel.batchRefineWithGemini() },
+                            shape = RoundedCornerShape(AppTheme.dimensions.chipCornerRadius),
+                            contentPadding = PaddingValues(horizontal = AppTheme.dimensions.paddingMedium, vertical = AppTheme.dimensions.paddingSmall),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("gemini_refine_all_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "Refine all with Gemini AI",
+                                modifier = Modifier.size(AppTheme.dimensions.iconSmall),
+                                tint = AppTheme.colors.primary
+                            )
+                            Spacer(modifier = Modifier.width(AppTheme.dimensions.extraSmall))
+                            Text(
+                                text = "Refine All",
+                                style = AppTheme.typography.labelSmall,
+                                color = AppTheme.colors.primary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    if (unreadNotifications.isNotEmpty()) {
+                        TextButton(
+                            onClick = { viewModel.markAllNotificationsRead() },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("mark_all_notifications_read_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DoneAll,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = AppTheme.colors.primary
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Mark all read",
+                                style = AppTheme.typography.labelSmall,
+                                color = AppTheme.colors.primary,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
 
             if (otherUnreadNotifications.isNotEmpty()) {
                 Text(
@@ -416,6 +487,13 @@ fun PendingTransactionsScreen(
                 )
             }
 
+            com.example.ui.analytics.InstrumentTypeFilterRow(
+                selectedType = selectedInstrumentFilter,
+                counts = instrumentCounts,
+                onSelectType = { selectedInstrumentFilter = it },
+                testTagPrefix = "pending_filter_instrument"
+            )
+
             if (filteredList.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -453,15 +531,21 @@ fun PendingTransactionsScreen(
                                 textAlign = TextAlign.Center
                             )
                             Text(
-                                text = when (selectedTab) {
-                                    "DUPLICATES" -> "Identical reference numbers, rapid broadcast alerts, and repeated transactions are automatically caught and flagged here."
-                                    "INCORRECT" -> "Transactions with inverted debit/credit types, OTP false positives, delivery updates, or corrupted amounts are automatically isolated here."
+                                text = when {
+                                    selectedInstrumentFilter != null -> "No ${com.example.ui.analytics.instrumentFilterLabel(selectedInstrumentFilter!!)} alerts match this filter."
+                                    selectedTab == "DUPLICATES" -> "Identical reference numbers, rapid broadcast alerts, and repeated transactions are automatically caught and flagged here."
+                                    selectedTab == "INCORRECT" -> "Transactions with inverted debit/credit types, OTP false positives, delivery updates, or corrupted amounts are automatically isolated here."
                                     else -> "Extracted financial notifications and SMS alerts requiring your approval will appear here before being permanently added to your financial ledger."
                                 },
                                 style = AppTheme.typography.bodySmall,
                                 color = AppTheme.colors.textSecondary,
                                 textAlign = TextAlign.Center
                             )
+                            if (selectedInstrumentFilter != null) {
+                                TextButton(onClick = { selectedInstrumentFilter = null }) {
+                                    Text("Show All Types", fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     }
                 }
@@ -480,23 +564,28 @@ fun PendingTransactionsScreen(
                             dateFormatted = dateFormatter.format(Date(tx.timestamp)),
                             auditResult = auditMap[tx.id],
                             onApprove = { category ->
+                                val isCardDuplicate = tx.isDuplicate || auditMap[tx.id]?.isDuplicate == true
                                 val effectiveTx = if (category != null && category != tx.category) {
                                     viewModel.updatePendingTransactionCategory(tx, category, tx.merchant)
                                     tx.copy(category = category)
                                 } else {
                                     tx
                                 }
-                                viewModel.checkAndPromptDuePaymentMatch(effectiveTx)
+                                viewModel.checkAndPromptDuePaymentMatch(effectiveTx, allowDuplicateOverride = isCardDuplicate)
                             },
                             onReject = { viewModel.rejectPendingTransaction(tx.id) },
                             onRefineWithGemini = { viewModel.reclassifyTransactionWithGemini(tx.id) },
                             onUpdateCategoryAndMerchant = { newCat, newMerchant ->
                                 viewModel.updatePendingTransactionCategory(tx, newCat, newMerchant)
+                            },
+                            onChangeInstrument = { inst ->
+                                reassignTxTarget = tx to inst
                             }
                         )
                     }
                 }
             }
+        }
         }
     }
 
@@ -527,6 +616,30 @@ fun PendingTransactionsScreen(
         )
     }
 
+    reassignTxTarget?.let { (tx, inst) ->
+        com.example.ui.analytics.ReassignInstrumentDialog(
+            txTitle = tx.merchant.ifBlank { tx.bankName },
+            txAmountText = "$currencySymbol${"%,.0f".format(tx.amount)}",
+            isCredit = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.isCreditBankTransaction(tx),
+            initialInstrument = inst,
+            overview = accountsOverviewForPicker,
+            onConfirm = { type, name, last4 ->
+                viewModel.reassignBankTransactionInstrument(tx, type, name, last4)
+                reassignTxTarget = null
+            },
+            onRemoveLink = if (inst.isExplicitOverride) {
+                {
+                    viewModel.clearBankTransactionInstrumentLink(tx)
+                    reassignTxTarget = null
+                }
+            } else null,
+            onRemoveInstrumentEntity = { type, name, last4 ->
+                viewModel.removeInstrumentEntity(type, name, last4)
+            },
+            onDismiss = { reassignTxTarget = null }
+        )
+    }
+
     val similarPrompt by viewModel.similarTransactionsPrompt.collectAsStateWithLifecycle()
     if (similarPrompt != null) {
         com.example.ui.components.SimilarTransactionsPromptDialog(
@@ -546,8 +659,8 @@ fun PendingTransactionsScreen(
         com.example.ui.components.DuePaymentMatchPromptDialog(
             prompt = dueMatchPrompt!!,
             currencySymbol = currencySymbol,
-            onConfirmSettle = {
-                viewModel.confirmSettleDuePaymentMatch()
+            onConfirmSettle = { candidate ->
+                viewModel.confirmSettleDuePaymentMatch(candidate)
             },
             onRejectKeepSeparate = {
                 val tx = dueMatchPrompt!!.transaction
@@ -632,7 +745,8 @@ fun PendingTransactionCard(
     onApprove: (selectedCategory: String?) -> Unit,
     onReject: () -> Unit,
     onRefineWithGemini: () -> Unit = {},
-    onUpdateCategoryAndMerchant: (newCategory: String, newMerchant: String) -> Unit = { _, _ -> }
+    onUpdateCategoryAndMerchant: (newCategory: String, newMerchant: String) -> Unit = { _, _ -> },
+    onChangeInstrument: ((com.example.ui.analytics.ResolvedTransactionInstrument) -> Unit)? = null
 ) {
     val isDup = transaction.isDuplicate || auditResult?.isDuplicate == true
     val dupReason = if (!transaction.duplicateReason.isNullOrBlank()) transaction.duplicateReason!! else (auditResult?.duplicateReason ?: "Potential duplicate transaction detected.")
@@ -640,11 +754,19 @@ fun PendingTransactionCard(
     val isInc = transaction.isIncorrect || auditResult?.isIncorrect == true
     val incReason = if (!transaction.incorrectReason.isNullOrBlank()) transaction.incorrectReason!! else (auditResult?.incorrectReason ?: "Potential parsing anomaly or non-financial alert.")
 
-    val isCredit = transaction.type.equals("CREDIT", ignoreCase = true)
-    var selectedCategory by remember(transaction.id, transaction.category) {
-        mutableStateOf(
-            com.example.data.model.CategoryFallbackResolver.resolveCategoryKey(transaction.category)
+    val isCredit = remember(transaction.type, transaction.category, transaction.classification, transaction.originalText) {
+        com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.isCreditBankTransaction(transaction)
+    }
+    val validIncomeCategoryKeys = remember {
+        setOf(
+            "SELF_TRANSFER", "PEER_TRANSFER", "SALARY", "RENT", "FREELANCE",
+            "INVESTMENT", "INTEREST", "REFUND", "CASHBACK", "BONUS", "SAVING", "GENERAL"
         )
+    }
+    var selectedCategory by remember(transaction.id, transaction.category, isCredit) {
+        val resolved = com.example.data.model.CategoryFallbackResolver.resolveCategoryKey(transaction.category)
+        val sanitized = if (isCredit && resolved !in validIncomeCategoryKeys) "GENERAL" else resolved
+        mutableStateOf(sanitized)
     }
     val isSelfTransfer = com.example.data.model.CategoryFallbackResolver.isSelfTransferCategory(selectedCategory)
     val isPeerTransfer = com.example.data.model.CategoryFallbackResolver.isPeerTransferCategory(selectedCategory)
@@ -652,25 +774,47 @@ fun PendingTransactionCard(
     var showEditDetailsDialog by remember { mutableStateOf(false) }
     var editedMerchantName by remember(transaction.merchant) { mutableStateOf(transaction.merchant) }
 
-    val categories = remember {
-        listOf(
-            "SELF_TRANSFER" to "Self Transfer (Net ₹0)",
-            "PEER_TRANSFER" to "Peer Transfer (P2P)",
-            "OUTSIDE_FOOD" to "Dining & Food",
-            "GROCERIES" to "Groceries",
-            "SHOPPING" to "Shopping",
-            "FUEL" to "Fuel & Commute",
-            "TRAVEL" to "Travel",
-            "RECHARGE" to "Recharge & Utilities",
-            "ELECTRICITY" to "Electricity & Bills",
-            "INTERNET" to "Internet & WiFi",
-            "OTT" to "OTT Subscriptions",
-            "PHARMACY" to "Medicines",
-            "EMI" to "Loan / EMI",
-            "RENT" to "Rent & Housing",
-            "INVESTMENT" to "Investment / SIP",
-            "GENERAL" to "General Expense"
-        )
+    val categories = remember(isCredit) {
+        if (isCredit) {
+            listOf(
+                "SELF_TRANSFER" to "Self Transfer (Net ₹0)",
+                "PEER_TRANSFER" to "Peer Transfer (P2P)",
+                "SALARY" to "Salary",
+                "RENT" to "Rental Income",
+                "FREELANCE" to "Freelance / Consulting",
+                "INVESTMENT" to "Investment / Dividend",
+                "INTEREST" to "Interest",
+                "REFUND" to "Refund",
+                "CASHBACK" to "Cashback / Reward",
+                "BONUS" to "Bonus",
+                "SAVING" to "Saving / Maturity",
+                "GENERAL" to "General Income"
+            )
+        } else {
+            listOf(
+                "SELF_TRANSFER" to "Self Transfer (Net ₹0)",
+                "PEER_TRANSFER" to "Peer Transfer (P2P)",
+                "OUTSIDE_FOOD" to "Dining & Food",
+                "GROCERIES" to "Groceries",
+                "SHOPPING" to "Shopping",
+                "FUEL" to "Fuel & Commute",
+                "TRAVEL" to "Travel",
+                "RECHARGE" to "Recharge & Utilities",
+                "ELECTRICITY" to "Electricity & Bills",
+                "INTERNET" to "Internet & WiFi",
+                "OTT" to "OTT Subscriptions",
+                "INSURANCE" to "Insurance",
+                "PHARMACY" to "Medicines",
+                "HOSPITAL" to "Hospital & Health",
+                "EMI" to "Loan / EMI",
+                "CHIT" to "Chit Payments",
+                "RENT" to "Rent & Housing",
+                "INVESTMENT" to "Investment / SIP",
+                "SAVING" to "Saving / RD",
+                "DONATION" to "Donation & Charity",
+                "GENERAL" to "General Expense"
+            )
+        }
     }
 
     val enrichedMerchant = remember(transaction.merchant, transaction.bankName, transaction.originalText) {
@@ -700,87 +844,90 @@ fun PendingTransactionCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Header Row: Circular Brand Disc, Title & Subtitle, Amount + Status Dot Pill
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val maxAmountWidth = (maxWidth * 0.42f).coerceAtLeast(88.dp)
                 Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    BrandLogoView(
-                        name = if (transaction.merchant.isNotBlank()) transaction.merchant else transaction.bankName,
-                        badgeSize = 44.dp,
-                        shape = CircleShape,
-                        fallbackCategory = selectedCategory
-                    )
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        BrandLogoView(
+                            name = if (transaction.merchant.isNotBlank()) transaction.merchant else transaction.bankName,
+                            badgeSize = 44.dp,
+                            shape = CircleShape,
+                            fallbackCategory = selectedCategory
+                        )
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = if (transaction.merchant.isNotBlank()) transaction.merchant else transaction.bankName,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SleekTxTokens.TitleInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (enrichedMerchant.isVerifiedBrand) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = "Verified Merchant",
+                                        tint = SleekTxTokens.SuccessDot,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${enrichedMerchant.subtitle} • ${transaction.bankName}${if (transaction.accountNumberLast4.isNotBlank()) " (••${transaction.accountNumberLast4})" else ""} • $dateFormatted",
+                                fontSize = 11.5.sp,
+                                color = SleekTxTokens.SubtitleSlate,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
 
                     Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.widthIn(max = maxAmountWidth)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = if (transaction.merchant.isNotBlank()) transaction.merchant else transaction.bankName,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SleekTxTokens.TitleInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (enrichedMerchant.isVerifiedBrand) {
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = "Verified Merchant",
-                                    tint = SleekTxTokens.SuccessDot,
-                                    modifier = Modifier.size(14.dp)
-                                )
+                        AutoSizeAmountText(
+                            text = "${if (isCredit) "+" else "-"}$currencySymbol${"%,.2f".format(transaction.amount)}",
+                            color = if (isCredit) SleekTxTokens.IncomeAmountEmerald else SleekTxTokens.ExpenseAmountInk,
+                            baseFontSize = 15.sp,
+                            minFontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        SleekTransactionStatusPill(
+                            label = when {
+                                isDup -> "DUPLICATE"
+                                isInc -> "REVIEW"
+                                isCredit -> "INCOME"
+                                else -> "PENDING"
+                            },
+                            tone = when {
+                                isDup -> SleekTxStatusTone.PENDING
+                                isInc -> SleekTxStatusTone.FAILED
+                                isCredit -> SleekTxStatusTone.SUCCESS
+                                else -> SleekTxStatusTone.PENDING
                             }
-                        }
-                        Text(
-                            text = "${enrichedMerchant.subtitle} • ${transaction.bankName}${if (transaction.accountNumberLast4.isNotBlank()) " (••${transaction.accountNumberLast4})" else ""} • $dateFormatted",
-                            fontSize = 11.5.sp,
-                            color = SleekTxTokens.SubtitleSlate,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Text(
-                        text = "${if (isCredit) "+" else "-"}$currencySymbol${"%,.2f".format(transaction.amount)}",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = if (isCredit) SleekTxTokens.IncomeAmountEmerald else SleekTxTokens.ExpenseAmountInk,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    SleekTransactionStatusPill(
-                        label = when {
-                            isDup -> "DUPLICATE"
-                            isInc -> "REVIEW"
-                            isCredit -> "INCOME"
-                            else -> "PENDING"
-                        },
-                        tone = when {
-                            isDup -> SleekTxStatusTone.PENDING
-                            isInc -> SleekTxStatusTone.FAILED
-                            isCredit -> SleekTxStatusTone.SUCCESS
-                            else -> SleekTxStatusTone.PENDING
-                        }
-                    )
                 }
             }
 
@@ -822,19 +969,19 @@ fun PendingTransactionCard(
                     IconButton(
                         onClick = onRefineWithGemini,
                         modifier = Modifier
-                            .size(28.dp)
                             .testTag("gemini_refine_btn_${transaction.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Default.AutoAwesome,
                             contentDescription = "Refine with Gemini AI",
                             tint = AppTheme.colors.primary,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
 
                     // Category selector pill
                     Box {
+                        val (selectedCatIcon, _, selectedCatTint) = com.example.ui.components.getCategoryStyling(selectedCategory)
                         Surface(
                             shape = RoundedCornerShape(AppTheme.dimensions.extraSmall + 2.dp),
                             color = AppTheme.colors.cardSecondary,
@@ -845,6 +992,12 @@ fun PendingTransactionCard(
                                 modifier = Modifier.padding(horizontal = AppTheme.dimensions.paddingSmall, vertical = AppTheme.dimensions.extraSmall - 1.dp),
                                 horizontalArrangement = Arrangement.spacedBy(AppTheme.dimensions.extraSmall)
                             ) {
+                                Icon(
+                                    imageVector = selectedCatIcon,
+                                    contentDescription = null,
+                                    tint = selectedCatTint,
+                                    modifier = Modifier.size(14.dp)
+                                )
                                 Text(
                                     text = "Category: ${categories.find { it.first == selectedCategory }?.second ?: selectedCategory}",
                                     style = AppTheme.typography.labelSmall,
@@ -860,7 +1013,24 @@ fun PendingTransactionCard(
                             onDismissRequest = { showCategoryMenu = false }
                         ) {
                             categories.forEach { (catKey, catLabel) ->
+                                val (catIcon, catBg, catTint) = com.example.ui.components.getCategoryStyling(catKey)
                                 DropdownMenuItem(
+                                    leadingIcon = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(catBg),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = catIcon,
+                                                contentDescription = null,
+                                                tint = catTint,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    },
                                     text = { Text(catLabel, style = AppTheme.typography.bodyMedium) },
                                     onClick = {
                                         selectedCategory = catKey
@@ -876,14 +1046,13 @@ fun PendingTransactionCard(
                     IconButton(
                         onClick = { showEditDetailsDialog = true },
                         modifier = Modifier
-                            .size(28.dp)
                             .testTag("edit_tx_btn_${transaction.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Edit,
                             contentDescription = "Edit merchant & category",
                             tint = AppTheme.colors.primary,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -917,7 +1086,11 @@ fun PendingTransactionCard(
                             modifier = Modifier.size(AppTheme.dimensions.iconSmall)
                         )
                         Text(
-                            text = "Matches Planned Debit: '${transaction.matchedDebitTitle ?: "Planned Expense"}'",
+                            text = if (isCredit) {
+                                "Matches Planned Income: '${transaction.matchedDebitTitle ?: "Planned Income"}'"
+                            } else {
+                                "Matches Planned Debit: '${transaction.matchedDebitTitle ?: "Planned Expense"}'"
+                            },
                             style = AppTheme.typography.labelSmall,
                             color = AppTheme.colors.primary
                         )
@@ -999,6 +1172,23 @@ fun PendingTransactionCard(
                 }
             }
 
+            val resolvedInstrument = remember(transaction) {
+                com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.resolveInstrumentForBankTx(transaction)
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                com.example.ui.analytics.TransactionInstrumentLogoBadge(
+                    instrument = resolvedInstrument,
+                    onClick = if (onChangeInstrument != null) {
+                        { onChangeInstrument(resolvedInstrument) }
+                    } else null,
+                    modifier = Modifier.testTag("pending_instrument_badge_${transaction.id}")
+                )
+            }
+
             // Transfer Status & One-Tap Reclassification Chips
             if (isSelfTransfer || isPeerTransfer) {
                 Surface(
@@ -1044,7 +1234,7 @@ fun PendingTransactionCard(
                 val transferChips = listOf(
                     "SELF_TRANSFER" to "Self Transfer",
                     "PEER_TRANSFER" to "Peer Transfer",
-                    "GENERAL" to "Expense"
+                    "GENERAL" to if (isCredit) "Income" else "Expense"
                 )
                 transferChips.forEach { (chipKey, chipLabel) ->
                     val isSelected = when (chipKey) {
@@ -1080,8 +1270,8 @@ fun PendingTransactionCard(
                 isSelfTransfer -> "Save Self Transfer"
                 isPeerTransfer -> "Save Peer Transfer"
                 isInc -> if (isCredit) "Approve Income" else "Approve Expense"
-                transaction.matchedDebitId != null -> "Mark as Paid"
                 isCredit -> "Approve Income"
+                transaction.matchedDebitId != null -> "Mark as Paid"
                 else -> "Approve Expense"
             }
 

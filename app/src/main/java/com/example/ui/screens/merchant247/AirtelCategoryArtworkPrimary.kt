@@ -146,7 +146,7 @@ fun BillCategoryAnimatedArtwork(
             iconType = iconType,
             phase = phase,
             pulse = pulse,
-            caption = "IGL • MGL • ADANI",
+            caption = "IGL • MGL • GUJ GAS",
             captionColor = Color(0xFF0F766E),
             modifier = modifier
         ) { ArtworkPipedGasScene(pulse) }

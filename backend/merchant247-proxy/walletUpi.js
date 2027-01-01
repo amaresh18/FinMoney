@@ -1,4 +1,5 @@
 import { createRazorpayClient, isNonPlaceholderCredential } from "./razorpayPg.js";
+import { getConvenienceFeeRates } from "./contract.js";
 
 export function isSafeHttpsUrl(rawUrl) {
   try {
@@ -18,12 +19,7 @@ export function isSafeHttpsUrl(rawUrl) {
   }
 }
 
-const PAYMENT_METHOD_RATES = {
-  UPI: { ratePercent: 0.0, gstPercent: 0.0 },
-  DEBIT_CARD: { ratePercent: 0.9, gstPercent: 18.0 },
-  CREDIT_CARD: { ratePercent: 2.0, gstPercent: 18.0 },
-  NETBANKING: { ratePercent: 1.5, gstPercent: 18.0 }
-};
+const PAYMENT_METHOD_RATES = getConvenienceFeeRates();
 
 export function round2(value) {
   const num = Number(value);

@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.lazy.LazyColumn
@@ -456,9 +457,15 @@ fun IndGoogleCalendarDatePicker(
                 .navigationBarsPadding(),
             color = MaterialTheme.colorScheme.surface
         ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.TopCenter
+            ) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth()
+                    .fillMaxHeight()
                     .padding(bottom = 8.dp)
             ) {
                 // Google Calendar Style Top App Bar
@@ -470,13 +477,11 @@ fun IndGoogleCalendarDatePicker(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.size(40.dp)
-                        ) {
+                        IconButton(onClick = onDismiss) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Close",
@@ -487,7 +492,9 @@ fun IndGoogleCalendarDatePicker(
                             text = "Select dates",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = IndNavyHeader
+                            color = IndNavyHeader,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -551,6 +558,7 @@ fun IndGoogleCalendarDatePicker(
                         todayDateBorderColor = Color(0xFF00B050)
                     )
                 )
+            }
             }
         }
     }
@@ -1494,11 +1502,8 @@ fun ManageCustomCategoriesDialog(
                                         fontSize = 14.sp
                                     )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    IconButton(
-                                        onClick = { onEdit(cat) },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                                    IconButton(onClick = { onEdit(cat) }) {
                                         Icon(Icons.Filled.Edit, "Edit", tint = IndBlue, modifier = Modifier.size(18.dp))
                                     }
                                     IconButton(
@@ -1507,8 +1512,7 @@ fun ManageCustomCategoriesDialog(
                                             scope.launch {
                                                 deleteExpenseCount = expenseCountForCategory(cat.name)
                                             }
-                                        },
-                                        modifier = Modifier.size(36.dp)
+                                        }
                                     ) {
                                         Icon(Icons.Filled.Delete, "Delete", tint = IndRed, modifier = Modifier.size(18.dp))
                                     }

@@ -426,21 +426,21 @@ private fun LearnedRuleCard(
                         Text("Unblock", color = IndBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 } else {
-                    IconButton(onClick = onToggleAutoIgnored, modifier = Modifier.size(30.dp)) {
+                    IconButton(onClick = onToggleAutoIgnored) {
                         Icon(
                             imageVector = Icons.Outlined.Block,
                             contentDescription = "Mute / Ignore Pattern",
                             tint = IndTextMuted,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
+                IconButton(onClick = onDelete) {
                     Icon(
                         imageVector = Icons.Outlined.Delete,
                         contentDescription = "Delete Rule",
                         tint = IndRed.copy(alpha = 0.7f),
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

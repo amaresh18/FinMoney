@@ -181,9 +181,41 @@ class NotificationTransactionGateTest {
     @Test
     fun `referral invite loop is ignored`() {
         val notif = "Refer your friend and earn ₹100 directly in your bank account! Invite now."
-        val parsed = TransactionParser.parse(notif, "PhonePe")
-        val decision = NotificationTransactionGate.evaluate("PhonePe", notif, parsed, parsed.toParsedBankTransaction())
+        val parsed = NotificationTransactionGate.evaluate(
+            "PhonePe",
+            notif,
+            TransactionParser.parse(notif, "PhonePe"),
+            TransactionParser.parse(notif, "PhonePe").toParsedBankTransaction()
+        )
+        assertEquals(NotificationTransactionGate.Action.IGNORE, parsed.action)
+    }
 
-        assertEquals(NotificationTransactionGate.Action.IGNORE, decision.action)
+    @Test
+    fun `tricky bank and card promos with rupee amounts are ignored`() {
+        val promos = listOf(
+            "HDFC Bank" to "HDFC Credit Card: Flat Rs 500 off on dining! Valid till 31 Dec. T&C apply.",
+            "SBI Card" to "Enjoy 15% instant discount up to Rs 1,500 on Amazon! Shop now.",
+            "PhonePe" to "Get Rs 100 cashback when you pay bills via PhonePe UPI!",
+            "HDFCBK" to "Convert your spend to No Cost EMI & save Rs 2,000. Know more.",
+            "Axis Bank" to "Spend Rs 10,000 this month & earn 2,000 reward points + lounge access!",
+            "ICICIB" to "Instant loan of Rs 2,00,000 credited in 5 minutes! Apply now."
+        )
+        for ((sender, body) in promos) {
+            val parsed = TransactionParser.parse(body, sender)
+            val decision = NotificationTransactionGate.evaluate(sender, body, parsed, parsed.toParsedBankTransaction())
+            assertEquals("Expected IGNORE for '$body'", NotificationTransactionGate.Action.IGNORE, decision.action)
+        }
+    }
+
+    @Test
+    fun `settled cashback credited to account still requires approval`() {
+        val sms = "Rs 150.00 cashback credited to your A/c XX1234 on 12-OCT-26. Ref 8811223344."
+        val parsed = TransactionParser.parse(sms, "HDFCBK")
+        val tx = parsed.toParsedBankTransaction()
+        val decision = NotificationTransactionGate.evaluate("HDFC Bank", sms, parsed, tx)
+
+        assertEquals(NotificationTransactionGate.Action.REQUEST_USER_APPROVAL, decision.action)
+        assertEquals(BankTxType.CREDIT, tx!!.type)
+        assertEquals(150.0, tx.amount, 0.01)
     }
 }

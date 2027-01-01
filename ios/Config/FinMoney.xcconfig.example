@@ -1,0 +1,5 @@
+// Copy to FinMoney.xcconfig (never commit real secrets).
+// Point to the exact same deployed backend/merchant247-proxy HTTPS URL used by Android.
+MERCHANT247_BASE_URL = https:/$()/your-finmoney-proxy.example.com/api/v1/external
+FIREBASE_PROJECT_ID = your-firebase-project-id
+APP_BUNDLE_ID = com.aistudio.finmoney.vqpz

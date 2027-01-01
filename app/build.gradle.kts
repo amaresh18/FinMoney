@@ -17,10 +17,10 @@ android {
 
   defaultConfig {
     applicationId = "com.aistudio.finmoney.vqpz"
-    minSdk = 24
+    minSdk = 26
     targetSdk = 36
-    versionCode = 320
-    versionName = "320.0"
+    versionCode = 329
+    versionName = "329.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -92,6 +92,7 @@ android {
   }
   kotlinOptions {
     jvmTarget = "17"
+    freeCompilerArgs += listOf("-Xskip-metadata-version-check")
   }
   buildFeatures {
     compose = true
@@ -164,6 +165,8 @@ dependencies {
   implementation("com.google.android.gms:play-services-auth:21.3.0")
   // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)
+  implementation(libs.mlkit.genai.prompt)
+  implementation(libs.mlkit.genai.decision)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.logging.interceptor)

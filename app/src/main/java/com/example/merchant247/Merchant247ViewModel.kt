@@ -976,6 +976,10 @@ class Merchant247ViewModel(
                 bbpsBillerInfo = null,
                 bbpsFetchResult = null,
                 lastBbpsPaymentResult = null,
+                prefillConsumerNumber = "",
+                prefillSavedParams = emptyMap(),
+                prefillAmountText = "",
+                autoFetchOnBillerReady = false,
                 errorMessage = null
             )
         }
@@ -991,10 +995,46 @@ class Merchant247ViewModel(
                 bbpsBillerInfo = null,
                 bbpsFetchResult = null,
                 lastBbpsPaymentResult = null,
+                prefillConsumerNumber = "",
+                prefillSavedParams = emptyMap(),
+                prefillAmountText = "",
+                autoFetchOnBillerReady = false,
                 errorMessage = null,
                 bannerMessage = null
             )
         }
+    }
+
+    fun switchToBbpsBillerPreservingInputs(
+        targetBiller: BbpsBiller,
+        mobileNumber: String,
+        currentParams: Map<String, String>
+    ) {
+        val cleanParams = currentParams
+            .mapNotNull { (k, v) ->
+                val tk = k.trim()
+                val tv = v.trim()
+                if (tk.isNotBlank() && tv.isNotBlank()) tk to tv else null
+            }
+            .toMap()
+        val primaryAccount = cleanParams.entries.firstOrNull { (key, value) ->
+            val keyLower = key.lowercase(Locale.US)
+            !BbpsBillHelpers.isMobileParamSpec(BbpsInputParamSpec(key)) &&
+                !keyLower.contains("dob") &&
+                !keyLower.contains("birth") &&
+                !keyLower.contains("date") &&
+                value.isNotBlank()
+        }?.value.orEmpty()
+        val cleanMobile = mobileNumber.trim()
+        _uiState.update { state ->
+            state.copy(
+                prefillConsumerNumber = primaryAccount.ifBlank { state.prefillConsumerNumber },
+                prefillSavedParams = cleanParams,
+                prefillMobileNumber = cleanMobile.ifBlank { state.prefillMobileNumber },
+                autoFetchOnBillerReady = false
+            )
+        }
+        selectBbpsBiller(targetBiller)
     }
 
     fun loadBbpsBillers(

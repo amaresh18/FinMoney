@@ -130,8 +130,109 @@ class BankNotificationListenerService : NotificationListenerService() {
             "com.cub.mobile",                        // City Union
             "com.dhanlaxmi.mobile",                  // Dhanlaxmi
             "com.jkbank.mobile",                     // J&K Bank
-            "com.bajaj.finserv"                      // Bajaj Finserv
+            "com.bajaj.finserv",                     // Bajaj Finserv
+
+            // Email Apps (instant bank/card transaction alert emails)
+            "com.google.android.gm",                 // Gmail
+            "com.microsoft.office.outlook",          // Microsoft Outlook
+            "com.yahoo.mobile.client.android.mail",  // Yahoo Mail
+            "com.samsung.android.email.provider",    // Samsung Email
+            "ch.protonmail.android",                 // Proton Mail
+            "com.readdle.spark",                     // Spark Mail
+            "com.google.android.apps.inbox",         // Inbox fallback
+            "com.fsck.k9",                           // K-9 Mail
+            "net.thunderbird.android"                // Thunderbird
         )
+
+        private const val EVENT_TIME_BUCKET_MS = 15_000L
+
+        internal fun isEmailPackage(packageName: String): Boolean {
+            val lower = packageName.lowercase()
+            return lower == "com.google.android.gm" ||
+                lower == "com.microsoft.office.outlook" ||
+                lower.contains("mail") ||
+                lower.contains("outlook") ||
+                lower.contains("thunderbird")
+        }
+
+        internal fun isMonitoredFinancialPackage(packageName: String): Boolean {
+            return MONITORED_PACKAGES.contains(packageName) ||
+                packageName.contains("messaging", ignoreCase = true) ||
+                packageName.contains("message", ignoreCase = true) ||
+                packageName.contains("sms", ignoreCase = true) ||
+                packageName.contains("mms", ignoreCase = true) ||
+                packageName.contains("bank", ignoreCase = true) ||
+                packageName.contains("whatsapp", ignoreCase = true) ||
+                packageName.contains("upi", ignoreCase = true) ||
+                packageName.contains("finance", ignoreCase = true) ||
+                isEmailPackage(packageName)
+        }
+
+        internal fun hasStrictSettledTransactionVerb(lowerBody: String): Boolean {
+            return lowerBody.contains("debited from") ||
+                lowerBody.contains("debited by") ||
+                lowerBody.contains("debited for") ||
+                lowerBody.contains("debited with") ||
+                lowerBody.contains("credited to your") ||
+                lowerBody.contains("credited to a/c") ||
+                lowerBody.contains("credited to account") ||
+                lowerBody.contains("credited with") ||
+                lowerBody.contains("credited by") ||
+                lowerBody.contains("is debited") ||
+                lowerBody.contains("has been debited") ||
+                lowerBody.contains("was debited") ||
+                lowerBody.contains("auto-debited") ||
+                lowerBody.contains("auto debited") ||
+                lowerBody.contains("is credited") ||
+                lowerBody.contains("has been credited") ||
+                lowerBody.contains("was credited") ||
+                lowerBody.contains("spent on") ||
+                lowerBody.contains("withdrawn from") ||
+                lowerBody.contains("deducted from") ||
+                lowerBody.contains("charged to") ||
+                lowerBody.contains("paid to ") ||
+                lowerBody.contains("paid ₹") ||
+                lowerBody.contains("paid rs") ||
+                lowerBody.contains("paid inr") ||
+                lowerBody.contains("sent ₹") ||
+                lowerBody.contains("sent rs") ||
+                lowerBody.contains("sent inr") ||
+                lowerBody.contains("received ₹") ||
+                lowerBody.contains("received rs") ||
+                lowerBody.contains("received inr") ||
+                lowerBody.contains("received from") ||
+                lowerBody.contains("refund credited") ||
+                lowerBody.contains("cashback credited") ||
+                lowerBody.contains("upi ref") ||
+                lowerBody.contains("autopay")
+        }
+
+        /**
+         * Builds a content- and time-bucket-aware deduplication key so that thread-reusing
+         * apps (Google Messages, Samsung Messages, WhatsApp, Gmail) never silently drop
+         * follow-up transaction notifications sharing the same Android sbn.key.
+         */
+        internal fun buildNotificationEventKey(
+            sbnKey: String,
+            title: String,
+            body: String,
+            postTimeMs: Long
+        ): String {
+            val normalized = "$title\n$body"
+                .lowercase()
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            val digest = try {
+                java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(normalized.toByteArray(Charsets.UTF_8))
+                    .take(8)
+                    .joinToString("") { "%02x".format(it) }
+            } catch (_: Exception) {
+                normalized.hashCode().toString()
+            }
+            val bucket = (postTimeMs / EVENT_TIME_BUCKET_MS).coerceAtLeast(0L)
+            return "${sbnKey.ifBlank { "no_key" }}|$bucket|$digest"
+        }
     }
 
     override fun onListenerConnected() {
@@ -185,11 +286,8 @@ class BankNotificationListenerService : NotificationListenerService() {
             return
         }
 
-        // 2. Ignore group summary notifications (child notifications contain actual transaction content)
-        if ((sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
-            Log.d(TAG, "Ignoring group summary notification from ${sbn.packageName}")
-            return
-        }
+        // 2. Skip group summary notifications ONLY if they carry no actionable transaction text
+        val isGroupSummary = (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
 
         // 3. Ignore active progress bar notifications (e.g. UPI transfer in progress before final completion)
         val extras = sbn.notification.extras
@@ -209,25 +307,14 @@ class BankNotificationListenerService : NotificationListenerService() {
             Log.d(TAG, "Device is locked (keyguard active). Capturing financial notification from ${sbn.packageName}")
         }
 
-        // 5. Basic deduplication to ignore rapid duplicate SBN events
-        val sbnKey = sbn.key
-        if (processedNotificationKeys.contains(sbnKey)) {
-            Log.d(TAG, "Ignoring rapid duplicate notification key: $sbnKey")
-            return
-        }
-        processedNotificationKeys.add(sbnKey)
-        if (processedNotificationKeys.size > 100) {
-            val iterator = processedNotificationKeys.iterator()
-            if (iterator.hasNext()) {
-                iterator.next()
-                iterator.remove()
-            }
-        }
-
-        processStatusBarNotification(sbn, applicationContext)
+        processStatusBarNotification(sbn, applicationContext, isGroupSummary = isGroupSummary)
     }
 
-    private fun processStatusBarNotification(sbn: StatusBarNotification, context: Context) {
+    private fun processStatusBarNotification(
+        sbn: StatusBarNotification,
+        context: Context,
+        isGroupSummary: Boolean = (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+    ) {
         val packageName = sbn.packageName ?: return
 
         try {
@@ -245,26 +332,70 @@ class BankNotificationListenerService : NotificationListenerService() {
 
             if (fullBody.isBlank()) return
 
-            val isFinancialContent = BankTransactionParser.isFinancialMessage(fullBody, title) ||
-                TransactionParser.isFinancialText(fullBody, title)
+            // Content- and time-bucket-aware deduplication so follow-up SMS/emails in the
+            // same thread (same sbn.key) are always captured immediately.
+            val eventKey = buildNotificationEventKey(sbn.key, title, fullBody, sbn.postTime)
+            synchronized(processedNotificationKeys) {
+                if (processedNotificationKeys.contains(eventKey)) {
+                    Log.d(TAG, "Ignoring duplicate notification event: $eventKey")
+                    return
+                }
+            }
 
-            val isMonitoredPkg = MONITORED_PACKAGES.contains(packageName) ||
-                packageName.contains("messaging", ignoreCase = true) ||
-                packageName.contains("message", ignoreCase = true) ||
-                packageName.contains("sms", ignoreCase = true) ||
-                packageName.contains("mms", ignoreCase = true) ||
-                packageName.contains("bank", ignoreCase = true) ||
-                packageName.contains("whatsapp", ignoreCase = true) ||
-                packageName.contains("upi", ignoreCase = true) ||
-                packageName.contains("finance", ignoreCase = true)
+            val lowerBody = "$title $fullBody".lowercase()
+            val hasStrictSettledVerb = hasStrictSettledTransactionVerb(lowerBody)
+            val isOsTaggedPromo = notification.category == Notification.CATEGORY_PROMO ||
+                notification.category == Notification.CATEGORY_RECOMMENDATION
+            if (isOsTaggedPromo && !hasStrictSettledVerb) {
+                Log.d(TAG, "Ignoring OS-tagged promo/recommendation notification from $packageName")
+                return
+            }
+
+            val hasCurrencyAndAccountHint = (lowerBody.contains("₹") || lowerBody.contains("rs") ||
+                lowerBody.contains("inr") || lowerBody.contains("usd") || lowerBody.contains("$")) &&
+                (lowerBody.contains("a/c") || lowerBody.contains("account") ||
+                    lowerBody.contains("acct") || lowerBody.contains("card") ||
+                    lowerBody.contains("bal") ||
+                    Regex("""(?:xx|\*\*|x)\d{3,4}\b""").containsMatchIn(lowerBody))
+
+            val isFinancialContent = BankTransactionParser.isFinancialMessage(fullBody, title) ||
+                TransactionParser.isFinancialText(fullBody, title) ||
+                (hasCurrencyAndAccountHint && hasStrictSettledVerb)
+
+            // Only drop group summaries when they are generic counts (e.g. "3 new messages")
+            // without explicit settled financial content.
+            if (isGroupSummary && !(isFinancialContent && hasStrictSettledVerb)) {
+                Log.d(TAG, "Ignoring non-actionable group summary notification from $packageName")
+                return
+            }
+
+            val isEmailPkg = isEmailPackage(packageName)
+            val isMonitoredPkg = isMonitoredFinancialPackage(packageName)
+
+            // For email apps, only enqueue notifications that actually carry financial content
+            // so personal emails and newsletters don't flood the background worker.
+            if (isEmailPkg && !isFinancialContent) {
+                return
+            }
 
             if (!isMonitoredPkg && !isFinancialContent) {
                 if (com.example.BuildConfig.DEBUG &&
-                    (packageName.contains("message") || packageName.contains("sms") || packageName.contains("bank") || packageName.contains("pay"))
+                    (packageName.contains("message") || packageName.contains("sms") || packageName.contains("bank") || packageName.contains("pay") || isEmailPkg)
                 ) {
                     NotificationRawLogger.logRawNotification(sbn, title, fullBody, isMonitoredPkg, isFinancialContent)
                 }
                 return
+            }
+
+            synchronized(processedNotificationKeys) {
+                processedNotificationKeys.add(eventKey)
+                while (processedNotificationKeys.size > 200) {
+                    val iterator = processedNotificationKeys.iterator()
+                    if (iterator.hasNext()) {
+                        iterator.next()
+                        iterator.remove()
+                    }
+                }
             }
 
             if (com.example.BuildConfig.DEBUG) {
@@ -273,7 +404,7 @@ class BankNotificationListenerService : NotificationListenerService() {
                 Log.d(TAG, "Intercepted notification from $packageName ($title):\n$fullBody")
             }
 
-            BankSyncManager.processNotification(
+            BankSyncManager.enqueueNotification(
                 context = context,
                 title = title.ifBlank { "Bank Alert" },
                 text = fullBody,
@@ -315,14 +446,14 @@ class BankNotificationListenerService : NotificationListenerService() {
             line?.toString()?.takeIf { it.isNotBlank() }?.let { textPieces.add(it) }
         }
 
-        // MessagingStyle messages extraction for Google Messages, RCS, WhatsApp
+        // MessagingStyle messages extraction for Google Messages, RCS, WhatsApp.
+        // Prefer the LATEST message in EXTRA_MESSAGES so newly arrived bank alerts in an
+        // existing sender thread aren't overshadowed by older messages in the same thread.
+        val messagingExtracted = mutableListOf<String>()
         val messagingKeys = listOf(
             Notification.EXTRA_MESSAGES,
-            Notification.EXTRA_HISTORIC_MESSAGES,
-            "android.messages",
-            "android.messages.historic"
+            "android.messages"
         )
-
         for (key in messagingKeys) {
             try {
                 val rawObj = extras.get(key) ?: continue
@@ -339,22 +470,18 @@ class BankNotificationListenerService : NotificationListenerService() {
                             val msgText = item.getCharSequence("text")?.toString() ?: item.getString("text")
                             val msgSender = item.getCharSequence("sender")?.toString() ?: item.getString("sender")
                             if (!msgText.isNullOrBlank()) {
-                                if (!msgSender.isNullOrBlank()) {
-                                    textPieces.add("$msgSender: $msgText")
-                                } else {
-                                    textPieces.add(msgText)
-                                }
+                                messagingExtracted.add(
+                                    if (!msgSender.isNullOrBlank()) "$msgSender: $msgText" else msgText
+                                )
                             }
                         }
                         is Notification.MessagingStyle.Message -> {
                             val msgText = item.text?.toString()
                             val msgSender = item.senderPerson?.name?.toString() ?: item.sender?.toString()
                             if (!msgText.isNullOrBlank()) {
-                                if (!msgSender.isNullOrBlank()) {
-                                    textPieces.add("$msgSender: $msgText")
-                                } else {
-                                    textPieces.add(msgText)
-                                }
+                                messagingExtracted.add(
+                                    if (!msgSender.isNullOrBlank()) "$msgSender: $msgText" else msgText
+                                )
                             }
                         }
                     }
@@ -364,7 +491,19 @@ class BankNotificationListenerService : NotificationListenerService() {
             }
         }
 
-        // Fallback key-set scan for any hidden text/title fields
+        val latestMessagingBody = messagingExtracted.lastOrNull()?.takeIf { it.isNotBlank() }
+
+        // If MessagingStyle has a clear latest message, return it with title immediately so
+        // older SMS messages in the same bank sender thread don't pollute amount/merchant parsing.
+        if (latestMessagingBody != null) {
+            val freshBody = listOf(title, latestMessagingBody)
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString("\n")
+            return Pair(title, freshBody)
+        }
+
+        // Fallback key-set scan for any hidden text/title fields (Gmail, custom bank apps, OEMs)
         try {
             for (key in extras.keySet()) {
                 val value = extras.get(key) ?: continue

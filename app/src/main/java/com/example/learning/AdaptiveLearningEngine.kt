@@ -9,8 +9,14 @@ import com.example.data.bank.ParsedBankTransaction
 import com.example.data.local.AppDatabase
 import com.example.data.local.FinMoneyDao
 import com.example.data.model.BankTransactionRecord
+import com.example.data.model.DebitCategory
 import com.example.data.model.DebitItem
+import com.example.data.model.IncomeCategory
 import com.example.data.model.LearnedTransactionRule
+import com.example.data.model.getDisplayTitle
+import com.example.data.model.getTagList
+import com.example.service.ai.OnDeviceGenAiLlmEngine
+import com.example.service.ai.OnDeviceMessageSlmEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -537,6 +543,52 @@ object AdaptiveLearningEngine {
         )
 
         dao.insertOrUpdateLearnedRule(updatedRule)
+        OnDeviceMessageSlmEngine.recordUserFeedback(
+            merchantOrKey = patternKey,
+            correctedCategory = updatedRule.learnedCategory,
+            rejected = false,
+            preferredTitle = updatedRule.learnedTitle
+        )
+
+        // Also record an alias rule keyed on the new title when the user renamed the payee,
+        // so future manual or imported transactions using the new title auto-identify the same category.
+        val renamedTitle = newItem.title.trim()
+        val renamedKey = extractPatternKey(merchant = renamedTitle, rawText = "", sender = "")
+            .ifBlank { normalizeCounterpartyKey(renamedTitle) }
+        if (renamedKey.isNotBlank() &&
+            renamedKey != patternKey &&
+            isValidPatternKey(renamedKey)
+        ) {
+            val existingAlias = dao.getLearnedRuleByPattern(renamedKey, userId)
+            val aliasRule = LearnedTransactionRule(
+                id = existingAlias?.id ?: 0L,
+                userId = userId,
+                patternKey = renamedKey,
+                merchantDisplayName = existingAlias?.merchantDisplayName?.takeIf { it.isNotBlank() } ?: renamedTitle,
+                matchType = if (renamedKey.contains("@")) "VPA" else "MERCHANT",
+                learnedCategory = updatedRule.learnedCategory,
+                learnedCustomCategoryName = updatedRule.learnedCustomCategoryName,
+                learnedTitle = renamedTitle,
+                learnedTags = updatedRule.learnedTags,
+                isAutoIgnored = false,
+                rejectCount = 0,
+                approveCount = existingAlias?.approveCount ?: 0,
+                editCount = (existingAlias?.editCount ?: 0) + 1,
+                notes = "Alias learned from user edit: '$renamedTitle' [${updatedRule.learnedCategory}]",
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.insertOrUpdateLearnedRule(aliasRule)
+            OnDeviceMessageSlmEngine.recordUserFeedback(
+                merchantOrKey = renamedKey,
+                correctedCategory = updatedRule.learnedCategory,
+                rejected = false,
+                preferredTitle = renamedTitle
+            )
+        }
+        try {
+            OnDeviceGenAiLlmEngine.invalidatePredictionCache()
+        } catch (_: Throwable) {}
+
         Log.i(TAG, "Self-learning: Updated rule for '$patternKey' -> Category: ${updatedRule.learnedCategory}, Title: ${updatedRule.learnedTitle}, Tags: ${updatedRule.learnedTags}")
         return updatedRule
     }
@@ -617,6 +669,52 @@ object AdaptiveLearningEngine {
         )
 
         dao.insertOrUpdateLearnedRule(updatedRule)
+        OnDeviceMessageSlmEngine.recordUserFeedback(
+            merchantOrKey = patternKey,
+            correctedCategory = finalCategory,
+            rejected = false,
+            preferredTitle = finalTitle
+        )
+
+        val trimmedNewTitle = newTitle.trim()
+        val renamedKey = if (trimmedNewTitle.isNotBlank()) {
+            extractPatternKey(merchant = trimmedNewTitle, rawText = "", sender = "")
+                .ifBlank { normalizeCounterpartyKey(trimmedNewTitle) }
+        } else ""
+        if (renamedKey.isNotBlank() &&
+            renamedKey != patternKey &&
+            isValidPatternKey(renamedKey)
+        ) {
+            val existingAlias = dao.getLearnedRuleByPattern(renamedKey, userId)
+            val aliasRule = LearnedTransactionRule(
+                id = existingAlias?.id ?: 0L,
+                userId = userId,
+                patternKey = renamedKey,
+                merchantDisplayName = existingAlias?.merchantDisplayName?.takeIf { it.isNotBlank() } ?: trimmedNewTitle,
+                matchType = if (renamedKey.contains("@")) "VPA" else "MERCHANT",
+                learnedCategory = finalCategory,
+                learnedCustomCategoryName = updatedRule.learnedCustomCategoryName,
+                learnedTitle = trimmedNewTitle,
+                learnedTags = updatedRule.learnedTags,
+                isAutoIgnored = false,
+                rejectCount = 0,
+                approveCount = existingAlias?.approveCount ?: 0,
+                editCount = (existingAlias?.editCount ?: 0) + 1,
+                notes = "Alias learned from pending edit: '$trimmedNewTitle' [$finalCategory]",
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.insertOrUpdateLearnedRule(aliasRule)
+            OnDeviceMessageSlmEngine.recordUserFeedback(
+                merchantOrKey = renamedKey,
+                correctedCategory = finalCategory,
+                rejected = false,
+                preferredTitle = trimmedNewTitle
+            )
+        }
+        try {
+            OnDeviceGenAiLlmEngine.invalidatePredictionCache()
+        } catch (_: Throwable) {}
+
         Log.i(TAG, "Self-learning: Saved pending edit rule for '$patternKey' -> Category: $finalCategory, Title: $finalTitle")
         return updatedRule
     }
@@ -704,6 +802,12 @@ object AdaptiveLearningEngine {
         )
 
         dao.insertOrUpdateLearnedRule(updatedRule)
+        OnDeviceMessageSlmEngine.recordUserFeedback(
+            merchantOrKey = patternKey,
+            correctedCategory = finalCategory,
+            rejected = false,
+            preferredTitle = finalTitle
+        )
         Log.i(TAG, "Self-learning: Recorded approval for '$patternKey' ($finalCategory / $finalTitle)")
         return updatedRule
     }
@@ -775,6 +879,10 @@ object AdaptiveLearningEngine {
         )
 
         dao.insertOrUpdateLearnedRule(updatedRule)
+        OnDeviceMessageSlmEngine.recordUserFeedback(
+            merchantOrKey = patternKey,
+            rejected = true
+        )
         Log.i(TAG, "Self-learning: Recorded rejection for '$patternKey' (count=$newRejectCount, autoIgnored=$shouldAutoIgnore)")
         return updatedRule
     }
@@ -900,6 +1008,326 @@ object AdaptiveLearningEngine {
         }
         if (candidateKeys.isEmpty()) return null
         return findValidLearnedRule(dao, candidateKeys, userId)
+    }
+
+    /**
+     * Builds a concise prompt context summarizing the user's self-learned counterparty rules,
+     * preferred display titles, auto-ignored patterns, and tracked own-account endings so
+     * on-device Gemini Nano inference continually adapts to every user action.
+     */
+    suspend fun buildLlmPromptHints(
+        dao: FinMoneyDao,
+        userId: String = "",
+        extraSlmHints: String = OnDeviceMessageSlmEngine.getTopLearnedHintsForPrompt(),
+        maxEntries: Int = 12
+    ): String {
+        return try {
+            ensureSanitizedOnce(dao, userId)
+            val rules = dao.getAllLearnedRulesDirect(userId)
+                .filter { !isPoisonedOrInvalidRule(it) }
+                .sortedByDescending { (it.editCount * 3L + it.approveCount) * 10_000_000L + (it.updatedAt / 1000L) }
+                .take(maxEntries.coerceIn(1, 20))
+
+            val recentOwnedAccounts = try {
+                val txByTail = linkedMapOf<String, String>()
+                val recentTxs = dao.getRecentBankTransactionsDirect(60, userId)
+                for (tx in recentTxs) {
+                    val digits = tx.accountNumberLast4.filter(Char::isDigit)
+                    if (digits.length < 3) continue
+                    val tail = digits.takeLast(4)
+                    val clsLower = tx.classification.trim().lowercase()
+                    val inst = when {
+                        clsLower.contains("credit") -> "CREDIT_CARD"
+                        clsLower.contains("debit") && clsLower.contains("card") -> "DEBIT_CARD"
+                        else -> "BANK_ACCOUNT"
+                    }
+                    val bankClean = tx.bankName.trim().take(20)
+                    val isGeneric = bankClean.isBlank() || bankClean.lowercase() in setOf(
+                        "bank", "bank account", "phonepe", "gpay", "google pay", "paytm", "upi", "cred", "bhim", "alert", "sms"
+                    )
+                    val existing = txByTail[tail]
+                    val entry = if (!isGeneric) "$bankClean XX$tail($inst)" else "XX$tail($inst)"
+                    if (existing == null || (existing.startsWith("XX") && !isGeneric)) {
+                        txByTail[tail] = entry
+                    }
+                    if (txByTail.size >= 6) break
+                }
+                txByTail.values.toList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+
+            val parts = ArrayList<String>(rules.size + 2)
+            if (recentOwnedAccounts.isNotEmpty()) {
+                parts.add("own_accts:${recentOwnedAccounts.joinToString(",")}")
+            }
+            for (rule in rules) {
+                val key = rule.patternKey.take(28)
+                if (rule.isAutoIgnored) {
+                    parts.add("skip:$key")
+                } else {
+                    val cat = rule.learnedCategory.ifBlank { "GENERAL" }
+                    val title = rule.learnedTitle.takeIf { it.isNotBlank() && !it.equals(key, ignoreCase = true) }
+                    if (title != null) {
+                        parts.add("$key=>$cat(\"${title.take(24)}\")")
+                    } else {
+                        parts.add("$key=>$cat")
+                    }
+                }
+            }
+
+            val combined = parts.joinToString("; ")
+            val finalStr = when {
+                combined.isBlank() -> extraSlmHints
+                extraSlmHints.isBlank() -> combined
+                else -> "$combined; $extraSlmHints"
+            }
+            finalStr.take(450)
+        } catch (_: Exception) {
+            extraSlmHints.take(450)
+        }
+    }
+
+    data class LearnedCategorySuggestion(
+        val categoryKey: String,
+        val customCategoryName: String = "",
+        val tags: List<String> = emptyList(),
+        val sourceLabel: String = ""
+    )
+
+    private val PURE_INCOME_ONLY_CATEGORIES = setOf(
+        "SALARY", "FREELANCE", "REFUND", "CASHBACK", "OTHER", "INCOME", "DIVIDEND", "BONUS", "BUSINESS", "GIFT"
+    )
+
+    private fun isUsableExpenseCategory(categoryKey: String, customName: String = ""): Boolean {
+        val upper = categoryKey.trim().uppercase(Locale.ROOT)
+        if (upper.isBlank() || upper == DebitCategory.GENERAL.name) return false
+        if (upper == DebitCategory.CUSTOM.name) return customName.trim().isNotBlank()
+        if (upper in PURE_INCOME_ONLY_CATEGORIES) return false
+        return DebitCategory.entries.any { it.name == upper }
+    }
+
+    /**
+     * Suggests an expense category (and optional custom category / tags) for a newly typed or created
+     * transaction using:
+     * 1. Learned rules from prior user edits / modifications / approvals
+     * 2. Most recent matching historical expenses
+     * 3. On-device SLM adaptation & neural category scorer
+     * 4. Deterministic merchant/keyword mapping fallback
+     */
+    fun suggestCategoryForTitleInput(
+        title: String,
+        notes: String = "",
+        learnedRules: List<LearnedTransactionRule> = emptyList(),
+        historicalDebits: List<DebitItem> = emptyList()
+    ): LearnedCategorySuggestion? {
+        val cleanTitle = title.trim()
+        val cleanNotes = notes.trim()
+        val combined = listOf(cleanTitle, cleanNotes).filter { it.isNotBlank() }.joinToString(" ").trim()
+        if (combined.length < 2) return null
+
+        val candidateKeys = LinkedHashSet<String>()
+        extractCandidatePatternKeys(merchant = cleanTitle, rawText = cleanNotes, sender = "")
+            .forEach { if (isValidPatternKey(it)) candidateKeys.add(it) }
+        val normalizedTitle = normalizeCounterpartyKey(cleanTitle)
+        if (isValidPatternKey(normalizedTitle)) {
+            candidateKeys.add(normalizedTitle)
+        }
+
+        // 1. LearnedTransactionRules created from earlier modifications or approvals
+        if (learnedRules.isNotEmpty() && candidateKeys.isNotEmpty()) {
+            val matchingRule = learnedRules
+                .asSequence()
+                .filter { !isPoisonedOrInvalidRule(it) && isUsableExpenseCategory(it.learnedCategory, it.learnedCustomCategoryName) }
+                .filter { rule ->
+                    val ruleKey = rule.patternKey.trim().lowercase(Locale.ROOT)
+                    val titleKey = normalizeCounterpartyKey(rule.learnedTitle)
+                    val displayKey = normalizeCounterpartyKey(rule.merchantDisplayName)
+                    ruleKey in candidateKeys ||
+                        (titleKey.isNotBlank() && titleKey in candidateKeys) ||
+                        (displayKey.isNotBlank() && displayKey in candidateKeys)
+                }
+                .sortedByDescending { (it.editCount * 3L + it.approveCount) * 10_000_000L + (it.updatedAt / 1000L) }
+                .firstOrNull()
+
+            if (matchingRule != null) {
+                val ruleTags = matchingRule.learnedTags
+                    .split(",")
+                    .map { it.trim().removePrefix("#") }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                return LearnedCategorySuggestion(
+                    categoryKey = matchingRule.learnedCategory.trim().uppercase(Locale.ROOT),
+                    customCategoryName = matchingRule.learnedCustomCategoryName.trim(),
+                    tags = ruleTags,
+                    sourceLabel = "Learned rule"
+                )
+            }
+        }
+
+        // 2. Historical Debits with matching counterparty / title
+        if (historicalDebits.isNotEmpty() && candidateKeys.isNotEmpty()) {
+            val matchingDebit = historicalDebits
+                .asSequence()
+                .filter { isUsableExpenseCategory(it.category, it.customCategoryName) }
+                .filter { debit ->
+                    val debitKeys = extractCandidatePatternKeys(
+                        merchant = debit.getDisplayTitle().ifBlank { debit.title },
+                        rawText = debit.notes,
+                        sender = ""
+                    )
+                    val normDisplay = normalizeCounterpartyKey(debit.getDisplayTitle())
+                    val normRaw = normalizeCounterpartyKey(debit.title)
+                    hasMatchingPatternKey(candidateKeys.toList(), debitKeys) ||
+                        (normDisplay.isNotBlank() && normDisplay in candidateKeys) ||
+                        (normRaw.isNotBlank() && normRaw in candidateKeys)
+                }
+                .maxByOrNull { maxOf(it.createdAt, it.paidDateTimestamp ?: 0L) }
+
+            if (matchingDebit != null) {
+                return LearnedCategorySuggestion(
+                    categoryKey = matchingDebit.category.trim().uppercase(Locale.ROOT),
+                    customCategoryName = matchingDebit.customCategoryName.trim(),
+                    tags = matchingDebit.getTagList(),
+                    sourceLabel = "Past entry"
+                )
+            }
+        }
+
+        // 3. On-Device SLM persistent adaptation bias (saved synchronously on edit)
+        val (adaptedCat, _) = OnDeviceMessageSlmEngine.findAdaptedPreference(
+            rawText = combined,
+            merchant = cleanTitle,
+            senderOrTitle = ""
+        )
+        if (!adaptedCat.isNullOrBlank() && isUsableExpenseCategory(adaptedCat)) {
+            return LearnedCategorySuggestion(
+                categoryKey = adaptedCat.trim().uppercase(Locale.ROOT),
+                sourceLabel = "AI memory"
+            )
+        }
+
+        // 4. On-Device SLM neural category head
+        val (slmCat, slmConf) = OnDeviceMessageSlmEngine.classifyManualTitleCategory(combined)
+        if (slmConf >= 0.45f && isUsableExpenseCategory(slmCat)) {
+            return LearnedCategorySuggestion(
+                categoryKey = slmCat.trim().uppercase(Locale.ROOT),
+                sourceLabel = "On-device AI"
+            )
+        }
+
+        // 5. Deterministic merchant & keyword rules fallback
+        val mapped = BankTransactionParser.CategoryMappingEngine.categorize(
+            rawText = combined,
+            title = cleanTitle,
+            merchantName = cleanTitle
+        )
+        if (isUsableExpenseCategory(mapped)) {
+            return LearnedCategorySuggestion(
+                categoryKey = mapped.trim().uppercase(Locale.ROOT),
+                sourceLabel = "Smart match"
+            )
+        }
+
+        return null
+    }
+
+    /**
+     * Automatically identifies category (and learned custom category/tags) when creating a new DebitItem
+     * if category is blank or GENERAL, based on learned rules, past modifications, SLM memory, and keywords.
+     */
+    suspend fun applyLearnedCategoryToNewDebit(
+        dao: FinMoneyDao,
+        item: DebitItem
+    ): DebitItem {
+        val userId = item.userId
+        ensureSanitizedOnce(dao, userId)
+
+        val needsCategory = item.category.isBlank() ||
+            item.category.equals(DebitCategory.GENERAL.name, ignoreCase = true)
+        val needsTags = item.tags.isBlank()
+        if (!needsCategory && !needsTags) return item
+
+        val learnedRules = try {
+            dao.getAllLearnedRulesDirect(userId)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val historicalDebits = try {
+            dao.getAllDebitsDirect(userId)
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        val suggestion = suggestCategoryForTitleInput(
+            title = item.title,
+            notes = item.notes,
+            learnedRules = learnedRules,
+            historicalDebits = historicalDebits
+        ) ?: return item
+
+        var updated = item
+        if (needsCategory && isUsableExpenseCategory(suggestion.categoryKey, suggestion.customCategoryName)) {
+            updated = updated.copy(
+                category = suggestion.categoryKey,
+                customCategoryName = suggestion.customCategoryName.ifBlank { item.customCategoryName }
+            )
+        }
+        if (needsTags && suggestion.tags.isNotEmpty()) {
+            updated = updated.copy(tags = suggestion.tags.joinToString(","))
+        }
+        return updated
+    }
+
+    /**
+     * Records income source modification feedback into the on-device SLM so future income credits
+     * with matching titles automatically inherit the learned income category.
+     */
+    fun learnFromIncomeModification(
+        title: String,
+        oldTitle: String = "",
+        category: String
+    ) {
+        val cleanCategory = category.trim().uppercase(Locale.ROOT)
+        if (cleanCategory.isBlank() || cleanCategory == IncomeCategory.OTHER.name) return
+        if (IncomeCategory.entries.none { it.name == cleanCategory }) return
+
+        listOf(oldTitle, title)
+            .map { normalizeCounterpartyKey(it) }
+            .filter { isValidPatternKey(it) }
+            .distinct()
+            .forEach { key ->
+                OnDeviceMessageSlmEngine.recordUserFeedback(
+                    merchantOrKey = key,
+                    correctedCategory = cleanCategory,
+                    rejected = false,
+                    preferredTitle = title.trim()
+                )
+            }
+    }
+
+    /**
+     * Infers a learned IncomeCategory for a newly added income credit when its category is blank or OTHER.
+     */
+    fun inferLearnedIncomeCategory(title: String, currentCategory: String): String {
+        val cleanCurrent = currentCategory.trim().uppercase(Locale.ROOT)
+        if (cleanCurrent.isNotBlank() && cleanCurrent != IncomeCategory.OTHER.name) {
+            return cleanCurrent
+        }
+        val (adaptedCat, _) = OnDeviceMessageSlmEngine.findAdaptedPreference(
+            rawText = title.trim(),
+            merchant = title.trim(),
+            senderOrTitle = ""
+        )
+        val candidate = adaptedCat?.trim()?.uppercase(Locale.ROOT).orEmpty()
+        return if (candidate.isNotBlank() &&
+            candidate != IncomeCategory.OTHER.name &&
+            IncomeCategory.entries.any { it.name == candidate }
+        ) {
+            candidate
+        } else {
+            cleanCurrent.ifBlank { IncomeCategory.OTHER.name }
+        }
     }
 
     /**

@@ -38,12 +38,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.model.BankTransactionRecord
 import com.example.data.model.CustomCategory
 import com.example.data.model.CustomExpenseTag
 import com.example.data.model.DebitCategory
 import com.example.data.model.DebitItem
+import com.example.data.model.IncomeCategory
 import com.example.data.model.IncomeSource
+import com.example.data.model.LearnedTransactionRule
 import com.example.data.model.getDisplayTitle
+import com.example.learning.AdaptiveLearningEngine
+import com.example.ui.analytics.AnalyticsAccountsAndP2pOverview
+import com.example.ui.analytics.ReassignInstrumentDialog
+import com.example.ui.analytics.ResolvedTransactionInstrument
+import com.example.ui.analytics.TransactionInstrumentLogoBadge
+import com.example.ui.analytics.TransactionInstrumentType
 import com.example.ui.components.AddCustomExpenseTagDialog
 import com.example.ui.components.CategoryMeta
 import com.example.ui.components.ConfirmDeleteDialog
@@ -59,6 +68,7 @@ fun CommonEntryScreen(
     customCategories: List<CustomCategory> = emptyList(),
     customExpenseTags: List<CustomExpenseTag> = emptyList(),
     allHistoricalDebits: List<DebitItem> = emptyList(),
+    learnedRules: List<LearnedTransactionRule> = emptyList(),
     pendingCustomCategoryName: String? = null,
     onPendingCustomCategoryApplied: () -> Unit = {},
     onOpenAddCustomCategory: () -> Unit = {},
@@ -67,6 +77,8 @@ fun CommonEntryScreen(
     onSaveIncome: (CommonIncomePayload) -> Unit,
     editingDebit: DebitItem? = null,
     editingIncome: IncomeSource? = null,
+    accountsOverview: AnalyticsAccountsAndP2pOverview = AnalyticsAccountsAndP2pOverview(),
+    initialLinkedBankTx: BankTransactionRecord? = null,
     onUpdateIncome: ((id: String, payload: CommonIncomePayload) -> Unit)? = null,
     onDeleteExpense: ((DebitItem) -> Unit)? = null,
     onDeleteIncome: ((IncomeSource) -> Unit)? = null,
@@ -116,11 +128,11 @@ fun CommonEntryScreen(
             .take(10)
     }
 
-    var formState by remember(initialEntryType, month, year, editingDebit?.id, editingIncome?.id) {
+    var formState by remember(initialEntryType, month, year, editingDebit?.id, editingIncome?.id, initialLinkedBankTx?.id) {
         mutableStateOf(
             when {
-                editingDebit != null -> CommonEntryValidator.fromDebitItem(editingDebit)
-                editingIncome != null -> CommonEntryValidator.fromIncomeSource(editingIncome, month, year)
+                editingDebit != null -> CommonEntryValidator.fromDebitItem(editingDebit, linkedBankTx = initialLinkedBankTx)
+                editingIncome != null -> CommonEntryValidator.fromIncomeSource(editingIncome, month, year, linkedBankTx = initialLinkedBankTx)
                 else -> CommonEntryFormState(
                     entryType = initialEntryType,
                     selectedDateMillis = CommonEntryValidator.defaultDateMillisForMonthYear(month, year)
@@ -131,16 +143,25 @@ fun CommonEntryScreen(
     var validationErrors by remember { mutableStateOf(CommonEntryValidationErrors()) }
     var showAllCategories by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
+    var showInstrumentPicker by remember { mutableStateOf(false) }
     var showAddCustomTagDialog by remember { mutableStateOf(false) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var savedCountInSession by remember { mutableIntStateOf(0) }
     var lastSavedBanner by remember { mutableStateOf<String?>(null) }
+    var categoryManuallySelected by remember(editingDebit?.id, editingIncome?.id) {
+        mutableStateOf(isEditMode)
+    }
+    var autoCategorySource by remember(editingDebit?.id, editingIncome?.id) {
+        mutableStateOf<String?>(null)
+    }
 
     // Apply newly created custom category automatically
     LaunchedEffect(pendingCustomCategoryName, customCategories) {
         val name = pendingCustomCategoryName?.trim()?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         val matched = customCategories.find { it.name.equals(name, ignoreCase = true) }
         val resolvedName = matched?.name ?: name
+        categoryManuallySelected = true
+        autoCategorySource = null
         formState = formState.copy(
             entryType = CommonEntryType.EXPENSE,
             expenseCategoryKey = DebitCategory.CUSTOM.name,
@@ -173,6 +194,8 @@ fun CommonEntryScreen(
                 if (addAnother && !isEditMode) {
                     savedCountInSession += 1
                     lastSavedBanner = "Saved expense \"${result.item.title}\" ($currencySymbol${formatCompactAmount(result.item.amount)})"
+                    categoryManuallySelected = false
+                    autoCategorySource = null
                     formState = CommonEntryValidator.resetAfterSaveKeepContext(formState)
                 } else {
                     onClose()
@@ -509,12 +532,62 @@ fun CommonEntryScreen(
                             state = formState,
                             titleError = validationErrors.titleError,
                             onTitleChange = { next ->
-                                formState = formState.copy(titleText = next)
+                                var updated = formState.copy(titleText = next)
+                                if (!isEditMode && !categoryManuallySelected) {
+                                    if (updated.entryType == CommonEntryType.EXPENSE) {
+                                        val suggestion = AdaptiveLearningEngine.suggestCategoryForTitleInput(
+                                            title = next,
+                                            notes = updated.expenseNotes,
+                                            learnedRules = learnedRules,
+                                            historicalDebits = allHistoricalDebits
+                                        )
+                                        if (suggestion != null) {
+                                            val isCustomValid = !suggestion.categoryKey.equals(DebitCategory.CUSTOM.name, ignoreCase = true) ||
+                                                allExpenseCategories.any {
+                                                    it.isCustom && it.customName.equals(suggestion.customCategoryName, ignoreCase = true)
+                                                }
+                                            val isStdValid = suggestion.categoryKey.equals(DebitCategory.CUSTOM.name, ignoreCase = true) ||
+                                                allExpenseCategories.any { !it.isCustom && it.key.equals(suggestion.categoryKey, ignoreCase = true) }
+                                            if (isCustomValid && isStdValid) {
+                                                val isAutoRec = suggestion.categoryKey.equals(DebitCategory.EMI.name, ignoreCase = true) ||
+                                                    suggestion.categoryKey.equals(DebitCategory.CHIT.name, ignoreCase = true)
+                                                val suggestedTags = if (updated.expenseTags.isEmpty() && suggestion.tags.isNotEmpty()) {
+                                                    suggestion.tags
+                                                } else {
+                                                    updated.expenseTags
+                                                }
+                                                updated = updated.copy(
+                                                    expenseCategoryKey = suggestion.categoryKey,
+                                                    customCategoryName = suggestion.customCategoryName,
+                                                    expenseTags = suggestedTags,
+                                                    isRecurring = if (isAutoRec) true else updated.isRecurring
+                                                )
+                                                autoCategorySource = suggestion.sourceLabel
+                                            }
+                                        } else {
+                                            autoCategorySource = null
+                                        }
+                                    } else {
+                                        val learnedIncCat = AdaptiveLearningEngine.inferLearnedIncomeCategory(
+                                            title = next,
+                                            currentCategory = IncomeCategory.OTHER.name
+                                        )
+                                        val matchedIncomeCat = com.example.data.model.IncomeCategory.entries.find {
+                                            it.name.equals(learnedIncCat, ignoreCase = true)
+                                        }
+                                        if (matchedIncomeCat != null && matchedIncomeCat != com.example.data.model.IncomeCategory.OTHER) {
+                                            updated = updated.copy(incomeCategory = matchedIncomeCat)
+                                        }
+                                    }
+                                }
+                                formState = updated
                                 if (validationErrors.titleError != null) {
                                     validationErrors = validationErrors.copy(titleError = null)
                                 }
                             },
                             onApplyIncomePreset = { preset ->
+                                categoryManuallySelected = true
+                                autoCategorySource = null
                                 formState = formState.copy(
                                     titleText = preset.label,
                                     incomeCategory = preset.category,
@@ -529,10 +602,34 @@ fun CommonEntryScreen(
                             IncomeCategorySelectorSection(
                                 selectedCategory = formState.incomeCategory,
                                 onSelectCategory = { cat ->
+                                    categoryManuallySelected = true
                                     formState = formState.copy(incomeCategory = cat)
                                 }
                             )
                         } else {
+                            if (!autoCategorySource.isNullOrBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp)
+                                        .testTag("common_entry_auto_category_badge"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = IndBlue,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Auto-selected from $autoCategorySource",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = IndBlueDark
+                                    )
+                                }
+                            }
                             ExpenseCategorySelectorSection(
                                 selectedCategoryKey = formState.expenseCategoryKey,
                                 selectedCustomName = formState.customCategoryName,
@@ -542,6 +639,8 @@ fun CommonEntryScreen(
                                 categoryError = validationErrors.categoryError,
                                 onToggleShowAll = { showAllCategories = !showAllCategories },
                                 onSelectCategory = { key, customName ->
+                                    categoryManuallySelected = true
+                                    autoCategorySource = null
                                     val isAutoRecurring = key.equals(DebitCategory.EMI.name, ignoreCase = true) ||
                                         key.equals(DebitCategory.CHIT.name, ignoreCase = true)
                                     formState = formState.copy(
@@ -740,7 +839,10 @@ fun CommonEntryScreen(
                                                 .weight(1f)
                                                 .testTag("payment_method_bank"),
                                             onClick = {
-                                                formState = formState.copy(paymentMethod = ExpensePaymentMethod.BANK_OR_UPI)
+                                                formState = formState.copy(
+                                                    paymentMethod = ExpensePaymentMethod.BANK_OR_UPI,
+                                                    instrumentType = if (formState.hasExplicitInstrument) TransactionInstrumentType.BANK_ACCOUNT else formState.instrumentType
+                                                )
                                             }
                                         )
                                         SegmentedOptionPill(
@@ -753,7 +855,10 @@ fun CommonEntryScreen(
                                                 .weight(1f)
                                                 .testTag("payment_method_credit_card"),
                                             onClick = {
-                                                formState = formState.copy(paymentMethod = ExpensePaymentMethod.CREDIT_CARD)
+                                                formState = formState.copy(
+                                                    paymentMethod = ExpensePaymentMethod.CREDIT_CARD,
+                                                    instrumentType = if (formState.hasExplicitInstrument) TransactionInstrumentType.CREDIT_CARD else formState.instrumentType
+                                                )
                                             }
                                         )
                                         SegmentedOptionPill(
@@ -766,8 +871,73 @@ fun CommonEntryScreen(
                                                 .weight(1f)
                                                 .testTag("payment_method_debit_card"),
                                             onClick = {
-                                                formState = formState.copy(paymentMethod = ExpensePaymentMethod.DEBIT_CARD)
+                                                formState = formState.copy(
+                                                    paymentMethod = ExpensePaymentMethod.DEBIT_CARD,
+                                                    instrumentType = if (formState.hasExplicitInstrument) TransactionInstrumentType.DEBIT_CARD else formState.instrumentType
+                                                )
                                             }
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Linked Account / Card / Peer Picker (Both Expense & Income)
+                            val previewInstrument = remember(
+                                formState.instrumentType,
+                                formState.instrumentName,
+                                formState.instrumentLast4,
+                                formState.paymentMethod,
+                                formState.hasExplicitInstrument
+                            ) {
+                                val fallbackType = when {
+                                    isIncome -> TransactionInstrumentType.BANK_ACCOUNT
+                                    formState.paymentMethod == ExpensePaymentMethod.CREDIT_CARD -> TransactionInstrumentType.CREDIT_CARD
+                                    formState.paymentMethod == ExpensePaymentMethod.DEBIT_CARD -> TransactionInstrumentType.DEBIT_CARD
+                                    else -> TransactionInstrumentType.BANK_ACCOUNT
+                                }
+                                val resolvedType = formState.instrumentType ?: fallbackType
+                                ResolvedTransactionInstrument(
+                                    type = resolvedType,
+                                    name = formState.instrumentName.ifBlank { resolvedType.label },
+                                    last4 = if (resolvedType == TransactionInstrumentType.PEER_TRANSFER) "" else formState.instrumentLast4,
+                                    isExplicitOverride = formState.hasExplicitInstrument
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Linked Account / Card / Peer",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = IndTextSecondary
+                                )
+                                Surface(
+                                    onClick = { showInstrumentPicker = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = IndCardSecondary,
+                                    border = BorderStroke(1.dp, IndBorderSubtle),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 52.dp)
+                                        .testTag("common_entry_instrument_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        TransactionInstrumentLogoBadge(
+                                            instrument = previewInstrument,
+                                            onClick = { showInstrumentPicker = true },
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Change",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isIncome) IndGreenDark else IndBlue
                                         )
                                     }
                                 }
@@ -1061,6 +1231,52 @@ fun CommonEntryScreen(
                 }
             )
         }
+    }
+
+    if (showInstrumentPicker) {
+        val fallbackType = when {
+            isIncome -> TransactionInstrumentType.BANK_ACCOUNT
+            formState.paymentMethod == ExpensePaymentMethod.CREDIT_CARD -> TransactionInstrumentType.CREDIT_CARD
+            formState.paymentMethod == ExpensePaymentMethod.DEBIT_CARD -> TransactionInstrumentType.DEBIT_CARD
+            else -> TransactionInstrumentType.BANK_ACCOUNT
+        }
+        val currentType = formState.instrumentType ?: fallbackType
+        val initialInst = ResolvedTransactionInstrument(
+            type = currentType,
+            name = formState.instrumentName.ifBlank { currentType.label },
+            last4 = if (currentType == TransactionInstrumentType.PEER_TRANSFER) "" else formState.instrumentLast4,
+            isExplicitOverride = formState.hasExplicitInstrument
+        )
+        ReassignInstrumentDialog(
+            txTitle = formState.titleText.trim().ifBlank { if (isIncome) "Income Entry" else "Expense Entry" },
+            txAmountText = if (formState.parsedAmount > 0) "$currencySymbol${formatCompactAmount(formState.parsedAmount)}" else "",
+            isCredit = isIncome,
+            initialInstrument = initialInst,
+            overview = accountsOverview,
+            onConfirm = { pickedType, pickedName, pickedLast4 ->
+                val cleanLast4 = if (pickedType == TransactionInstrumentType.PEER_TRANSFER) "" else pickedLast4.filter { it.isDigit() }.takeLast(4)
+                val syncedPaymentMethod = when (pickedType) {
+                    TransactionInstrumentType.CREDIT_CARD -> ExpensePaymentMethod.CREDIT_CARD
+                    TransactionInstrumentType.DEBIT_CARD -> ExpensePaymentMethod.DEBIT_CARD
+                    TransactionInstrumentType.BANK_ACCOUNT,
+                    TransactionInstrumentType.PEER_TRANSFER -> ExpensePaymentMethod.BANK_OR_UPI
+                }
+                formState = formState.copy(
+                    instrumentType = pickedType,
+                    instrumentName = pickedName.trim(),
+                    instrumentLast4 = cleanLast4,
+                    hasExplicitInstrument = true,
+                    paymentMethod = if (!isIncome) syncedPaymentMethod else formState.paymentMethod,
+                    expenseCategoryKey = if (!isIncome && pickedType == TransactionInstrumentType.PEER_TRANSFER) {
+                        DebitCategory.PEER_TRANSFER.name
+                    } else {
+                        formState.expenseCategoryKey
+                    }
+                )
+                showInstrumentPicker = false
+            },
+            onDismiss = { showInstrumentPicker = false }
+        )
     }
 }
 

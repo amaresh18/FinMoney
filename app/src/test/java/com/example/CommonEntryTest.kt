@@ -14,6 +14,7 @@ import com.example.data.model.DebitCategory
 import com.example.data.model.DebitItem
 import com.example.data.model.IncomeCategory
 import com.example.data.model.IncomeSource
+import com.example.data.model.LearnedTransactionRule
 import com.example.ui.entry.CommonEntryBuildResult
 import com.example.ui.entry.CommonEntryFormState
 import com.example.ui.entry.CommonEntryType
@@ -526,5 +527,109 @@ class CommonEntryTest {
         assertEquals("Naveen CC Purchase", updatedPayload!!.title)
         assertEquals(IncomeCategory.OTHER.name, updatedPayload!!.category)
         assertEquals(1, closedCount)
+    }
+
+    @Test
+    fun createMode_autoIdentifiesCategoryFromLearnedRuleWhenTypingTitle() {
+        val savedExpenses = mutableListOf<DebitItem>()
+        val learnedRule = LearnedTransactionRule(
+            id = 7L,
+            patternKey = "city fuel station",
+            merchantDisplayName = "City Fuel Station",
+            learnedCategory = DebitCategory.FUEL.name,
+            learnedTitle = "City Fuel Station",
+            learnedTags = "Petrol,Commute",
+            editCount = 1,
+            approveCount = 1
+        )
+
+        composeTestRule.setContent {
+            FinMoneyTheme {
+                CommonEntryScreen(
+                    currencySymbol = "₹",
+                    month = 12,
+                    year = 2026,
+                    initialEntryType = CommonEntryType.EXPENSE,
+                    learnedRules = listOf(learnedRule),
+                    onSaveExpense = { savedExpenses.add(it) },
+                    onSaveIncome = {},
+                    onClose = {}
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("common_entry_amount_input").performScrollTo().performTextInput("1200")
+        composeTestRule.onNodeWithTag("common_entry_title_input").performScrollTo().performTextInput("City Fuel Station")
+
+        composeTestRule.onNodeWithTag("common_entry_auto_category_badge").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("common_entry_save_button").performClick()
+
+        assertEquals(1, savedExpenses.size)
+        assertEquals(DebitCategory.FUEL.name, savedExpenses[0].category)
+        assertTrue(savedExpenses[0].tags.contains("Petrol"))
+    }
+
+    @Test
+    fun expenseInstrumentLink_roundTripsCardAndAccountTags() {
+        val originalDebit = DebitItem(
+            id = 42L,
+            month = 12,
+            year = 2026,
+            category = DebitCategory.SHOPPING.name,
+            title = "Amazon Order",
+            amount = 2499.0,
+            isPaid = true,
+            isPaidViaCreditCard = false,
+            notes = "Order #123 [inst:BANK_ACCOUNT|HDFC Bank|0989]"
+        )
+
+        val form = CommonEntryValidator.fromDebitItem(originalDebit)
+        assertEquals(com.example.ui.analytics.TransactionInstrumentType.BANK_ACCOUNT, form.instrumentType)
+        assertEquals("HDFC Bank", form.instrumentName)
+        assertEquals("0989", form.instrumentLast4)
+        assertTrue(form.hasExplicitInstrument)
+
+        val changed = form.copy(
+            instrumentType = com.example.ui.analytics.TransactionInstrumentType.CREDIT_CARD,
+            instrumentName = "ICICI Bank",
+            instrumentLast4 = "4321",
+            hasExplicitInstrument = true,
+            paymentMethod = ExpensePaymentMethod.CREDIT_CARD
+        )
+        val built = (CommonEntryValidator.validateAndBuild(changed, editingDebit = originalDebit) as CommonEntryBuildResult.ValidExpense).item
+        assertTrue(built.isPaidViaCreditCard)
+        assertFalse(built.isPaidViaDebitCard)
+        assertTrue(built.notes.contains("[inst:CREDIT_CARD|ICICI Bank|4321]"))
+        assertTrue(built.notes.contains("Order #123"))
+    }
+
+    @Test
+    fun incomeInstrumentLink_roundTripsAccountAndPeerTags() {
+        val originalIncome = IncomeSource(
+            id = "inc_banktx:77",
+            title = "Refund from Rahul",
+            name = "Refund from Rahul",
+            amount = 5000.0,
+            category = IncomeCategory.REFUND.name,
+            isReceived = true,
+            sourceMonth = 12,
+            sourceYear = 2026,
+            instrumentTag = "[inst:BANK_ACCOUNT|HDFC Bank|0989]"
+        )
+
+        val form = CommonEntryValidator.fromIncomeSource(originalIncome, 12, 2026)
+        assertEquals(com.example.ui.analytics.TransactionInstrumentType.BANK_ACCOUNT, form.instrumentType)
+        assertEquals("HDFC Bank", form.instrumentName)
+        assertEquals("0989", form.instrumentLast4)
+        assertTrue(form.hasExplicitInstrument)
+
+        val switchedToPeer = form.copy(
+            instrumentType = com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER,
+            instrumentName = "Rahul Verma",
+            instrumentLast4 = "",
+            hasExplicitInstrument = true
+        )
+        val payload = (CommonEntryValidator.validateAndBuild(switchedToPeer) as CommonEntryBuildResult.ValidIncome).payload
+        assertEquals("[inst:PEER_TRANSFER|Rahul Verma|]", payload.instrumentTag)
     }
 }

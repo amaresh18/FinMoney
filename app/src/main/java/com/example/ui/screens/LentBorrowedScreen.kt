@@ -7,8 +7,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -33,6 +35,7 @@ import com.example.data.model.LoanTransaction
 import com.example.data.model.LoanType
 import com.example.service.LoanAgreementService
 import com.example.ui.FinMoneyViewModel
+import com.example.ui.components.AutoSizeAmountText
 import com.example.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -162,12 +165,19 @@ fun LentBorrowedScreen(
             }
         }
     ) { padding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .background(IndBackground)
-                .padding(16.dp)
+                .background(IndBackground),
+            contentAlignment = Alignment.TopCenter
+        ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 840.dp)
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .padding(horizontal = AppTheme.dimensions.screenHorizontal, vertical = 16.dp)
         ) {
             if (selectedContact == null) {
                 Surface(
@@ -193,9 +203,9 @@ fun LentBorrowedScreen(
                                 border = androidx.compose.foundation.BorderStroke(1.dp, IndGreen.copy(alpha = 0.45f))
                             ) {
                                 Column(modifier = Modifier.padding(14.dp)) {
-                                    Text("To receive", style = MaterialTheme.typography.labelMedium, color = Color(0xFF6EE7B7), fontWeight = FontWeight.SemiBold)
+                                    Text("To receive", style = MaterialTheme.typography.labelMedium, color = Color(0xFF6EE7B7), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Spacer(modifier = Modifier.height(4.dp))
-                                    Text("$currencySymbol${"%,.0f".format(totalLent)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                                    Text("$currencySymbol${"%,.0f".format(totalLent)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
 
@@ -206,9 +216,9 @@ fun LentBorrowedScreen(
                                 border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFCA5A5).copy(alpha = 0.45f))
                             ) {
                                 Column(modifier = Modifier.padding(14.dp)) {
-                                    Text("To pay", style = MaterialTheme.typography.labelMedium, color = Color(0xFFFCA5A5), fontWeight = FontWeight.SemiBold)
+                                    Text("To pay", style = MaterialTheme.typography.labelMedium, color = Color(0xFFFCA5A5), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Spacer(modifier = Modifier.height(4.dp))
-                                    Text("$currencySymbol${"%,.0f".format(totalBorrowed)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                                    Text("$currencySymbol${"%,.0f".format(totalBorrowed)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -382,62 +392,75 @@ fun LentBorrowedScreen(
                                 val pendingChildCount = childEntries.count { LoanLedgerMath.isPending(it.status) }
                                 val approvedCleared = LoanLedgerMath.cleared(childEntries)
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    val left = loanOutstanding(loan, ledgerEntries)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "$currencySymbol${"%,.0f".format(if (loan.status == LoanApprovalStatus.SETTLED || loan.status == LoanApprovalStatus.REJECTED) loan.totalAmount else left)}",
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 18.sp,
-                                            color = if (isLent) IndGreenDark else IndRed
-                                        )
-                                        Text(
-                                            text = when {
-                                                loan.status == LoanApprovalStatus.SETTLED ->
-                                                    "Principal $currencySymbol${"%,.0f".format(loan.totalAmount)} · Pending ${currencySymbol}0"
-                                                loan.status == LoanApprovalStatus.REJECTED ->
-                                                    "Declined · End of cycle"
-                                                approvedCleared > 0.0 ->
-                                                    "Principal $currencySymbol${"%,.0f".format(loan.totalAmount)} · Returned $currencySymbol${"%,.0f".format(approvedCleared)} · Pending $currencySymbol${"%,.0f".format(left)}"
-                                                else ->
-                                                    "Pending $currencySymbol${"%,.0f".format(left)} · Tap for partial payments"
-                                            },
-                                            fontSize = 11.sp,
-                                            color = IndTextSecondary
-                                        )
-                                    }
-
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = when {
-                                            loan.status == LoanApprovalStatus.SETTLED && loan.deletePending -> IndRed.copy(alpha = 0.12f)
-                                            loan.status == LoanApprovalStatus.APPROVED || loan.status == LoanApprovalStatus.MUTUAL_APPROVED -> IndGreenLight
-                                            loan.status == LoanApprovalStatus.SETTLED -> IndBlueLight
-                                            loan.status == LoanApprovalStatus.REJECTED -> IndRed.copy(alpha = 0.12f)
-                                            else -> Color(0xFFFEF3C7)
-                                        }
+                                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                    val maxPillWidth = (maxWidth * 0.44f).coerceAtLeast(92.dp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = if (loan.status == LoanApprovalStatus.SETTLED && loan.deletePending) {
-                                                "Closed · Delete Pending"
-                                            } else {
-                                                loanStatusLabel(loan.status)
-                                            },
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
+                                        val left = loanOutstanding(loan, ledgerEntries)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            AutoSizeAmountText(
+                                                text = "$currencySymbol${"%,.0f".format(if (loan.status == LoanApprovalStatus.SETTLED || loan.status == LoanApprovalStatus.REJECTED) loan.totalAmount else left)}",
+                                                color = if (isLent) IndGreenDark else IndRed,
+                                                baseFontSize = 18.sp,
+                                                minFontSize = 11.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.Start
+                                            )
+                                            Text(
+                                                text = when {
+                                                    loan.status == LoanApprovalStatus.SETTLED ->
+                                                        "Principal $currencySymbol${"%,.0f".format(loan.totalAmount)} · Pending ${currencySymbol}0"
+                                                    loan.status == LoanApprovalStatus.REJECTED ->
+                                                        "Declined · End of cycle"
+                                                    approvedCleared > 0.0 ->
+                                                        "Principal $currencySymbol${"%,.0f".format(loan.totalAmount)} · Returned $currencySymbol${"%,.0f".format(approvedCleared)} · Pending $currencySymbol${"%,.0f".format(left)}"
+                                                    else ->
+                                                        "Pending $currencySymbol${"%,.0f".format(left)} · Tap for partial payments"
+                                                },
+                                                fontSize = 11.sp,
+                                                color = IndTextSecondary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.width(8.dp))
+
+                                        Surface(
+                                            modifier = Modifier.widthIn(max = maxPillWidth),
+                                            shape = RoundedCornerShape(12.dp),
                                             color = when {
-                                                loan.status == LoanApprovalStatus.SETTLED && loan.deletePending -> IndRed
-                                                loan.status == LoanApprovalStatus.APPROVED || loan.status == LoanApprovalStatus.MUTUAL_APPROVED -> IndGreenDark
-                                                loan.status == LoanApprovalStatus.SETTLED -> IndBlue
-                                                loan.status == LoanApprovalStatus.REJECTED -> IndRed
-                                                else -> Color(0xFFD97706)
-                                            },
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
+                                                loan.status == LoanApprovalStatus.SETTLED && loan.deletePending -> IndRed.copy(alpha = 0.12f)
+                                                loan.status == LoanApprovalStatus.APPROVED || loan.status == LoanApprovalStatus.MUTUAL_APPROVED -> IndGreenLight
+                                                loan.status == LoanApprovalStatus.SETTLED -> IndBlueLight
+                                                loan.status == LoanApprovalStatus.REJECTED -> IndRed.copy(alpha = 0.12f)
+                                                else -> Color(0xFFFEF3C7)
+                                            }
+                                        ) {
+                                            Text(
+                                                text = if (loan.status == LoanApprovalStatus.SETTLED && loan.deletePending) {
+                                                    "Closed · Delete Pending"
+                                                } else {
+                                                    loanStatusLabel(loan.status)
+                                                },
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                                color = when {
+                                                    loan.status == LoanApprovalStatus.SETTLED && loan.deletePending -> IndRed
+                                                    loan.status == LoanApprovalStatus.APPROVED || loan.status == LoanApprovalStatus.MUTUAL_APPROVED -> IndGreenDark
+                                                    loan.status == LoanApprovalStatus.SETTLED -> IndBlue
+                                                    loan.status == LoanApprovalStatus.REJECTED -> IndRed
+                                                    else -> Color(0xFFD97706)
+                                                },
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
                                     }
                                 }
 
@@ -780,6 +803,7 @@ fun LentBorrowedScreen(
                 }
             }
         }
+        }
     }
 
     if (showAddLoanDialog) {
@@ -1043,38 +1067,66 @@ private fun ContactNetRow(contact: ContactRollup, currencySymbol: String, onClic
         shadowElevation = 1.dp,
         border = androidx.compose.foundation.BorderStroke(1.dp, IndBorderSubtle)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
-            Box(
-                modifier = Modifier.size(42.dp).background(IndBlueLight, CircleShape),
-                contentAlignment = Alignment.Center
+            val maxAmountWidth = (maxWidth * 0.42f).coerceAtLeast(84.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    contact.name.trim().take(1).uppercase().ifBlank { "?" },
-                    color = IndBlue,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(contact.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = IndTextPrimary, maxLines = 1)
-                Text(
-                    "${contact.openCount} open · ${contact.loans.size} records",
-                    fontSize = 12.sp,
-                    color = IndTextSecondary
-                )
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    "$currencySymbol${"%,.0f".format(kotlin.math.abs(net))}",
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 16.sp,
-                    color = amountColor
-                )
-                Text(caption, fontSize = 11.sp, color = amountColor)
+                Box(
+                    modifier = Modifier.size(42.dp).background(IndBlueLight, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        contact.name.trim().take(1).uppercase().ifBlank { "?" },
+                        color = IndBlue,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        contact.name,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        color = IndTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "${contact.openCount} open · ${contact.loans.size} records",
+                        fontSize = 12.sp,
+                        color = IndTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    modifier = Modifier.widthIn(max = maxAmountWidth)
+                ) {
+                    AutoSizeAmountText(
+                        text = "$currencySymbol${"%,.0f".format(kotlin.math.abs(net))}",
+                        color = amountColor,
+                        baseFontSize = 16.sp,
+                        minFontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        caption,
+                        fontSize = 11.sp,
+                        color = amountColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -1100,177 +1152,205 @@ private fun loanStatusLabel(status: LoanApprovalStatus): String {
 }
 
 @Composable
-private fun LentBorrowPhoneVerificationGate(
+internal fun LentBorrowPhoneVerificationGate(
     onBack: () -> Unit,
     onVerifyClicked: () -> Unit
 ) {
-    Scaffold(
-        containerColor = IndBackground,
-        topBar = {
-            Surface(
-                color = IndSurface,
-                shadowElevation = 2.dp,
-                border = androidx.compose.foundation.BorderStroke(1.dp, IndBorderSubtle)
+    BackHandler { onBack() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(IndBackground),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Surface(
+            color = IndSurface,
+            shadowElevation = 1.dp,
+            border = androidx.compose.foundation.BorderStroke(1.dp, IndBorderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("gate_back_button")
                     ) {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier.testTag("gate_back_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back to Dashboard",
-                                tint = IndNavyHeader
-                            )
-                        }
-                        com.example.ui.components.BrandLogo(name = "FinMoney", badgeSize = 28.dp)
-                        Text(
-                            text = "Lent & Borrow (Khaata)",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = IndNavyHeader
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to Dashboard",
+                            tint = IndNavyHeader
                         )
                     }
-                }
-            }
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 16.dp)
-            ) {
-                // Lock Hero Badge
-                Box(
-                    modifier = Modifier
-                        .size(80.dp)
-                        .clip(CircleShape)
-                        .background(IndBlueLight)
-                        .border(2.dp, IndBlue, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Lock,
-                        contentDescription = null,
-                        tint = IndBlue,
-                        modifier = Modifier.size(40.dp)
+                    Text(
+                        text = "Lent & Borrow (Khaata)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = IndNavyHeader
                     )
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = Color(0xFFFEF3C7),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B))
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B)),
+                    modifier = Modifier.padding(end = 8.dp)
                 ) {
                     Text(
-                        text = "MOBILE VERIFICATION REQUIRED",
-                        fontSize = 11.sp,
+                        text = "PENDING",
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFFB45309),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
-                }
-
-                Text(
-                    text = "Unlock Lent & Borrow",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = IndNavyHeader,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                )
-
-                Text(
-                    text = "To ensure mutual accountability, legal record validity, and peer UPI payment links, mobile verification is required for Khaata.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = IndTextSecondary,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    lineHeight = 22.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp)
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Feature Value Props
-                com.example.ui.components.IndCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        GateFeatureRow(
-                            icon = Icons.Filled.SwapHoriz,
-                            title = "Tamper-Proof Peer Ledger",
-                            description = "Binds loan and debt records to verified identities for undisputed clarity."
-                        )
-                        HorizontalDivider(color = IndBorderSubtle)
-                        GateFeatureRow(
-                            icon = Icons.Filled.QrCode,
-                            title = "Instant UPI Settle Links",
-                            description = "Send 1-tap WhatsApp and SMS payment reminders to borrowers."
-                        )
-                        HorizontalDivider(color = IndBorderSubtle)
-                        GateFeatureRow(
-                            icon = Icons.Filled.Security,
-                            title = "Multi-Device Khaata Sync",
-                            description = "Automatic cloud backup and cross-device sync for all your lent & borrowed accounts."
-                        )
-                    }
                 }
             }
+        }
 
-            // Bottom CTAs
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Lock Hero Badge
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(IndBlueLight)
+                    .border(2.dp, IndBlue, CircleShape),
+                contentAlignment = Alignment.Center
             ) {
-                Button(
-                    onClick = onVerifyClicked,
-                    colors = ButtonDefaults.buttonColors(containerColor = IndBlue),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("gate_verify_phone_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.PhoneAndroid,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                Icon(
+                    imageVector = Icons.Filled.Lock,
+                    contentDescription = null,
+                    tint = IndBlue,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFFEF3C7),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B))
+            ) {
+                Text(
+                    text = "MOBILE VERIFICATION REQUIRED",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFB45309),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+
+            Text(
+                text = "Unlock Lent & Borrow",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.ExtraBold,
+                color = IndNavyHeader,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+
+            Text(
+                text = "To ensure mutual accountability, legal record validity, and peer UPI payment links, mobile verification is required for Khaata.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = IndTextSecondary,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                lineHeight = 20.sp,
+                modifier = Modifier.padding(horizontal = 8.dp)
+            )
+
+            // Feature Value Props
+            com.example.ui.components.IndCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    GateFeatureRow(
+                        icon = Icons.Filled.SwapHoriz,
+                        title = "Tamper-Proof Peer Ledger",
+                        description = "Binds loan and debt records to verified identities for undisputed clarity."
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Verify Mobile Number with OTP",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
+                    HorizontalDivider(color = IndBorderSubtle)
+                    GateFeatureRow(
+                        icon = Icons.Filled.QrCode,
+                        title = "Instant UPI Settle Links",
+                        description = "Send 1-tap WhatsApp and SMS payment reminders to borrowers."
+                    )
+                    HorizontalDivider(color = IndBorderSubtle)
+                    GateFeatureRow(
+                        icon = Icons.Filled.Security,
+                        title = "Multi-Device Khaata Sync",
+                        description = "Automatic cloud backup and cross-device sync for all your lent & borrowed accounts."
                     )
                 }
+            }
+        }
 
-                TextButton(
-                    onClick = onBack,
-                    modifier = Modifier.testTag("gate_return_dashboard_button")
+        // Pinned CTA container so the verify button is always visible on every screen height
+        Surface(
+            color = IndBackground,
+            shadowElevation = 4.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = "Return to Dashboard",
-                        fontWeight = FontWeight.SemiBold,
-                        color = IndTextSecondary,
-                        fontSize = 13.sp
-                    )
+                    Button(
+                        onClick = onVerifyClicked,
+                        colors = ButtonDefaults.buttonColors(containerColor = IndBlue),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("gate_verify_phone_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.LockOpen,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Verify Mobile Number with OTP",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                    }
+
+                    TextButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("gate_return_dashboard_button")
+                    ) {
+                        Text(
+                            text = "Return to Dashboard",
+                            fontWeight = FontWeight.SemiBold,
+                            color = IndTextSecondary,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
             }
         }

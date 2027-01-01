@@ -22,7 +22,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 /**
@@ -64,97 +66,116 @@ object FinMoneyAuthService {
         }
         val e164 = "+91$digits"
 
+        if (activity.isFinishing || activity.isDestroyed) {
+            return Result.failure(IllegalStateException("Screen closed before OTP could start. Please try again."))
+        }
+
         if (FirebaseApp.getApps(activity.applicationContext).isEmpty()) {
             return Result.failure(
                 IllegalStateException("Firebase is not configured on this build. Please reinstall from Play Store or contact support.")
             )
         }
 
-        return suspendCancellableCoroutine { cont ->
-            var completed = false
-            fun completeOnce(result: Result<PhoneOtpDispatchResult>) {
-                if (!completed && cont.isActive) {
-                    completed = true
-                    cont.resume(result)
-                }
-            }
-
-            val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
-                override fun onVerificationCompleted(credential: PhoneAuthCredential) {
-                    val code = credential.smsCode
-                    if (!code.isNullOrBlank()) {
-                        autoVerificationEvents.tryEmit(AutoVerificationEvent.CodeReceived(code))
+        return withTimeoutOrNull(35_000L) {
+            suspendCancellableCoroutine { cont ->
+                val completed = AtomicBoolean(false)
+                fun completeOnce(result: Result<PhoneOtpDispatchResult>) {
+                    if (completed.compareAndSet(false, true) && cont.isActive) {
+                        cont.resume(result)
                     }
+                }
 
-                    if (cont.isActive) {
-                        val existing = auth.currentUser
-                        val task = if (existing != null && existing.phoneNumber.isNullOrBlank()) {
-                            existing.linkWithCredential(credential)
-                        } else {
-                            auth.signInWithCredential(credential)
+                val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
+                    override fun onVerificationCompleted(credential: PhoneAuthCredential) {
+                        val code = credential.smsCode
+                        val isAlreadySignedInToPhone = runCatching {
+                            val u = auth.currentUser
+                            u != null && phoneDigitsFromFirebase(u) == digits
+                        }.getOrDefault(false)
+
+                        if (!code.isNullOrBlank() && !isAlreadySignedInToPhone) {
+                            autoVerificationEvents.tryEmit(AutoVerificationEvent.CodeReceived(code))
                         }
-                        task.addOnCompleteListener { result ->
-                            if (result.isSuccessful) {
-                                completeOnce(Result.success(PhoneOtpDispatchResult(verificationId = null, instantSignIn = true)))
+
+                        if (!completed.get() && cont.isActive) {
+                            val existing = auth.currentUser
+                            val task = if (existing != null && existing.phoneNumber.isNullOrBlank()) {
+                                existing.linkWithCredential(credential)
                             } else {
-                                completeOnce(Result.failure(result.exception ?: IllegalStateException("Phone sign-in failed")))
+                                auth.signInWithCredential(credential)
                             }
-                        }
-                    } else {
-                        // Continuation already completed (SMS arrived after onCodeSent!)
-                        CoroutineScope(Dispatchers.IO).launch {
-                            try {
-                                val existing = auth.currentUser
-                                val task = if (existing != null && existing.phoneNumber.isNullOrBlank()) {
-                                    existing.linkWithCredential(credential).await()
+                            task.addOnCompleteListener { result ->
+                                if (result.isSuccessful) {
+                                    completeOnce(Result.success(PhoneOtpDispatchResult(verificationId = null, instantSignIn = true)))
                                 } else {
-                                    auth.signInWithCredential(credential).await()
+                                    completeOnce(Result.failure(result.exception ?: IllegalStateException("Phone sign-in failed")))
                                 }
-                                val user = task.user
-                                if (user != null) {
-                                    autoVerificationEvents.emit(AutoVerificationEvent.Verified(user))
+                            }
+                        } else if (!isAlreadySignedInToPhone) {
+                            // Continuation already completed (SMS arrived after onCodeSent)
+                            CoroutineScope(Dispatchers.IO).launch {
+                                try {
+                                    val existing = auth.currentUser
+                                    val user = if (existing != null && existing.phoneNumber.isNullOrBlank()) {
+                                        existing.linkWithCredential(credential).await().user
+                                    } else {
+                                        auth.signInWithCredential(credential).await().user
+                                    }
+                                    if (user != null) {
+                                        autoVerificationEvents.tryEmit(AutoVerificationEvent.Verified(user))
+                                    }
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "Background auto-verification sign-in skipped: ${e.message}")
                                 }
-                            } catch (e: Exception) {
-                                Log.w(TAG, "Background auto-verification sign-in error: ${e.message}")
                             }
                         }
                     }
+
+                    override fun onVerificationFailed(e: FirebaseException) {
+                        Log.e(TAG, "Phone verification failed: ${e.message}", e)
+                        completeOnce(Result.failure(IllegalStateException(userMessageForPhoneAuthError(e))))
+                    }
+
+                    override fun onCodeSent(
+                        verificationId: String,
+                        token: PhoneAuthProvider.ForceResendingToken
+                    ) {
+                        lastForceResendingToken = token
+                        completeOnce(Result.success(PhoneOtpDispatchResult(verificationId = verificationId, instantSignIn = false)))
+                    }
                 }
 
-                override fun onVerificationFailed(e: FirebaseException) {
-                    Log.e(TAG, "Phone verification failed: ${e.message}", e)
-                    completeOnce(Result.failure(IllegalStateException(userMessageForPhoneAuthError(e))))
+                val builder = PhoneAuthOptions.newBuilder(auth)
+                    .setPhoneNumber(e164)
+                    .setTimeout(60L, TimeUnit.SECONDS)
+                    .setActivity(activity)
+                    .setCallbacks(callbacks)
+
+                if (forceResend && lastForceResendingToken != null) {
+                    builder.setForceResendingToken(lastForceResendingToken!!)
                 }
 
-                override fun onCodeSent(
-                    verificationId: String,
-                    token: PhoneAuthProvider.ForceResendingToken
-                ) {
-                    lastForceResendingToken = token
-                    completeOnce(Result.success(PhoneOtpDispatchResult(verificationId = verificationId, instantSignIn = false)))
+                try {
+                    PhoneAuthProvider.verifyPhoneNumber(builder.build())
+                } catch (e: Exception) {
+                    Log.e(TAG, "verifyPhoneNumber failed to start: ${e.message}", e)
+                    completeOnce(Result.failure(e))
                 }
             }
-
-            val builder = PhoneAuthOptions.newBuilder(auth)
-                .setPhoneNumber(e164)
-                .setTimeout(60L, TimeUnit.SECONDS)
-                .setActivity(activity)
-                .setCallbacks(callbacks)
-
-            if (forceResend && lastForceResendingToken != null) {
-                builder.setForceResendingToken(lastForceResendingToken!!)
-            }
-
-            try {
-                PhoneAuthProvider.verifyPhoneNumber(builder.build())
-            } catch (e: Exception) {
-                Log.e(TAG, "verifyPhoneNumber failed to start: ${e.message}", e)
-                completeOnce(Result.failure(e))
-            }
-        }
+        } ?: Result.failure(IllegalStateException("OTP request timed out. Please check your internet connection and tap Get OTP again."))
     }
 
-    suspend fun verifyPhoneOtpCode(verificationId: String, otpCode: String): Result<FirebaseUser> {
+    suspend fun verifyPhoneOtpCode(verificationId: String, otpCode: String, expectedPhone10: String = ""): Result<FirebaseUser> {
+        val cleanExpected = expectedPhone10.filter { it.isDigit() }.takeLast(10)
+        // If auto-verification already completed sign-in moments earlier, reuse the signed-in user safely.
+        val existingUser = runCatching { auth.currentUser }.getOrNull()
+        if (existingUser != null &&
+            cleanExpected.length == 10 &&
+            isPhoneLinkedOnFirebase(existingUser) &&
+            phoneDigitsFromFirebase(existingUser) == cleanExpected
+        ) {
+            return Result.success(existingUser)
+        }
         if (verificationId.isBlank()) {
             return Result.failure(IllegalArgumentException("Missing verification session. Please resend OTP."))
         }
@@ -162,17 +183,31 @@ object FinMoneyAuthService {
         if (code.length != 6) {
             return Result.failure(IllegalArgumentException("Enter the 6-digit OTP from SMS."))
         }
-        return try {
-            val credential = PhoneAuthProvider.getCredential(verificationId, code)
-            signInOrLinkPhoneCredential(credential)
-        } catch (e: Exception) {
-            Log.e(TAG, "OTP confirmation failed", e)
-            Result.failure(e)
-        }
+        return withTimeoutOrNull(25_000L) {
+            try {
+                val credential = PhoneAuthProvider.getCredential(verificationId, code)
+                signInOrLinkPhoneCredential(credential, cleanExpected)
+            } catch (e: Exception) {
+                Log.e(TAG, "OTP confirmation failed", e)
+                val recovered = runCatching { auth.currentUser }.getOrNull()
+                if (recovered != null &&
+                    cleanExpected.length == 10 &&
+                    isPhoneLinkedOnFirebase(recovered) &&
+                    phoneDigitsFromFirebase(recovered) == cleanExpected
+                ) {
+                    Result.success(recovered)
+                } else {
+                    Result.failure(e)
+                }
+            }
+        } ?: Result.failure(IllegalStateException("OTP verification timed out. Please check your connection and retry."))
     }
 
-    private suspend fun signInOrLinkPhoneCredential(credential: PhoneAuthCredential): Result<FirebaseUser> {
-        val existing = auth.currentUser
+    private suspend fun signInOrLinkPhoneCredential(
+        credential: PhoneAuthCredential,
+        expectedPhone10: String = ""
+    ): Result<FirebaseUser> {
+        val existing = runCatching { auth.currentUser }.getOrNull()
         return try {
             val result = if (existing != null && existing.phoneNumber.isNullOrBlank()) {
                 existing.linkWithCredential(credential).await()
@@ -182,7 +217,16 @@ object FinMoneyAuthService {
             val user = result.user ?: return Result.failure(IllegalStateException("Phone sign-in returned no user."))
             Result.success(user)
         } catch (e: Exception) {
-            Result.failure(e)
+            val recovered = runCatching { auth.currentUser }.getOrNull()
+            if (recovered != null &&
+                expectedPhone10.length == 10 &&
+                isPhoneLinkedOnFirebase(recovered) &&
+                phoneDigitsFromFirebase(recovered) == expectedPhone10
+            ) {
+                Result.success(recovered)
+            } else {
+                Result.failure(e)
+            }
         }
     }
 

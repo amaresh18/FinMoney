@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,8 +72,10 @@ import com.example.service.FinMoneyAuthService
 import com.example.ui.FinMoneyViewModel
 import com.example.ui.components.FinMoneyAppLogo
 import com.example.ui.components.FinMoneyWordmarkRow
+import com.example.ui.components.FinOtpCodeInput
 import com.example.ui.theme.*
 import com.example.util.SimDetectionHelper
+import com.example.util.SmsOtpAutoFillEffect
 import com.example.util.launchCatching
 import kotlinx.coroutines.CoroutineScope
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -132,18 +135,19 @@ private fun AuthScreenContent(
     val focusManager = LocalFocusManager.current
     val currentUser by viewModel.userProfile.collectAsState()
 
-    // Form States (Blank by default for clean user sign-in / sign-up)
-    var nameInput by remember { mutableStateOf("") }
-    var phoneInput by remember { mutableStateOf("") }
-    var emailInput by remember { mutableStateOf("") }
-    var profilePicUri by remember { mutableStateOf("") }
+    // Form States persisted across activity recreation (e.g., Chrome reCAPTCHA / Messages app switch)
+    var nameInput by rememberSaveable { mutableStateOf("") }
+    var phoneInput by rememberSaveable { mutableStateOf("") }
+    var emailInput by rememberSaveable { mutableStateOf("") }
+    var profilePicUri by rememberSaveable { mutableStateOf("") }
 
-    var otpInput by remember { mutableStateOf("") }
-    var phoneVerificationId by remember { mutableStateOf("") }
+    var otpInput by rememberSaveable { mutableStateOf("") }
+    var phoneVerificationId by rememberSaveable { mutableStateOf("") }
     var isSendingOtp by remember { mutableStateOf(false) }
-    var isPhoneVerified by remember { mutableStateOf(false) }
-    var isEmailVerificationPending by remember { mutableStateOf(false) }
-    var isGoogleSignedIn by remember { mutableStateOf(false) }
+    var isVerifyingOtp by remember { mutableStateOf(false) }
+    var isPhoneVerified by rememberSaveable { mutableStateOf(false) }
+    var isEmailVerificationPending by rememberSaveable { mutableStateOf(false) }
+    var isGoogleSignedIn by rememberSaveable { mutableStateOf(false) }
     var isGoogleLoading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -153,8 +157,10 @@ private fun AuthScreenContent(
     // 2 = OTP Verification
     // 3 = Profile Personalization
     // 4 = Email verification (Firebase)
-    var currentStep by remember { mutableStateOf(0) }
-    var termsAccepted by remember { mutableStateOf(true) }
+    var currentStep by rememberSaveable { mutableStateOf(0) }
+    var termsAccepted by rememberSaveable { mutableStateOf(true) }
+    var hasDispatchedContinue by rememberSaveable { mutableStateOf(false) }
+    var lastAutoSubmittedOtp by remember { mutableStateOf("") }
 
     fun skipToTestOtpStep() {
         if (!BuildConfig.DEBUG) return
@@ -195,6 +201,7 @@ private fun AuthScreenContent(
         errorText = null
         statusMessage = null
         otpInput = ""
+        lastAutoSubmittedOtp = ""
         phoneVerificationId = ""
         coroutineScope.launchCatching(
             tag = "AuthScreen",
@@ -225,7 +232,10 @@ private fun AuthScreenContent(
                     }
                     isPhoneVerified = true
                     statusMessage = "Mobile number verified successfully! ✓"
-                    onContinue()
+                    if (!hasDispatchedContinue) {
+                        hasDispatchedContinue = true
+                        onContinue()
+                    }
                     return@launchCatching
                 }
 
@@ -245,9 +255,92 @@ private fun AuthScreenContent(
         }
     }
 
+    fun verifySubmittedOtp(codeOverride: String? = null) {
+        val cleanOtp = (codeOverride ?: otpInput).filter { it.isDigit() }
+        if (cleanOtp.length != 6) {
+            errorText = "Please enter the complete 6-digit OTP."
+            return
+        }
+        if (isVerifyingOtp) return
+        isVerifyingOtp = true
+        errorText = null
+        coroutineScope.launchCatching(
+            tag = "AuthScreen",
+            onError = { e ->
+                Log.e("AuthScreen", "Auth flow error", e)
+                errorText = e.localizedMessage ?: e.message ?: "Something went wrong. Please try again."
+                isVerifyingOtp = false
+            }
+        ) {
+            try {
+                val cleanPhone = phoneInput.filter { it.isDigit() }.takeLast(10)
+                val confirm = viewModel.confirmLoginPhoneOtp(phoneVerificationId, cleanOtp, cleanPhone)
+                if (confirm.isSuccess) {
+                    isPhoneVerified = true
+                    statusMessage = "Mobile number verified successfully! ✓"
+                    errorText = null
+                    if (!hasDispatchedContinue) {
+                        hasDispatchedContinue = true
+                        onContinue()
+                    }
+                    return@launchCatching
+                }
+                lastAutoSubmittedOtp = ""
+                errorText = confirm.exceptionOrNull()?.localizedMessage
+                    ?: "Invalid OTP. Enter the 6-digit code from SMS."
+            } finally {
+                isVerifyingOtp = false
+            }
+        }
+    }
+
+    SmsOtpAutoFillEffect(
+        active = currentStep == 2 && !isPhoneVerified,
+        onOtpDetected = { code ->
+            if (isVerifyingOtp || isPhoneVerified || code == lastAutoSubmittedOtp) return@SmsOtpAutoFillEffect
+            lastAutoSubmittedOtp = code
+            otpInput = code
+            statusMessage = "OTP detected automatically from SMS. Verifying..."
+            errorText = null
+            verifySubmittedOtp(code)
+        },
+        onInstantVerified = {
+            if (isVerifyingOtp || isPhoneVerified || hasDispatchedContinue) return@SmsOtpAutoFillEffect
+            isVerifyingOtp = true
+            coroutineScope.launchCatching(
+                tag = "AuthScreen",
+                onError = { e ->
+                    Log.e("AuthScreen", "Auto-verification error", e)
+                    errorText = e.localizedMessage ?: "Verification failed. Please retry."
+                    isVerifyingOtp = false
+                }
+            ) {
+                try {
+                    val cleanPhone = phoneInput.filter { it.isDigit() }.takeLast(10)
+                    if (cleanPhone.isNotBlank()) {
+                        val reserve = viewModel.reservePhoneAfterVerification(cleanPhone)
+                        if (reserve.isFailure) {
+                            errorText = reserve.exceptionOrNull()?.message
+                            return@launchCatching
+                        }
+                    }
+                    isPhoneVerified = true
+                    statusMessage = "Mobile number verified via SMS! ✓"
+                    errorText = null
+                    if (!hasDispatchedContinue) {
+                        hasDispatchedContinue = true
+                        onContinue()
+                    }
+                } finally {
+                    isVerifyingOtp = false
+                }
+            }
+        }
+    )
+
     LaunchedEffect(Unit) {
         try {
-            viewModel.syncVerificationStatusFromFirebase()
+            viewModel.syncVerificationStatusFromFirebase(runCloudSync = false)
         } catch (e: Exception) {
             Log.w("AuthScreen", "Verification sync skipped: ${e.message}")
         }
@@ -261,6 +354,7 @@ private fun AuthScreenContent(
         currentUser?.phoneNumber,
         currentUser?.email
     ) {
+        if (isSendingOtp || isVerifyingOtp || hasDispatchedContinue) return@LaunchedEffect
         val profile = currentUser ?: return@LaunchedEffect
         val isPlaceholder = profile.userId == "user_default" &&
             profile.phoneNumber.isBlank() &&
@@ -268,6 +362,7 @@ private fun AuthScreenContent(
         if (isPlaceholder) return@LaunchedEffect
 
         if (profile.name.isNotBlank() && profile.name != "Signed Out" && (profile.email.isNotBlank() || Firebase.auth.currentUser != null)) {
+            hasDispatchedContinue = true
             onContinue()
             return@LaunchedEffect
         }
@@ -561,19 +656,16 @@ private fun AuthScreenContent(
             .background(FinAuthDarkBg)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .imePadding()
+            .imePadding(),
+        contentAlignment = Alignment.TopCenter
     ) {
         Column(
-            modifier = if (currentStep == 0) {
-                Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 16.dp)
-            } else {
-                Modifier
-                    .fillMaxSize()
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 20.dp, vertical = 16.dp)
-            },
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
@@ -707,28 +799,9 @@ private fun AuthScreenContent(
                             triggerOtpDispatch(digits, forceResend = true)
                             resendTimerSeconds = 30
                         },
-                        onVerifyOtp = {
-                            coroutineScope.launchCatching(
-            tag = "AuthScreen",
-            onError = { e ->
-                Log.e("AuthScreen", "Auth flow error", e)
-                errorText = e.localizedMessage ?: e.message ?: "Something went wrong. Please try again."
-            }
-        ) {
-                                val cleanPhone = phoneInput.filter { it.isDigit() }.takeLast(10)
-                                val confirm = viewModel.confirmLoginPhoneOtp(phoneVerificationId, otpInput, cleanPhone)
-                                if (confirm.isSuccess) {
-                                    isPhoneVerified = true
-                                    statusMessage = "Mobile number verified successfully! ✓"
-                                    errorText = null
-                                    onContinue()
-                                    return@launchCatching
-                                }
-                                errorText = confirm.exceptionOrNull()?.localizedMessage
-                                    ?: "Invalid OTP. Enter the 6-digit code from SMS."
-                            }
-                        },
+                        onVerifyOtp = { verifySubmittedOtp() },
                         onEditPhone = { currentStep = 1 },
+                        isVerifyingOtp = isVerifyingOtp,
                         errorText = errorText,
                         statusMessage = statusMessage
                     )
@@ -916,11 +989,15 @@ fun OnboardingScreen(
                 .background(Color(0xFF0B132B))
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .imePadding()
+                .imePadding(),
+            contentAlignment = Alignment.TopCenter
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .widthIn(max = 480.dp)
+                    .fillMaxWidth()
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
@@ -950,7 +1027,7 @@ fun OnboardingScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .padding(vertical = 24.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
@@ -1278,6 +1355,7 @@ private fun FinAuthOtpVerificationStep(
     onResendOtp: () -> Unit,
     onVerifyOtp: () -> Unit,
     onEditPhone: () -> Unit,
+    isVerifyingOtp: Boolean = false,
     errorText: String?,
     statusMessage: String?
 ) {
@@ -1319,53 +1397,19 @@ private fun FinAuthOtpVerificationStep(
             )
         }
 
-        // 6-Digit Code Display Boxes
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            for (i in 0 until 6) {
-                val digit = otpInput.getOrNull(i)?.toString() ?: ""
-                val isFocused = otpInput.length == i
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = FinAuthCardBg,
-                    border = androidx.compose.foundation.BorderStroke(
-                        1.5.dp,
-                        if (digit.isNotEmpty()) IndBlue else if (isFocused) IndCyan else FinAuthCardBorder
-                    ),
-                    modifier = Modifier.size(46.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = digit,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = IndCyan
-                        )
-                    }
-                }
-            }
-        }
-
-        // Hidden input field for keyboard entry
-        OutlinedTextField(
-            value = otpInput,
-            onValueChange = { onOtpChange(it.take(6).filter { ch -> ch.isDigit() }) },
-            placeholder = { Text("000000", color = FinAuthTextSecondary.copy(alpha = 0.3f)) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-            singleLine = true,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = IndBlue,
-                unfocusedBorderColor = FinAuthCardBorder,
-                focusedContainerColor = FinAuthCardBg,
-                unfocusedContainerColor = FinAuthCardBg
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-                .testTag("auth_otp_input"),
-            shape = RoundedCornerShape(12.dp)
+        // Box-only 6-digit OTP entry (auto-reads SMS and auto-submits once 6 digits populate)
+        FinOtpCodeInput(
+            otpValue = otpInput,
+            onOtpChange = onOtpChange,
+            onComplete = { onVerifyOtp() },
+            enabled = !isVerifyingOtp,
+            boxBackgroundColor = FinAuthCardBg,
+            boxBorderColor = FinAuthCardBorder,
+            focusedBorderColor = IndCyan,
+            filledBorderColor = IndBlue,
+            digitColor = IndCyan,
+            placeholderDotColor = FinAuthTextSecondary.copy(alpha = 0.35f),
+            testTag = "auth_otp_input"
         )
 
         if (statusMessage != null) {
@@ -1384,13 +1428,14 @@ private fun FinAuthOtpVerificationStep(
             color = if (resendTimerSeconds == 0) IndCyan else IndAmber,
             modifier = Modifier
                 .minimumInteractiveComponentSize()
-                .clickable(enabled = resendTimerSeconds == 0) { onResendOtp() }
+                .clickable(enabled = resendTimerSeconds == 0 && !isVerifyingOtp) { onResendOtp() }
                 .testTag("auth_resend_otp_button"),
             textAlign = TextAlign.Center
         )
 
         Button(
             onClick = onVerifyOtp,
+            enabled = !isVerifyingOtp,
             shape = RoundedCornerShape(28.dp),
             colors = ButtonDefaults.buttonColors(containerColor = IndBlue, contentColor = Color.White),
             modifier = Modifier
@@ -1398,7 +1443,15 @@ private fun FinAuthOtpVerificationStep(
                 .height(54.dp)
                 .testTag("auth_verify_otp_button")
         ) {
-            Text("Verify OTP", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            if (isVerifyingOtp) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    color = Color.White,
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Text("Verify OTP", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            }
         }
     }
 }

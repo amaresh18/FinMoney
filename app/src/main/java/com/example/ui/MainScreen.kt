@@ -87,8 +87,12 @@ fun MainScreen(
     val currentMonth by viewModel.currentMonth.collectAsStateWithLifecycle()
     val currentYear by viewModel.currentYear.collectAsStateWithLifecycle()
     val allDebits by viewModel.allDebits.collectAsStateWithLifecycle()
+    val bankTransactions by viewModel.bankTransactions.collectAsStateWithLifecycle()
+    val monthlySummary by viewModel.monthlySummary.collectAsStateWithLifecycle()
+    val currentReconciliation by viewModel.currentReconciliation.collectAsStateWithLifecycle()
     val customCategories by viewModel.customCategories.collectAsStateWithLifecycle()
     val customExpenseTags by viewModel.customExpenseTags.collectAsStateWithLifecycle()
+    val learnedRules by viewModel.learnedRules.collectAsStateWithLifecycle()
 
     var focusLoanCloudId by remember { mutableStateOf(initialLoanCloudId) }
     var focusLoanId by remember { mutableStateOf(initialLoanId) }
@@ -191,6 +195,70 @@ fun MainScreen(
         showCommonEntryScreen = true
     }
 
+    fun openInstrumentTransaction(txItem: com.example.ui.analytics.InstrumentTxItem) {
+        viewModel.resolveEditableTransaction(txItem) { target ->
+            when (target) {
+                is FinMoneyViewModel.EditableTransactionTarget.Income -> {
+                    openEditIncome(target.income)
+                }
+                is FinMoneyViewModel.EditableTransactionTarget.Expense -> {
+                    openEditExpense(target.debit)
+                }
+                is FinMoneyViewModel.EditableTransactionTarget.BankAlert -> {
+                    val tx = target.tx
+                    if (tx.status.equals("PENDING", ignoreCase = true) && !tx.isConfirmed) {
+                        showAnalytics = false
+                        showPendingTransactions = true
+                    } else if (tx.type.equals("CREDIT", ignoreCase = true)) {
+                        val cal = java.util.Calendar.getInstance().apply { timeInMillis = tx.timestamp }
+                        val syntheticIncome = com.example.data.model.IncomeSource(
+                            id = "bankTx:${tx.id}",
+                            title = tx.merchant.ifBlank { tx.bankName.ifBlank { "Credit" } },
+                            name = tx.merchant.ifBlank { tx.bankName.ifBlank { "Credit" } },
+                            amount = tx.amount,
+                            category = tx.category.ifBlank { "OTHER" },
+                            isReceived = true,
+                            isRecurring = false,
+                            receivedDateTimestamp = tx.timestamp,
+                            sourceMonth = cal.get(java.util.Calendar.MONTH) + 1,
+                            sourceYear = cal.get(java.util.Calendar.YEAR),
+                            instrumentTag = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.encodeInstrumentTag(
+                                txItem.instrumentType,
+                                txItem.instrumentName,
+                                txItem.instrumentLast4
+                            )
+                        )
+                        openEditIncome(syntheticIncome)
+                    } else {
+                        val cal = java.util.Calendar.getInstance().apply { timeInMillis = tx.timestamp }
+                        val syntheticDebit = com.example.data.model.DebitItem(
+                            id = 0L,
+                            title = tx.merchant.ifBlank { tx.bankName.ifBlank { "Expense" } },
+                            amount = tx.amount,
+                            category = tx.category.ifBlank { com.example.data.model.DebitCategory.GENERAL.name },
+                            month = cal.get(java.util.Calendar.MONTH) + 1,
+                            year = cal.get(java.util.Calendar.YEAR),
+                            dueDateDay = cal.get(java.util.Calendar.DAY_OF_MONTH),
+                            dueDate = tx.timestamp,
+                            paidDate = tx.timestamp,
+                            paidDateTimestamp = tx.timestamp,
+                            isPaid = true,
+                            isPaidViaCreditCard = txItem.instrumentType == com.example.ui.analytics.TransactionInstrumentType.CREDIT_CARD,
+                            isPaidViaDebitCard = txItem.instrumentType == com.example.ui.analytics.TransactionInstrumentType.DEBIT_CARD,
+                            notes = "bankTx:${tx.id} " + com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.encodeInstrumentTag(
+                                txItem.instrumentType,
+                                txItem.instrumentName,
+                                txItem.instrumentLast4
+                            )
+                        )
+                        openEditExpense(syntheticDebit)
+                    }
+                }
+                null -> Unit
+            }
+        }
+    }
+
     fun dismissFullScreenOverlays() {
         showPendingTransactions = false
         showAnalytics = false
@@ -230,8 +298,16 @@ fun MainScreen(
     val isDashboardHeroVisible = selectedTab == 0 && !overlayObscuresMainContent && !showAnalytics
     val isAnalyticsHeroVisible = !overlayObscuresMainContent && (selectedTab == 2 || (selectedTab == 0 && showAnalytics))
     val isBillsHeroVisible = selectedTab == 3 && !overlayObscuresMainContent
-    val isFullBleedHeroVisible = isDashboardHeroVisible || isAnalyticsHeroVisible || isBillsHeroVisible
+    val isAccountsHeroVisible = selectedTab == 4 && !overlayObscuresMainContent
+    val isFullBleedHeroVisible = isDashboardHeroVisible || isAnalyticsHeroVisible || isBillsHeroVisible || isAccountsHeroVisible
 
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val adaptiveDims = remember(maxWidth) {
+        com.example.ui.theme.adaptiveDimensionsForWidth(maxWidth)
+    }
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.example.ui.theme.LocalDimensions provides adaptiveDims
+    ) {
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = IndBackground,
@@ -447,7 +523,7 @@ fun MainScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .widthIn(max = 840.dp)
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
@@ -475,7 +551,7 @@ fun MainScreen(
 
                         // Center Thumb-Zone Quick-Add (+) Button for unified Expense & Income entry
                         Box(
-                            modifier = Modifier.padding(horizontal = 6.dp),
+                            modifier = Modifier.padding(horizontal = 3.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Surface(
@@ -484,7 +560,7 @@ fun MainScreen(
                                 shadowElevation = 8.dp,
                                 color = Color.Transparent,
                                 modifier = Modifier
-                                    .size(52.dp)
+                                    .size(48.dp)
                                     .testTag("bottom_quick_add_button")
                             ) {
                                 Box(
@@ -502,11 +578,22 @@ fun MainScreen(
                                         imageVector = Icons.Filled.Add,
                                         contentDescription = "Add Expense or Income",
                                         tint = Color.White,
-                                        modifier = Modifier.size(26.dp)
+                                        modifier = Modifier.size(24.dp)
                                     )
                                 }
                             }
                         }
+
+                        BottomNavTabSlot(
+                            label = "Accounts",
+                            icon = if (selectedTab == 4) Icons.Filled.AccountBalance else Icons.Outlined.AccountBalance,
+                            contentDescription = "Accounts, Cards & P2P",
+                            selected = selectedTab == 4 && !overlayObscuresMainContent,
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .testTag("nav_accounts_tab"),
+                            onClick = { navigateToTab(4) }
+                        )
 
                         BottomNavTabSlot(
                             label = "Analytics",
@@ -514,7 +601,7 @@ fun MainScreen(
                             contentDescription = "Analytics",
                             selected = selectedTab == 2 && !overlayObscuresMainContent,
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(1.08f)
                                 .testTag("nav_analytics_tab"),
                             onClick = { navigateToTab(2) }
                         )
@@ -525,7 +612,7 @@ fun MainScreen(
                             contentDescription = "Bills & Recharges",
                             selected = selectedTab == 3 && !overlayObscuresMainContent && !showProfileScreen,
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(0.9f)
                                 .testTag("nav_services_tab"),
                             onClick = { navigateToTab(3) }
                         )
@@ -572,7 +659,8 @@ fun MainScreen(
                             if (showAnalytics) {
                                 AnalyticsScreen(
                                     viewModel = viewModel,
-                                    onBackToDashboard = { showAnalytics = false }
+                                    onBackToDashboard = { showAnalytics = false },
+                                    onOpenInstrumentTransaction = { txItem -> openInstrumentTransaction(txItem) }
                                 )
                             } else {
                                 DashboardScreen(
@@ -616,11 +704,17 @@ fun MainScreen(
                     )
                     2 -> AnalyticsScreen(
                         viewModel = viewModel,
-                        onBackToDashboard = { selectedTab = 0 }
+                        onBackToDashboard = { selectedTab = 0 },
+                        onOpenInstrumentTransaction = { txItem -> openInstrumentTransaction(txItem) }
                     )
                     3 -> ServicesHubScreen(
                         finMoneyViewModel = viewModel,
                         onBack = { selectedTab = 0 }
+                    )
+                    4 -> AccountsScreen(
+                        viewModel = viewModel,
+                        onBackToDashboard = { selectedTab = 0 },
+                        onOpenTransaction = { txItem -> openInstrumentTransaction(txItem) }
                     )
                 }
             }
@@ -629,6 +723,29 @@ fun MainScreen(
     }
 
     if (showCommonEntryScreen) {
+        val accountsOverviewForEntry by viewModel.allKnownInstrumentsOverview.collectAsStateWithLifecycle()
+        val initialLinkedBankTx = remember(bankTransactions, commonEntryEditingDebit, commonEntryEditingIncome) {
+            when {
+                commonEntryEditingDebit != null -> {
+                    val d = commonEntryEditingDebit!!
+                    val tok = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.extractBankTxToken(d.notes)
+                    bankTransactions.firstOrNull { tx ->
+                        (tok != null && (tx.id.toString().equals(tok, true) || tx.cloudId.equals(tok, true))) ||
+                            tx.matchedDebitId == d.id
+                    }
+                }
+                commonEntryEditingIncome != null -> {
+                    val inc = commonEntryEditingIncome!!
+                    val tok = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.extractBankTxToken(inc.id)
+                    if (tok != null) {
+                        bankTransactions.firstOrNull { tx ->
+                            tx.id.toString().equals(tok, true) || tx.cloudId.equals(tok, true)
+                        }
+                    } else null
+                }
+                else -> null
+            }
+        }
         CommonEntryScreen(
             currencySymbol = currencySymbol,
             month = currentMonth,
@@ -637,6 +754,7 @@ fun MainScreen(
             customCategories = customCategories,
             customExpenseTags = customExpenseTags,
             allHistoricalDebits = allDebits,
+            learnedRules = learnedRules,
             pendingCustomCategoryName = pendingCustomCategoryName,
             onPendingCustomCategoryApplied = {
                 pendingCustomCategoryName = null
@@ -648,8 +766,14 @@ fun MainScreen(
                 viewModel.addCustomExpenseTag(name, icon, color)
             },
             onSaveExpense = { debitItem ->
-                if (commonEntryEditingDebit != null) {
+                val prev = commonEntryEditingDebit
+                if (prev != null && prev.id > 0L) {
                     viewModel.updateDebit(debitItem)
+                    val newTag = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.parseInstrumentTag(debitItem.notes)
+                    val oldTag = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.parseInstrumentTag(prev.notes)
+                    if (newTag != null && newTag != oldTag) {
+                        viewModel.reassignDebitInstrument(debitItem, newTag.type, newTag.name, newTag.last4)
+                    }
                 } else {
                     viewModel.insertDebits(listOf(debitItem))
                 }
@@ -663,11 +787,14 @@ fun MainScreen(
                     month = payload.month,
                     year = payload.year,
                     isRecurring = payload.isRecurring,
-                    isReceived = payload.isReceived
+                    isReceived = payload.isReceived,
+                    instrumentTag = payload.instrumentTag
                 )
             },
             editingDebit = commonEntryEditingDebit,
             editingIncome = commonEntryEditingIncome,
+            accountsOverview = accountsOverviewForEntry,
+            initialLinkedBankTx = initialLinkedBankTx,
             onUpdateIncome = { id, payload ->
                 val targetMonth = commonEntryEditingIncome?.sourceMonth?.takeIf { it > 0 } ?: currentMonth
                 val targetYear = commonEntryEditingIncome?.sourceYear?.takeIf { it > 0 } ?: currentYear
@@ -680,7 +807,8 @@ fun MainScreen(
                     month = targetMonth,
                     year = targetYear,
                     isRecurring = payload.isRecurring,
-                    isReceived = payload.isReceived
+                    isReceived = payload.isReceived,
+                    instrumentTag = payload.instrumentTag
                 )
             },
             onDeleteExpense = { item ->
@@ -697,6 +825,8 @@ fun MainScreen(
                 commonEntryEditingIncome = null
             }
         )
+    }
+    }
     }
     }
 
@@ -763,6 +893,7 @@ private fun BottomNavTabSlot(
 ) {
     Column(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
@@ -774,20 +905,20 @@ private fun BottomNavTabSlot(
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
                 .background(if (selected) IndBlueLight else Color.Transparent)
-                .padding(horizontal = 12.dp, vertical = 4.dp),
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = if (selected) IndNavyHeader else IndTextSecondary,
-                modifier = Modifier.size(21.dp)
+                modifier = Modifier.size(20.dp)
             )
         }
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
-            fontSize = 11.sp,
+            fontSize = 9.5.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) IndNavyHeader else IndTextSecondary,
             maxLines = 1,

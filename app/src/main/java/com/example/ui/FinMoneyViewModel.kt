@@ -42,6 +42,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import com.example.ui.components.CUSTOM_CATEGORY_FILTER_PREFIX
@@ -77,12 +81,334 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun clearBankTransactionInstrumentLink(tx: BankTransactionRecord) {
+        launchSafe {
+            val activeUid = getActiveUserId()
+            val cleanedNotes = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.stripInstrumentTag(tx.originalText)
+            dao.updateBankTransaction(
+                tx.copy(
+                    userId = tx.userId.ifBlank { activeUid },
+                    originalText = cleanedNotes
+                )
+            )
+            val tokenId = tx.id.toString().lowercase(java.util.Locale.US)
+            val tokenCloud = tx.cloudId.trim().lowercase(java.util.Locale.US)
+            for (d in dao.getAllDebitsDirect(activeUid)) {
+                val tok = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.extractBankTxToken(d.notes)
+                if (tok != null && (tok == tokenId || (tokenCloud.isNotBlank() && tok == tokenCloud))) {
+                    val updatedDebit = d.copy(
+                        notes = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.stripInstrumentTag(d.notes)
+                    )
+                    repository.updateDebit(updatedDebit)
+                    queueCloudAfterLocal { user -> LocalFirstCloudSync.queueExpense(app, user, updatedDebit) }
+                }
+            }
+            for (sal in dao.getAllSalaryRecordsDirect(activeUid)) {
+                val sources = getOrCreateIncomeSources(sal)
+                var changed = false
+                for (i in sources.indices) {
+                    val tok = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.extractBankTxToken(sources[i].id)
+                    if (tok != null && (tok == tokenId || (tokenCloud.isNotBlank() && tok == tokenCloud))) {
+                        sources[i] = sources[i].copy(instrumentTag = "")
+                        changed = true
+                    }
+                }
+                if (changed) saveUpdatedIncomeSources(sal, sources, sal.month, sal.year)
+            }
+            notifyUser("Removed linked payment source")
+        }
+    }
+
+    fun clearDebitInstrumentLink(item: DebitItem) {
+        launchSafe {
+            val activeUid = getActiveUserId()
+            val updated = item.copy(
+                notes = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.stripInstrumentTag(item.notes)
+            )
+            repository.updateDebit(updated)
+            queueCloudAfterLocal { user -> LocalFirstCloudSync.queueExpense(app, user, updated) }
+            val tok = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.extractBankTxToken(item.notes)
+            val linked = dao.getRecentBankTransactionsDirect(500, activeUid).firstOrNull {
+                (tok != null && (it.id.toString().equals(tok, true) || it.cloudId.equals(tok, true))) ||
+                    (item.id > 0L && it.matchedDebitId == item.id)
+            }
+            if (linked != null) {
+                dao.updateBankTransaction(
+                    linked.copy(
+                        originalText = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.stripInstrumentTag(linked.originalText)
+                    )
+                )
+            }
+            notifyUser("Removed linked payment source")
+        }
+    }
+
+    fun clearIncomeInstrumentLink(item: IncomeSource) {
+        launchSafe {
+            val activeUid = getActiveUserId()
+            val allSalaries = dao.getAllSalaryRecordsDirect(activeUid)
+                .ifEmpty { dao.getAllSalaryRecordsDirect("") }
+                .ifEmpty { dao.getAllSalaryRecordsDirect("user_default") }
+            for (sal in allSalaries) {
+                val sources = getOrCreateIncomeSources(sal)
+                val idx = sources.indexOfFirst { it.id == item.id }
+                if (idx != -1) {
+                    sources[idx] = sources[idx].copy(instrumentTag = "")
+                    saveUpdatedIncomeSources(sal, sources, sal.month, sal.year)
+                    break
+                }
+            }
+            notifyUser("Removed linked payment source")
+        }
+    }
+
+    fun removeInstrumentEntity(
+        type: com.example.ui.analytics.TransactionInstrumentType,
+        name: String,
+        last4: String = ""
+    ) {
+        launchSafe {
+            val activeUid = getActiveUserId()
+            val engine = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine
+            val targetHiddenKey = engine.hiddenEntityKey(type, name, last4)
+            persistExcludedKeys(activeUid, _excludedInstrumentKeys.value + targetHiddenKey)
+
+            // Remove matching stored BankBalanceItem entries across all reconciliations
+            val allRecons = dao.getAllReconciliationsDirect(activeUid)
+                .ifEmpty { dao.getAllReconciliationsDirect("") }
+            for (recon in allRecons) {
+                if (recon.bankBalancesJson.isBlank() || recon.bankBalancesJson == "[]") continue
+                val items = FinMoneyRepository.parseBankBalances(recon.bankBalancesJson)
+                val filtered = items.filterNot { item ->
+                    val rawName = item.bankName.trim()
+                    val (itemType, itemCleanName) = when {
+                        rawName.startsWith(engine.PREFIX_CREDIT_CARD, true) ->
+                            com.example.ui.analytics.TransactionInstrumentType.CREDIT_CARD to rawName.substring(engine.PREFIX_CREDIT_CARD.length)
+                        rawName.startsWith(engine.PREFIX_DEBIT_CARD, true) ->
+                            com.example.ui.analytics.TransactionInstrumentType.DEBIT_CARD to rawName.substring(engine.PREFIX_DEBIT_CARD.length)
+                        rawName.startsWith(engine.PREFIX_P2P, true) ->
+                            com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER to rawName.substring(engine.PREFIX_P2P.length)
+                        else ->
+                            com.example.ui.analytics.TransactionInstrumentType.BANK_ACCOUNT to rawName
+                    }
+                    engine.hiddenEntityKey(itemType, itemCleanName, item.accountNumberLast4) == targetHiddenKey
+                }
+                if (filtered.size != items.size) {
+                    dao.insertOrUpdateReconciliation(
+                        recon.copy(
+                            bankBalancesJson = FinMoneyRepository.encodeBankBalances(filtered),
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+
+            // Strip any explicit manual [inst:...] tags pointing to this removed entity
+            for (tx in dao.getRecentBankTransactionsDirect(1000, activeUid)) {
+                val parsed = engine.parseInstrumentTag(tx.originalText)
+                if (parsed != null && engine.hiddenEntityKey(parsed.type, parsed.name, parsed.last4) == targetHiddenKey) {
+                    dao.updateBankTransaction(tx.copy(originalText = engine.stripInstrumentTag(tx.originalText)))
+                }
+            }
+            for (d in dao.getAllDebitsDirect(activeUid)) {
+                val parsed = engine.parseInstrumentTag(d.notes)
+                if (parsed != null && engine.hiddenEntityKey(parsed.type, parsed.name, parsed.last4) == targetHiddenKey) {
+                    val cleaned = d.copy(notes = engine.stripInstrumentTag(d.notes))
+                    repository.updateDebit(cleaned)
+                    queueCloudAfterLocal { user -> LocalFirstCloudSync.queueExpense(app, user, cleaned) }
+                }
+            }
+            for (sal in dao.getAllSalaryRecordsDirect(activeUid)) {
+                val sources = getOrCreateIncomeSources(sal)
+                var changed = false
+                for (i in sources.indices) {
+                    val parsed = engine.parseInstrumentTag(sources[i].instrumentTag)
+                    if (parsed != null && engine.hiddenEntityKey(parsed.type, parsed.name, parsed.last4) == targetHiddenKey) {
+                        sources[i] = sources[i].copy(instrumentTag = "")
+                        changed = true
+                    }
+                }
+                if (changed) saveUpdatedIncomeSources(sal, sources, sal.month, sal.year)
+            }
+
+            val label = if (last4.isNotBlank() && type != com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) {
+                "$name ••$last4"
+            } else {
+                name
+            }
+            notifyUser("Removed $label")
+        }
+    }
+
+    fun renameOrReclassifyInstrument(
+        oldType: com.example.ui.analytics.TransactionInstrumentType,
+        oldName: String,
+        oldLast4: String,
+        newType: com.example.ui.analytics.TransactionInstrumentType,
+        newName: String,
+        newLast4: String,
+        affectedTransactions: List<com.example.ui.analytics.InstrumentTxItem> = emptyList()
+    ) {
+        launchSafe {
+            val activeUid = getActiveUserId()
+            val engine = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine
+            val cleanNewName = newName.trim().ifBlank { newType.label }
+            val cleanNewLast4 = if (newType == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) {
+                ""
+            } else {
+                newLast4.filter { it.isDigit() }.takeLast(4)
+            }
+            val oldHiddenKey = engine.hiddenEntityKey(oldType, oldName, oldLast4)
+            val newHiddenKey = engine.hiddenEntityKey(newType, cleanNewName, cleanNewLast4)
+
+            // Update all affected transactions supplied from drill-down / overview
+            val updatedBankIds = mutableSetOf<Long>()
+            val updatedDebitIds = mutableSetOf<Long>()
+            val updatedIncomeIds = mutableSetOf<String>()
+            for (txItem in affectedTransactions) {
+                when {
+                    txItem.bankTxId != null && updatedBankIds.add(txItem.bankTxId) -> {
+                        val tx = dao.getBankTransactionById(txItem.bankTxId)
+                        if (tx != null) {
+                            val newClass = when (newType) {
+                                com.example.ui.analytics.TransactionInstrumentType.BANK_ACCOUNT -> "Bank"
+                                com.example.ui.analytics.TransactionInstrumentType.CREDIT_CARD -> "Credit Card"
+                                com.example.ui.analytics.TransactionInstrumentType.DEBIT_CARD -> "Debit Card"
+                                com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER -> "Peer Transfer"
+                            }
+                            dao.updateBankTransaction(
+                                tx.copy(
+                                    userId = tx.userId.ifBlank { activeUid },
+                                    classification = newClass,
+                                    bankName = if (newType == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER &&
+                                        !engine.isKnownBankIssuer(tx.bankName)
+                                    ) "P2P Transfer" else cleanNewName,
+                                    accountNumberLast4 = if (newType == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) tx.accountNumberLast4 else cleanNewLast4,
+                                    category = if (newType == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) DebitCategory.PEER_TRANSFER.name else tx.category,
+                                    merchant = if (newType == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) cleanNewName else tx.merchant,
+                                    originalText = engine.upsertInstrumentTagInNotes(tx.originalText, newType, cleanNewName, cleanNewLast4)
+                                )
+                            )
+                        }
+                    }
+                    txItem.debitId != null && updatedDebitIds.add(txItem.debitId) -> {
+                        val d = dao.getDebitById(txItem.debitId)
+                        if (d != null) {
+                            val updatedDebit = d.copy(
+                                isPaidViaCreditCard = newType == com.example.ui.analytics.TransactionInstrumentType.CREDIT_CARD,
+                                isPaidViaDebitCard = newType == com.example.ui.analytics.TransactionInstrumentType.DEBIT_CARD,
+                                category = if (newType == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) DebitCategory.PEER_TRANSFER.name else d.category,
+                                notes = engine.upsertInstrumentTagInNotes(d.notes, newType, cleanNewName, cleanNewLast4)
+                            )
+                            repository.updateDebit(updatedDebit)
+                            queueCloudAfterLocal { user -> LocalFirstCloudSync.queueExpense(app, user, updatedDebit) }
+                        }
+                    }
+                    !txItem.incomeId.isNullOrBlank() && updatedIncomeIds.add(txItem.incomeId) -> {
+                        val tag = engine.encodeInstrumentTag(newType, cleanNewName, cleanNewLast4)
+                        for (sal in dao.getAllSalaryRecordsDirect(activeUid)) {
+                            val sources = getOrCreateIncomeSources(sal)
+                            val idx = sources.indexOfFirst { it.id == txItem.incomeId }
+                            if (idx != -1) {
+                                sources[idx] = sources[idx].copy(
+                                    category = if (newType == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) DebitCategory.PEER_TRANSFER.name else sources[idx].category,
+                                    instrumentTag = tag
+                                )
+                                saveUpdatedIncomeSources(sal, sources, sal.month, sal.year)
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Also rename matching BankBalanceItem entries across all reconciliations
+            val allRecons = dao.getAllReconciliationsDirect(activeUid)
+                .ifEmpty { dao.getAllReconciliationsDirect("") }
+            for (recon in allRecons) {
+                if (recon.bankBalancesJson.isBlank() || recon.bankBalancesJson == "[]") continue
+                val items = FinMoneyRepository.parseBankBalances(recon.bankBalancesJson)
+                var changed = false
+                val updated = items.map { item ->
+                    val rawName = item.bankName.trim()
+                    val (itemType, itemCleanName) = when {
+                        rawName.startsWith(engine.PREFIX_CREDIT_CARD, true) ->
+                            com.example.ui.analytics.TransactionInstrumentType.CREDIT_CARD to rawName.substring(engine.PREFIX_CREDIT_CARD.length)
+                        rawName.startsWith(engine.PREFIX_DEBIT_CARD, true) ->
+                            com.example.ui.analytics.TransactionInstrumentType.DEBIT_CARD to rawName.substring(engine.PREFIX_DEBIT_CARD.length)
+                        rawName.startsWith(engine.PREFIX_P2P, true) ->
+                            com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER to rawName.substring(engine.PREFIX_P2P.length)
+                        else ->
+                            com.example.ui.analytics.TransactionInstrumentType.BANK_ACCOUNT to rawName
+                    }
+                    if (engine.hiddenEntityKey(itemType, itemCleanName, item.accountNumberLast4) == oldHiddenKey) {
+                        changed = true
+                        item.copy(
+                            bankName = engine.balanceStorageName(newType, cleanNewName),
+                            accountNumberLast4 = cleanNewLast4,
+                            lastUpdatedTimestamp = System.currentTimeMillis()
+                        )
+                    } else {
+                        item
+                    }
+                }
+                if (changed) {
+                    dao.insertOrUpdateReconciliation(
+                        recon.copy(
+                            bankBalancesJson = FinMoneyRepository.encodeBankBalances(updated),
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+
+            // Also update any matching explicit tags not in affectedTransactions (e.g. from other months)
+            for (tx in dao.getRecentBankTransactionsDirect(1000, activeUid)) {
+                if (tx.id in updatedBankIds) continue
+                val parsed = engine.parseInstrumentTag(tx.originalText)
+                if (parsed != null && engine.hiddenEntityKey(parsed.type, parsed.name, parsed.last4) == oldHiddenKey) {
+                    dao.updateBankTransaction(
+                        tx.copy(
+                            originalText = engine.upsertInstrumentTagInNotes(tx.originalText, newType, cleanNewName, cleanNewLast4)
+                        )
+                    )
+                }
+            }
+            for (d in dao.getAllDebitsDirect(activeUid)) {
+                if (d.id in updatedDebitIds) continue
+                val parsed = engine.parseInstrumentTag(d.notes)
+                if (parsed != null && engine.hiddenEntityKey(parsed.type, parsed.name, parsed.last4) == oldHiddenKey) {
+                    val updatedDebit = d.copy(
+                        isPaidViaCreditCard = newType == com.example.ui.analytics.TransactionInstrumentType.CREDIT_CARD,
+                        isPaidViaDebitCard = newType == com.example.ui.analytics.TransactionInstrumentType.DEBIT_CARD,
+                        notes = engine.upsertInstrumentTagInNotes(d.notes, newType, cleanNewName, cleanNewLast4)
+                    )
+                    repository.updateDebit(updatedDebit)
+                    queueCloudAfterLocal { user -> LocalFirstCloudSync.queueExpense(app, user, updatedDebit) }
+                }
+            }
+
+            // Ensure new key is visible (unhidden); hide old key only if it still differs
+            val nextExcluded = _excludedInstrumentKeys.value - newHiddenKey
+            persistExcludedKeys(activeUid, if (oldHiddenKey != newHiddenKey) nextExcluded + oldHiddenKey else nextExcluded)
+
+            val label = if (cleanNewLast4.isNotBlank() && newType != com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) {
+                "$cleanNewName ••$cleanNewLast4"
+            } else {
+                cleanNewName
+            }
+            notifyUser("Updated to $label")
+        }
+    }
+
     val repository: FinMoneyRepository = FinMoneyRepository(AppDatabase.getDatabase(app).finMoneyDao())
     private val dao = AppDatabase.getDatabase(app).finMoneyDao()
     private val identityBinding = UserIdentityBindingEngine(app.applicationContext, dao)
     private val userCloudRepository = UserCloudDataRepository()
     private val groqApiClient = GroqApiClient(app)
     private val cloudSyncMutex = Mutex()
+    private val authSyncInFlight = AtomicBoolean(false)
+    private val lastAsyncSyncAtMs = AtomicLong(0L)
 
     private val _cloudSyncUi = MutableStateFlow(CloudSyncUiState())
     val cloudSyncUi: StateFlow<CloudSyncUiState> = _cloudSyncUi.asStateFlow()
@@ -492,6 +818,100 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         .flatMapLatest { u -> dao.getAllBankTransactions(u?.userId ?: getActiveUserId()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val allReconciliations: StateFlow<List<MonthlyReconciliation>> = userProfile
+        .flatMapLatest { u -> dao.getAllReconciliations(u?.userId ?: getActiveUserId()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val instrumentPrefs by lazy {
+        app.getSharedPreferences("finmoney_instrument_prefs", Context.MODE_PRIVATE)
+    }
+
+    private fun excludedKeysPrefName(uid: String): String =
+        "excluded_keys_${uid.ifBlank { "user_default" }}"
+
+    private val _excludedInstrumentKeys = MutableStateFlow(
+        instrumentPrefs.getStringSet(excludedKeysPrefName("user_default"), emptySet())?.toSet().orEmpty()
+    )
+    val excludedInstrumentKeys: StateFlow<Set<String>> = _excludedInstrumentKeys.asStateFlow()
+
+    private fun reloadExcludedKeysForUser(uid: String) {
+        _excludedInstrumentKeys.value = instrumentPrefs
+            .getStringSet(excludedKeysPrefName(uid), emptySet())
+            ?.toSet()
+            .orEmpty()
+    }
+
+    private fun persistExcludedKeys(uid: String, keys: Set<String>) {
+        _excludedInstrumentKeys.value = keys
+        instrumentPrefs.edit()
+            .putStringSet(excludedKeysPrefName(uid), keys.toSet())
+            .apply()
+    }
+
+    private fun unhideInstrumentIfExcluded(
+        uid: String,
+        type: com.example.ui.analytics.TransactionInstrumentType,
+        name: String,
+        last4: String
+    ) {
+        val key = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.hiddenEntityKey(type, name, last4)
+        val current = _excludedInstrumentKeys.value
+        if (key in current) {
+            persistExcludedKeys(uid, current - key)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val allTimePickerMeta = userProfile.flatMapLatest { profile ->
+        val uid = profile?.userId?.takeIf { it.isNotBlank() } ?: getActiveUserId()
+        _excludedInstrumentKeys.value = instrumentPrefs
+            .getStringSet(excludedKeysPrefName(uid), emptySet())
+            ?.toSet()
+            .orEmpty()
+        _excludedInstrumentKeys.map { excluded -> profile to excluded }
+    }
+
+    val allKnownInstrumentsOverview: StateFlow<com.example.ui.analytics.AnalyticsAccountsAndP2pOverview> = combine(
+        bankTransactions,
+        allDebits,
+        allSalaryRecords,
+        allReconciliations,
+        allTimePickerMeta
+    ) { txs, debits, salaries, reconciliations, meta ->
+        val (profile, excluded) = meta
+        val allIncomeSources = salaries.flatMap { sal ->
+            getOrCreateIncomeSources(sal).map { src ->
+                src.copy(
+                    sourceMonth = src.sourceMonth.takeIf { it in 1..12 } ?: sal.month,
+                    sourceYear = src.sourceYear.takeIf { it > 0 } ?: sal.year
+                )
+            }
+        }
+        val allBalances = reconciliations.flatMap { recon ->
+            if (recon.bankBalancesJson.isNotBlank() && recon.bankBalancesJson != "[]") {
+                FinMoneyRepository.parseBankBalances(recon.bankBalancesJson)
+            } else emptyList()
+        }
+        val cal = java.util.Calendar.getInstance()
+        com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.analyze(
+            bankTransactions = txs,
+            periodDebits = debits,
+            incomeSources = allIncomeSources,
+            bankBalances = allBalances,
+            month = cal.get(java.util.Calendar.MONTH) + 1,
+            year = cal.get(java.util.Calendar.YEAR),
+            userDisplayName = profile?.name.orEmpty(),
+            userPhoneDigits = profile?.phoneNumber.orEmpty(),
+            includeAllPeriods = true,
+            excludedInstrumentKeys = excluded
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        com.example.ui.analytics.AnalyticsAccountsAndP2pOverview()
+    )
+
     val auditLogs: StateFlow<List<UserActionAuditLog>> = dao.getAllAuditLogs()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -580,6 +1000,7 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
 
         val bankBalances = if (recon != null && recon.bankBalancesJson.isNotBlank() && recon.bankBalancesJson != "[]") {
             FinMoneyRepository.parseBankBalances(recon.bankBalancesJson)
+                .filter { !com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.isPrefixedNonBankBalance(it.bankName) }
         } else {
             emptyList()
         }
@@ -741,17 +1162,126 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
     ) {
         launchSafe {
             val activeUid = getActiveUserId()
-            val json = FinMoneyRepository.encodeBankBalances(bankBalances)
+            val existing = dao.getReconciliationForMonthDirect(month, year, activeUid)
+            val existingNonBank = existing?.takeIf { it.bankBalancesJson.isNotBlank() && it.bankBalancesJson != "[]" }
+                ?.let { FinMoneyRepository.parseBankBalances(it.bankBalancesJson) }
+                ?.filter { com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.isPrefixedNonBankBalance(it.bankName) }
+                .orEmpty()
+            val incomingHasPrefixed = bankBalances.any {
+                com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.isPrefixedNonBankBalance(it.bankName)
+            }
+            val mergedBalances = if (incomingHasPrefixed) bankBalances else (bankBalances + existingNonBank)
+            val json = FinMoneyRepository.encodeBankBalances(mergedBalances)
             val adj = manualAdjustment.toString().toDoubleOrNull() ?: 0.0
             dao.insertOrUpdateReconciliation(
                 MonthlyReconciliation(
+                    id = existing?.id ?: 0L,
                     userId = activeUid,
+                    cloudId = existing?.cloudId.orEmpty(),
                     month = month,
                     year = year,
                     bankBalancesJson = json,
                     manualAdjustment = adj,
                     adjustmentNote = adjustmentNote,
-                    notes = if (isReconciled) "RECONCILED" else "PENDING"
+                    notes = if (isReconciled) "RECONCILED" else "PENDING",
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    fun saveEntityStartingBalance(
+        type: com.example.ui.analytics.TransactionInstrumentType,
+        entityKey: String,
+        entityName: String,
+        last4: String,
+        startingBalance: Double?,
+        month: Int = _analyticsMonth.value,
+        year: Int = _analyticsYear.value
+    ) {
+        launchSafe {
+            val activeUid = getActiveUserId()
+            val existing = dao.getReconciliationForMonthDirect(month, year, activeUid)
+            val currentList = existing?.takeIf { it.bankBalancesJson.isNotBlank() && it.bankBalancesJson != "[]" }
+                ?.let { FinMoneyRepository.parseBankBalances(it.bankBalancesJson) }
+                ?.toMutableList()
+                ?: mutableListOf()
+
+            val storageName = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.balanceStorageName(type, entityName)
+            val storageId = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.balanceStorageId(type, entityKey, entityName, last4)
+            val cleanLast4 = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) {
+                ""
+            } else {
+                last4.filter(Char::isDigit).takeLast(4)
+            }
+
+            val matchIndex = currentList.indexOfFirst { item ->
+                item.id == storageId ||
+                    (item.bankName.equals(storageName, ignoreCase = true) &&
+                        item.accountNumberLast4.filter(Char::isDigit).takeLast(4) == cleanLast4)
+            }
+
+            val now = System.currentTimeMillis()
+            val marker = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.MANUAL_START_MARKER
+
+            if (startingBalance == null) {
+                if (matchIndex >= 0) {
+                    val prev = currentList[matchIndex]
+                    val keepAsAlertSeed = type == com.example.ui.analytics.TransactionInstrumentType.BANK_ACCOUNT &&
+                        (prev.availableBalance > 0.0 || prev.endingBalance > 0.0)
+                    if (keepAsAlertSeed) {
+                        val cleanedNotes = prev.notes.replace(marker, "").trim()
+                        currentList[matchIndex] = prev.copy(
+                            startingBalance = 0.0,
+                            notes = cleanedNotes,
+                            lastUpdatedTimestamp = now
+                        )
+                    } else {
+                        currentList.removeAt(matchIndex)
+                    }
+                }
+            } else if (matchIndex >= 0) {
+                val prev = currentList[matchIndex]
+                val updatedNotes = if (prev.notes.contains(marker, ignoreCase = true)) {
+                    prev.notes
+                } else {
+                    listOf(prev.notes.trim(), marker).filter { it.isNotBlank() }.joinToString(" | ")
+                }
+                currentList[matchIndex] = prev.copy(
+                    bankName = storageName,
+                    accountNumberLast4 = cleanLast4,
+                    startingBalance = startingBalance,
+                    notes = updatedNotes,
+                    lastUpdatedTimestamp = now
+                )
+            } else {
+                currentList.add(
+                    BankBalanceItem(
+                        id = storageId,
+                        bankName = storageName,
+                        accountNumberLast4 = cleanLast4,
+                        startingBalance = startingBalance,
+                        endingBalance = 0.0,
+                        availableBalance = 0.0,
+                        notes = marker,
+                        lastUpdatedTimestamp = now
+                    )
+                )
+            }
+
+            val json = FinMoneyRepository.encodeBankBalances(currentList)
+            dao.insertOrUpdateReconciliation(
+                MonthlyReconciliation(
+                    id = existing?.id ?: 0L,
+                    userId = activeUid,
+                    cloudId = existing?.cloudId.orEmpty(),
+                    month = month,
+                    year = year,
+                    bankBalancesJson = json,
+                    manualAdjustment = existing?.manualAdjustment ?: 0.0,
+                    adjustmentNote = existing?.adjustmentNote.orEmpty(),
+                    notes = existing?.notes?.ifBlank { "PENDING" } ?: "PENDING",
+                    updatedAt = now
                 )
             )
         }
@@ -784,6 +1314,393 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun reassignBankTransactionInstrument(
+        tx: BankTransactionRecord,
+        type: com.example.ui.analytics.TransactionInstrumentType,
+        name: String,
+        last4: String = ""
+    ) {
+        launchSafe {
+            val activeUid = getActiveUserId()
+            val cleanName = name.trim()
+            val cleanLast4 = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) {
+                ""
+            } else {
+                last4.filter { it.isDigit() }.takeLast(4)
+            }
+            val newClass = when (type) {
+                com.example.ui.analytics.TransactionInstrumentType.BANK_ACCOUNT -> "Bank"
+                com.example.ui.analytics.TransactionInstrumentType.CREDIT_CARD -> "Credit Card"
+                com.example.ui.analytics.TransactionInstrumentType.DEBIT_CARD -> "Debit Card"
+                com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER -> "Peer Transfer"
+            }
+            val newOriginalText = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine
+                .upsertInstrumentTagInNotes(tx.originalText, type, cleanName, cleanLast4)
+            val newCategory = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) {
+                DebitCategory.PEER_TRANSFER.name
+            } else {
+                tx.category
+            }
+            val newBankName = when (type) {
+                com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER ->
+                    if (com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.isKnownBankIssuer(tx.bankName)) tx.bankName else "P2P Transfer"
+                else -> cleanName.ifBlank { tx.bankName }
+            }
+            val newMerchant = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER && cleanName.isNotBlank()) {
+                cleanName
+            } else {
+                tx.merchant
+            }
+            val updatedTx = tx.copy(
+                userId = tx.userId.ifBlank { activeUid },
+                bankName = newBankName,
+                accountNumberLast4 = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) tx.accountNumberLast4 else cleanLast4,
+                classification = newClass,
+                category = newCategory,
+                merchant = newMerchant,
+                originalText = newOriginalText
+            )
+            dao.updateBankTransaction(updatedTx)
+
+            // Sync any linked DebitItem
+            val tokenId = tx.id.toString().lowercase(java.util.Locale.US)
+            val tokenCloud = tx.cloudId.trim().lowercase(java.util.Locale.US)
+            val allDebs = dao.getAllDebitsDirect(activeUid)
+            for (d in allDebs) {
+                val tok = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.extractBankTxToken(d.notes)
+                if (tok != null && (tok == tokenId || (tokenCloud.isNotBlank() && tok == tokenCloud))) {
+                    val updatedDebit = d.copy(
+                        isPaidViaCreditCard = type == com.example.ui.analytics.TransactionInstrumentType.CREDIT_CARD,
+                        isPaidViaDebitCard = type == com.example.ui.analytics.TransactionInstrumentType.DEBIT_CARD,
+                        category = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) {
+                            DebitCategory.PEER_TRANSFER.name
+                        } else {
+                            d.category
+                        },
+                        notes = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine
+                            .upsertInstrumentTagInNotes(d.notes, type, cleanName, cleanLast4)
+                    )
+                    repository.updateDebit(updatedDebit)
+                    queueCloudAfterLocal { user -> LocalFirstCloudSync.queueExpense(app, user, updatedDebit) }
+                }
+            }
+
+            // Sync any linked IncomeSource
+            val allSalaries = dao.getAllSalaryRecordsDirect(activeUid)
+            val tag = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.encodeInstrumentTag(type, cleanName, cleanLast4)
+            for (sal in allSalaries) {
+                val sources = getOrCreateIncomeSources(sal)
+                var changed = false
+                for (i in sources.indices) {
+                    val tok = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.extractBankTxToken(sources[i].id)
+                    if (tok != null && (tok == tokenId || (tokenCloud.isNotBlank() && tok == tokenCloud))) {
+                        sources[i] = sources[i].copy(
+                            category = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) DebitCategory.PEER_TRANSFER.name else sources[i].category,
+                            instrumentTag = tag
+                        )
+                        changed = true
+                    }
+                }
+                if (changed) {
+                    saveUpdatedIncomeSources(sal, sources, sal.month, sal.year)
+                }
+            }
+
+            // Feed correction into self-learning when changing to/from P2P
+            try {
+                if (newCategory != tx.category || newMerchant != tx.merchant) {
+                    com.example.learning.AdaptiveLearningEngine.learnFromPendingEditSync(
+                        dao = dao,
+                        originalTx = tx,
+                        newCategory = newCategory,
+                        newTitle = newMerchant.ifBlank { cleanName }
+                    )
+                }
+            } catch (_: Exception) {}
+
+            unhideInstrumentIfExcluded(activeUid, type, cleanName, cleanLast4)
+            unhideInstrumentIfExcluded(activeUid, type, cleanName, cleanLast4)
+            unhideInstrumentIfExcluded(activeUid, type, cleanName, cleanLast4)
+            notifyUser("Updated to ${type.label}${if (cleanName.isNotBlank()) " · $cleanName" else ""}")
+        }
+    }
+
+    fun reassignDebitInstrument(
+        item: DebitItem,
+        type: com.example.ui.analytics.TransactionInstrumentType,
+        name: String,
+        last4: String = ""
+    ) {
+        launchSafe {
+            val activeUid = getActiveUserId()
+            val cleanName = name.trim()
+            val cleanLast4 = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) {
+                ""
+            } else {
+                last4.filter { it.isDigit() }.takeLast(4)
+            }
+            val updatedDebit = item.copy(
+                isPaidViaCreditCard = type == com.example.ui.analytics.TransactionInstrumentType.CREDIT_CARD,
+                isPaidViaDebitCard = type == com.example.ui.analytics.TransactionInstrumentType.DEBIT_CARD,
+                category = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) {
+                    DebitCategory.PEER_TRANSFER.name
+                } else {
+                    item.category
+                },
+                notes = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine
+                    .upsertInstrumentTagInNotes(item.notes, type, cleanName, cleanLast4)
+            )
+            repository.updateDebit(updatedDebit)
+            queueCloudAfterLocal { user -> LocalFirstCloudSync.queueExpense(app, user, updatedDebit) }
+
+            val tok = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.extractBankTxToken(item.notes)
+            val linked = dao.getRecentBankTransactionsDirect(500, activeUid).firstOrNull {
+                (tok != null && (it.id.toString().equals(tok, true) || it.cloudId.equals(tok, true))) ||
+                    (item.id > 0L && it.matchedDebitId == item.id)
+            }
+            if (linked != null) {
+                    val newClass = when (type) {
+                        com.example.ui.analytics.TransactionInstrumentType.BANK_ACCOUNT -> "Bank"
+                        com.example.ui.analytics.TransactionInstrumentType.CREDIT_CARD -> "Credit Card"
+                        com.example.ui.analytics.TransactionInstrumentType.DEBIT_CARD -> "Debit Card"
+                        com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER -> "Peer Transfer"
+                    }
+                    dao.updateBankTransaction(
+                        linked.copy(
+                            classification = newClass,
+                            bankName = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER &&
+                                !com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.isKnownBankIssuer(linked.bankName)
+                            ) "P2P Transfer" else cleanName.ifBlank { linked.bankName },
+                            accountNumberLast4 = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) linked.accountNumberLast4 else cleanLast4,
+                            category = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) DebitCategory.PEER_TRANSFER.name else linked.category,
+                            merchant = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER && cleanName.isNotBlank()) cleanName else linked.merchant,
+                            originalText = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine
+                                .upsertInstrumentTagInNotes(linked.originalText, type, cleanName, cleanLast4)
+                        )
+                    )
+                }
+
+            try {
+                com.example.learning.AdaptiveLearningEngine.learnFromDebitEditSync(
+                    dao = dao,
+                    oldItem = item,
+                    newItem = updatedDebit
+                )
+            } catch (_: Exception) {}
+
+            notifyUser("Updated to ${type.label}${if (cleanName.isNotBlank()) " · $cleanName" else ""}")
+        }
+    }
+
+    fun reassignIncomeInstrument(
+        item: IncomeSource,
+        type: com.example.ui.analytics.TransactionInstrumentType,
+        name: String,
+        last4: String = ""
+    ) {
+        launchSafe {
+            val activeUid = getActiveUserId()
+            val cleanName = name.trim()
+            val cleanLast4 = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) {
+                ""
+            } else {
+                last4.filter { it.isDigit() }.takeLast(4)
+            }
+            val tag = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.encodeInstrumentTag(type, cleanName, cleanLast4)
+            val allSalaries = dao.getAllSalaryRecordsDirect(activeUid)
+                .ifEmpty { dao.getAllSalaryRecordsDirect("") }
+                .ifEmpty { dao.getAllSalaryRecordsDirect("user_default") }
+            for (sal in allSalaries) {
+                val sources = getOrCreateIncomeSources(sal)
+                val idx = sources.indexOfFirst { it.id == item.id }
+                if (idx != -1) {
+                    sources[idx] = sources[idx].copy(
+                        category = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) {
+                            DebitCategory.PEER_TRANSFER.name
+                        } else {
+                            sources[idx].category
+                        },
+                        instrumentTag = tag
+                    )
+                    saveUpdatedIncomeSources(sal, sources, sal.month, sal.year)
+                    break
+                }
+            }
+
+            val tok = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.extractBankTxToken(item.id)
+            if (tok != null) {
+                val linked = dao.getRecentBankTransactionsDirect(500, activeUid).firstOrNull {
+                    it.id.toString().equals(tok, true) || it.cloudId.equals(tok, true)
+                }
+                if (linked != null) {
+                    val newClass = when (type) {
+                        com.example.ui.analytics.TransactionInstrumentType.BANK_ACCOUNT -> "Bank"
+                        com.example.ui.analytics.TransactionInstrumentType.CREDIT_CARD -> "Credit Card"
+                        com.example.ui.analytics.TransactionInstrumentType.DEBIT_CARD -> "Debit Card"
+                        com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER -> "Peer Transfer"
+                    }
+                    dao.updateBankTransaction(
+                        linked.copy(
+                            classification = newClass,
+                            bankName = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER &&
+                                !com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.isKnownBankIssuer(linked.bankName)
+                            ) "P2P Transfer" else cleanName.ifBlank { linked.bankName },
+                            accountNumberLast4 = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) linked.accountNumberLast4 else cleanLast4,
+                            category = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) DebitCategory.PEER_TRANSFER.name else linked.category,
+                            merchant = if (type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER && cleanName.isNotBlank()) cleanName else linked.merchant,
+                            originalText = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine
+                                .upsertInstrumentTagInNotes(linked.originalText, type, cleanName, cleanLast4)
+                        )
+                    )
+                }
+            }
+            notifyUser("Updated to ${type.label}${if (cleanName.isNotBlank()) " · $cleanName" else ""}")
+        }
+    }
+
+    fun reassignInstrumentTxItem(
+        txItem: com.example.ui.analytics.InstrumentTxItem,
+        type: com.example.ui.analytics.TransactionInstrumentType,
+        name: String,
+        last4: String = ""
+    ) {
+        launchSafe {
+            val activeUid = getActiveUserId()
+            when {
+                txItem.bankTxId != null -> {
+                    val tx = dao.getBankTransactionById(txItem.bankTxId)
+                    if (tx != null) {
+                        reassignBankTransactionInstrument(tx, type, name, last4)
+                        return@launchSafe
+                    }
+                }
+                txItem.debitId != null -> {
+                    val debit = dao.getDebitById(txItem.debitId)
+                    if (debit != null) {
+                        reassignDebitInstrument(debit, type, name, last4)
+                        return@launchSafe
+                    }
+                }
+                !txItem.incomeId.isNullOrBlank() -> {
+                    val allSalaries = dao.getAllSalaryRecordsDirect(activeUid)
+                    for (sal in allSalaries) {
+                        val found = getOrCreateIncomeSources(sal).firstOrNull { it.id == txItem.incomeId }
+                        if (found != null) {
+                            reassignIncomeInstrument(found, type, name, last4)
+                            return@launchSafe
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    sealed class EditableTransactionTarget {
+        data class Expense(val debit: DebitItem) : EditableTransactionTarget()
+        data class Income(val income: IncomeSource) : EditableTransactionTarget()
+        data class BankAlert(val tx: BankTransactionRecord) : EditableTransactionTarget()
+    }
+
+    fun resolveEditableTransaction(
+        txItem: com.example.ui.analytics.InstrumentTxItem,
+        onResolved: (EditableTransactionTarget?) -> Unit
+    ) {
+        launchSafe {
+            val activeUid = getActiveUserId()
+            val target: EditableTransactionTarget? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                // 1) Explicit IncomeSource link
+                if (!txItem.incomeId.isNullOrBlank()) {
+                    val allSalaries = dao.getAllSalaryRecordsDirect(activeUid)
+                    for (sal in allSalaries) {
+                        val found = getOrCreateIncomeSources(sal).firstOrNull { it.id == txItem.incomeId }
+                        if (found != null) {
+                            return@withContext EditableTransactionTarget.Income(
+                                found.copy(
+                                    sourceMonth = found.sourceMonth.takeIf { it in 1..12 } ?: sal.month,
+                                    sourceYear = found.sourceYear.takeIf { it > 0 } ?: sal.year
+                                )
+                            )
+                        }
+                    }
+                }
+
+                // 2) Explicit DebitItem link
+                if (txItem.debitId != null) {
+                    val debit = dao.getDebitById(txItem.debitId)
+                    if (debit != null) {
+                        return@withContext EditableTransactionTarget.Expense(debit)
+                    }
+                }
+
+                // 3) BankTransactionRecord lookup (match linked DebitItem or IncomeSource via tokens/fields)
+                if (txItem.bankTxId != null) {
+                    val tx = dao.getBankTransactionById(txItem.bankTxId)
+                    if (tx != null) {
+                        tx.matchedDebitId?.let { matchedId ->
+                            dao.getDebitById(matchedId)?.let {
+                                return@withContext EditableTransactionTarget.Expense(it)
+                            }
+                        }
+
+                        val txIdToken = tx.id.toString()
+                        val cloudToken = tx.cloudId.trim()
+
+                        val allDebitsList = dao.getAllDebitsDirect(activeUid)
+                        val matchedDebit = allDebitsList.firstOrNull { d ->
+                            val tok = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.extractBankTxToken(d.notes)
+                            tok != null && (tok.equals(txIdToken, true) || (cloudToken.isNotBlank() && tok.equals(cloudToken, true)))
+                        }
+                        if (matchedDebit != null) {
+                            return@withContext EditableTransactionTarget.Expense(matchedDebit)
+                        }
+
+                        val allSalaries = dao.getAllSalaryRecordsDirect(activeUid)
+                        for (sal in allSalaries) {
+                            val sources = getOrCreateIncomeSources(sal)
+                            val tokenMatch = sources.firstOrNull { src ->
+                                val tok = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.extractBankTxToken(src.id)
+                                tok != null && (tok.equals(txIdToken, true) || (cloudToken.isNotBlank() && tok.equals(cloudToken, true)))
+                            }
+                            if (tokenMatch != null) {
+                                return@withContext EditableTransactionTarget.Income(
+                                    tokenMatch.copy(
+                                        sourceMonth = tokenMatch.sourceMonth.takeIf { it in 1..12 } ?: sal.month,
+                                        sourceYear = tokenMatch.sourceYear.takeIf { it > 0 } ?: sal.year
+                                    )
+                                )
+                            }
+                        }
+
+                        if (tx.type.equals("CREDIT", true) && tx.status.equals("APPROVED", true)) {
+                            val txCal = java.util.Calendar.getInstance().apply { timeInMillis = tx.timestamp }
+                            val txMonth = txCal.get(java.util.Calendar.MONTH) + 1
+                            val txYear = txCal.get(java.util.Calendar.YEAR)
+                            val sameMonthSal = allSalaries.firstOrNull { it.month == txMonth && it.year == txYear }
+                            if (sameMonthSal != null) {
+                                val fuzzyMatch = getOrCreateIncomeSources(sameMonthSal).firstOrNull { src ->
+                                    kotlin.math.abs(src.amount - tx.amount) < 0.01 &&
+                                        (src.title.equals(tx.merchant, true) || src.name.equals(tx.merchant, true))
+                                }
+                                if (fuzzyMatch != null) {
+                                    return@withContext EditableTransactionTarget.Income(
+                                        fuzzyMatch.copy(
+                                            sourceMonth = fuzzyMatch.sourceMonth.takeIf { it in 1..12 } ?: sameMonthSal.month,
+                                            sourceYear = fuzzyMatch.sourceYear.takeIf { it > 0 } ?: sameMonthSal.year
+                                        )
+                                    )
+                                }
+                            }
+                        }
+
+                        return@withContext EditableTransactionTarget.BankAlert(tx)
+                    }
+                }
+                null
+            }
+            onResolved(target)
+        }
+    }
+
     fun clearAllBankTransactions() {
         launchSafe {
             dao.clearAllBankTransactions(getActiveUserId())
@@ -794,22 +1711,101 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
     fun parseAndProcessCustomAlert(text: String, title: String = "", context: Context? = null) {
         val targetContext = context ?: app
         launchSafe {
-            val parseResult = TransactionParser.parse(
+            val classified = com.example.service.ai.TransactionAiClassifier.classify(
                 rawText = text,
                 senderOrTitle = title,
                 sourcePackage = "com.example.custom.alert"
             )
-            if (parseResult.isFinancialNotification && (parseResult.amount ?: 0.0) > 0.0) {
-                BankSyncManager.processNotification(
+            if (!classified.isFinancial) {
+                notifyUser("Ignored invalid alert: Non-financial or promotional message")
+            } else if (classified.amount > 0.0) {
+                BankSyncManager.processNotificationSuspend(
                     context = targetContext,
-                    title = title.ifBlank { "Bank Alert" },
+                    title = title.ifBlank { classified.sender.ifBlank { "Bank Alert" } },
                     text = text,
                     packageName = "com.example.custom.alert",
-                    timestamp = parseResult.timestamp
+                    timestamp = classified.date
                 )
-                notifyUser("Processed transaction: ₹${parseResult.amount} (${parseResult.merchantName.ifBlank { parseResult.bankName }})")
+                notifyUser("Processed transaction: ₹${classified.amount} (${classified.displayTitle.ifBlank { classified.sender }})")
             } else {
-                notifyUser("Non-financial alert ignored: ${parseResult.debugReason ?: "Non-financial content"}")
+                notifyUser("Non-financial alert ignored: No transaction amount found")
+            }
+        }
+    }
+
+    private val autoRefinedPendingTxIds = java.util.Collections.synchronizedSet(HashSet<Long>())
+    private val autoReconciledAccountTxIds = java.util.Collections.synchronizedSet(HashSet<Long>())
+    private val prunedBalancePeriods = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val autoRefineMutex = Mutex()
+    private val _isAiCleanupRunning = MutableStateFlow(false)
+    val isAiCleanupRunning: StateFlow<Boolean> = _isAiCleanupRunning.asStateFlow()
+
+    suspend fun autoRefinePendingOnForegroundOpen(maxItems: Int = 12): Int {
+        if (!com.example.service.ai.OnDeviceGenAiLlmEngine.isAppInForeground()) return 0
+        return autoRefineMutex.withLock {
+            val activeUserId = getActiveUserId()
+            val pendingRefined = com.example.service.gemini.GeminiNotificationClassificationService.autoRefinePendingNeedingAi(
+                context = app,
+                dao = dao,
+                userId = activeUserId,
+                processedIds = autoRefinedPendingTxIds,
+                maxItems = maxItems
+            )
+            val accountsReconciled = com.example.service.gemini.GeminiNotificationClassificationService.reconcileAccountsWithAi(
+                context = app,
+                dao = dao,
+                userId = activeUserId,
+                processedIds = autoReconciledAccountTxIds,
+                maxItems = maxItems.coerceAtLeast(16)
+            )
+            val periodKey = "${_analyticsYear.value}-${_analyticsMonth.value}"
+            val balancesPruned = if (prunedBalancePeriods.add(periodKey)) {
+                com.example.service.gemini.GeminiNotificationClassificationService.pruneStaleUnverifiedPaymentsBalances(
+                    dao = dao,
+                    userId = activeUserId,
+                    month = _analyticsMonth.value,
+                    year = _analyticsYear.value
+                )
+            } else 0
+            pendingRefined + accountsReconciled + balancesPruned
+        }
+    }
+
+    fun runAiCleanupForExistingData(
+        month: Int = _analyticsMonth.value,
+        year: Int = _analyticsYear.value
+    ) {
+        if (_isAiCleanupRunning.value) return
+        launchSafe(Dispatchers.IO) {
+            _isAiCleanupRunning.value = true
+            try {
+                val activeUserId = getActiveUserId()
+                val summary = com.example.service.gemini.GeminiNotificationClassificationService
+                    .cleanupAndReconcileExistingDataWithAi(
+                        context = app,
+                        dao = dao,
+                        userId = activeUserId,
+                        month = month,
+                        year = year
+                    )
+                autoReconciledAccountTxIds.clear()
+                prunedBalancePeriods.add("$year-$month")
+                val parts = buildList {
+                    if (summary.transactionsUpdated > 0) add("${summary.transactionsUpdated} txn(s) updated")
+                    if (summary.promosRemoved > 0) add("${summary.promosRemoved} promo(s) removed")
+                    if (summary.staleBalancesRemoved > 0) add("${summary.staleBalancesRemoved} stale account(s) removed")
+                }
+                val msg = if (parts.isEmpty()) {
+                    "AI checked existing data — everything is clean."
+                } else {
+                    "AI cleaned: ${parts.joinToString(", ")}."
+                }
+                notifyUser(msg)
+            } catch (e: Exception) {
+                Log.w(TAG, "AI cleanup failed: ${e.message}")
+                notifyUser("Could not finish AI cleanup.")
+            } finally {
+                _isAiCleanupRunning.value = false
             }
         }
     }
@@ -833,7 +1829,35 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    val pendingBankTransactions: StateFlow<List<BankTransactionRecord>> = bankTransactions.map { list ->
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val aiDuplicateAuditMap: StateFlow<Map<Long, com.example.service.EntryAuditResult>> = bankTransactions
+        .mapLatest { list ->
+            val pending = list.filter { tx -> !tx.isConfirmed && tx.status.equals("PENDING", ignoreCase = true) }
+            if (pending.isEmpty() || !com.example.service.ai.OnDeviceGenAiLlmEngine.isAppInForeground()) {
+                return@mapLatest emptyMap<Long, com.example.service.EntryAuditResult>()
+            }
+            val verdicts = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                com.example.service.ai.TransactionAiClassifier.findSemanticDuplicatesWithGeminiNano(
+                    pendingCandidates = pending,
+                    existingPool = list.take(100)
+                )
+            }
+            verdicts.mapValues { (_, verdict) ->
+                com.example.service.EntryAuditResult(
+                    isDuplicate = verdict.isDuplicate,
+                    duplicateConfidence = com.example.service.DuplicateConfidence.RAPID_BROADCAST_MATCH,
+                    duplicateReason = verdict.reason,
+                    matchedTxId = verdict.matchedTxId
+                )
+            }
+        }
+        .catch { emit(emptyMap()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val pendingBankTransactions: StateFlow<List<BankTransactionRecord>> = combine(
+        bankTransactions,
+        aiDuplicateAuditMap
+    ) { list, aiDupMap ->
         val pending = list.filter { tx ->
             !tx.isConfirmed &&
                 tx.status.equals("PENDING", ignoreCase = true) &&
@@ -842,22 +1866,34 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 com.example.service.TransactionParser.determineNonFinancialReason(tx.originalText, tx.bankName) == null
         }
         val audit = EntryIntegrityEngine.auditPendingTransactions(pending)
-        pending.filter { tx -> audit[tx.id]?.isDuplicate != true && audit[tx.id]?.isIncorrect != true }
+        pending.filter { tx ->
+            audit[tx.id]?.isDuplicate != true &&
+                aiDupMap[tx.id]?.isDuplicate != true &&
+                audit[tx.id]?.isIncorrect != true
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     fun approveAllPendingTransactions() {
         launchSafe {
             val pending = dao.getPendingBankTransactionsDirect(getActiveUserId())
             val audit = EntryIntegrityEngine.auditPendingTransactions(pending)
-            val toApprove = pending.filter { tx -> audit[tx.id]?.isDuplicate != true }
+            val aiDups = aiDuplicateAuditMap.value
+            val toApprove = pending.filter { tx ->
+                !tx.isDuplicate &&
+                    audit[tx.id]?.isDuplicate != true &&
+                    aiDups[tx.id]?.isDuplicate != true
+            }
             var ok = 0
             toApprove.forEach { tx ->
                 val msg = BankSyncManager.approveTransactionAndCreateExpense(
                     context = app,
                     txId = tx.id,
-                    customCategory = tx.category
+                    customCategory = tx.category,
+                    allowDuplicateOverride = false
                 )
-                if (!msg.contains("not found", ignoreCase = true)) ok++
+                if (!msg.contains("not found", ignoreCase = true) &&
+                    !msg.startsWith("Skipped duplicate", ignoreCase = true)
+                ) ok++
             }
             notifyUser(
                 if (ok == 0) "Nothing to approve."
@@ -882,19 +1918,20 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun approvePendingTransaction(id: Long, category: String = "GENERAL") {
+    fun approvePendingTransaction(id: Long, category: String = "GENERAL", allowDuplicateOverride: Boolean = false) {
         launchSafe {
             val msg = BankSyncManager.approveTransactionAndCreateExpense(
                 context = app,
                 txId = id,
-                customCategory = category
+                customCategory = category,
+                allowDuplicateOverride = allowDuplicateOverride
             )
             notifyUser(msg)
         }
     }
 
-    fun approvePendingTransaction(tx: BankTransactionRecord) {
-        approvePendingTransaction(tx.id, tx.category)
+    fun approvePendingTransaction(tx: BankTransactionRecord, allowDuplicateOverride: Boolean = false) {
+        approvePendingTransaction(tx.id, tx.category, allowDuplicateOverride = allowDuplicateOverride)
     }
 
     fun rejectPendingTransaction(id: Long) {
@@ -975,12 +2012,21 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
 
             // Immediately learn this payee -> category & title preference from the original message counterparty
             try {
-                com.example.learning.AdaptiveLearningEngine.learnFromPendingEditSync(
+                val learned = com.example.learning.AdaptiveLearningEngine.learnFromPendingEditSync(
                     dao = dao,
                     originalTx = tx.copy(userId = tx.userId.ifBlank { activeUid }),
                     newCategory = newCategory,
                     newTitle = newTitle
                 )
+                if (learned == null && tx.merchant.isNotBlank()) {
+                    com.example.service.ai.OnDeviceMessageSlmEngine.recordUserFeedback(
+                        merchantOrKey = tx.merchant,
+                        correctedCategory = newCategory,
+                        rejected = false,
+                        preferredTitle = newTitle
+                    )
+                }
+                com.example.service.ai.OnDeviceGenAiLlmEngine.invalidatePredictionCache()
             } catch (e: Exception) {
                 android.util.Log.w("FinMoneyViewModel", "Self-learning for pending edit failed: ${e.message}")
             }
@@ -1009,22 +2055,33 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         _duePaymentMatchPrompt.value = null
     }
 
-    fun confirmSettleDuePaymentMatch() {
+    fun confirmSettleDuePaymentMatch(
+        selectedCandidate: com.example.learning.DuePaymentMatchCandidate? = null
+    ) {
         val prompt = _duePaymentMatchPrompt.value ?: return
+        val candidate = selectedCandidate ?: prompt.candidate
         launchSafe {
             val resultMsg = com.example.learning.DuePaymentMatchEngine.executeSettleAndApprove(
                 context = app,
                 dao = dao,
                 prompt = prompt,
-                userId = getActiveUserId()
+                selectedCandidate = candidate,
+                userId = getActiveUserId(),
+                onIncomeSettled = { existingRecord, updatedSources, month, year ->
+                    saveUpdatedIncomeSources(existingRecord, updatedSources, month, year)
+                }
             )
             _duePaymentMatchPrompt.value = null
             notifyUser(resultMsg)
         }
     }
 
-    fun checkAndPromptDuePaymentMatch(tx: BankTransactionRecord) {
+    fun checkAndPromptDuePaymentMatch(tx: BankTransactionRecord, allowDuplicateOverride: Boolean = false) {
         launchSafe {
+            if (allowDuplicateOverride) {
+                approvePendingTransaction(tx, allowDuplicateOverride = true)
+                return@launchSafe
+            }
             val prompt = com.example.learning.DuePaymentMatchEngine.findMatchingDueItem(
                 dao = dao,
                 tx = tx,
@@ -1033,7 +2090,7 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
             if (prompt != null) {
                 _duePaymentMatchPrompt.value = prompt
             } else {
-                approvePendingTransaction(tx)
+                approvePendingTransaction(tx, allowDuplicateOverride = false)
             }
         }
     }
@@ -1233,6 +2290,18 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                     if (!alreadyPresent) {
                         val nextTenure = if (template.totalTenureMonths > 0) template.currentMonthTenure + 1 else template.currentMonthTenure
                         if (template.totalTenureMonths == 0 || nextTenure <= template.totalTenureMonths) {
+                            val cal = java.util.Calendar.getInstance().apply {
+                                set(java.util.Calendar.YEAR, targetYear)
+                                set(java.util.Calendar.MONTH, targetMonth.coerceIn(1, 12) - 1)
+                                set(java.util.Calendar.DAY_OF_MONTH, 1)
+                                val maxDay = getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+                                set(java.util.Calendar.DAY_OF_MONTH, template.dueDateDay.coerceIn(1, maxDay))
+                                set(java.util.Calendar.HOUR_OF_DAY, 9)
+                                set(java.util.Calendar.MINUTE, 0)
+                                set(java.util.Calendar.SECOND, 0)
+                                set(java.util.Calendar.MILLISECOND, 0)
+                            }
+                            val safeDueDay = cal.get(java.util.Calendar.DAY_OF_MONTH)
                             newDebitsToInsert.add(
                                 template.copy(
                                     id = 0L,
@@ -1241,6 +2310,8 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                                     month = targetMonth,
                                     year = targetYear,
                                     monthYear = "$targetYear-${if (targetMonth < 10) "0$targetMonth" else "$targetMonth"}",
+                                    dueDateDay = safeDueDay,
+                                    dueDate = cal.timeInMillis,
                                     currentMonthTenure = nextTenure,
                                     isPaid = false,
                                     paidDateTimestamp = null,
@@ -1308,7 +2379,9 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                                 category = "SALARY",
                                 isReceived = false,
                                 isRecurring = true,
-                                receivedDateTimestamp = System.currentTimeMillis()
+                                receivedDateTimestamp = null,
+                                sourceMonth = targetMonth,
+                                sourceYear = targetYear
                             )
                         )
                     }
@@ -1331,7 +2404,9 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                                 id = java.util.UUID.randomUUID().toString(),
                                 isReceived = false,
                                 isRecurring = true,
-                                receivedDateTimestamp = System.currentTimeMillis()
+                                receivedDateTimestamp = null,
+                                sourceMonth = targetMonth,
+                                sourceYear = targetYear
                             )
                         )
                     }
@@ -1615,8 +2690,8 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                         oldItem = oldItem,
                         newItem = item
                     )
-                    com.example.learning.AdaptiveLearningEngine.learnFromDebitEdit(
-                        context = app,
+                    com.example.learning.AdaptiveLearningEngine.learnFromDebitEditSync(
+                        dao = dao,
                         oldItem = oldItem,
                         newItem = item
                     )
@@ -1741,7 +2816,8 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         month: Int? = null,
         year: Int? = null,
         isRecurring: Boolean = false,
-        isReceived: Boolean = true
+        isReceived: Boolean = true,
+        instrumentTag: String? = null
     ) {
         val parsedTimestamp = if (!dateString.isNullOrBlank()) {
             try {
@@ -1761,15 +2837,20 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 ?: dao.getSalaryRecordDirect(m, y, "")
                 ?: dao.getSalaryRecordDirect(m, y, "user_default")
             val currentSources = getOrCreateIncomeSources(existing)
+            val resolvedIncomeCategory = com.example.learning.AdaptiveLearningEngine.inferLearnedIncomeCategory(
+                title = title,
+                currentCategory = category
+            )
             val newSource = IncomeSource(
                 id = java.util.UUID.randomUUID().toString(),
                 title = title,
                 name = title,
                 amount = amount,
-                category = category,
+                category = resolvedIncomeCategory,
                 isReceived = isReceived,
                 isRecurring = isRecurring,
-                receivedDateTimestamp = timestamp
+                receivedDateTimestamp = timestamp,
+                instrumentTag = instrumentTag.orEmpty()
             )
             currentSources.add(newSource)
             saveUpdatedIncomeSources(existing, currentSources, m, y)
@@ -1786,7 +2867,8 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         month: Int? = null,
         year: Int? = null,
         isRecurring: Boolean? = null,
-        isReceived: Boolean? = null
+        isReceived: Boolean? = null,
+        instrumentTag: String? = null
     ) {
         val parsedTimestamp = if (!dateString.isNullOrBlank()) {
             try {
@@ -1837,17 +2919,106 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
             if (index != -1) {
                 val old = currentSources[index]
                 val updatedReceived = isReceived ?: old.isReceived
-                currentSources[index] = old.copy(
+                val existingBankToken = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.extractBankTxToken(old.instrumentTag.orEmpty())
+                val updatedInstrumentTag = when {
+                    instrumentTag == null -> old.instrumentTag
+                    existingBankToken != null &&
+                        com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.extractBankTxToken(instrumentTag) == null ->
+                        listOf(instrumentTag.trim(), "bankTx:$existingBankToken").filter { it.isNotBlank() }.joinToString(" ")
+                    else -> instrumentTag
+                }
+                val updatedSource = old.copy(
                     title = newTitle,
                     name = newTitle,
                     amount = newAmount,
                     category = newCategory,
                     isRecurring = isRecurring ?: old.isRecurring,
                     isReceived = updatedReceived,
-                    receivedDateTimestamp = timestamp
+                    receivedDateTimestamp = timestamp,
+                    instrumentTag = updatedInstrumentTag
                 )
+                currentSources[index] = updatedSource
                 saveUpdatedIncomeSources(existing, currentSources, targetMonth, targetYear)
+                if (!instrumentTag.isNullOrBlank() && instrumentTag != old.instrumentTag) {
+                    val parsed = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.parseInstrumentTag(instrumentTag)
+                    if (parsed != null) {
+                        val tok = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.extractBankTxToken(old.id)
+                            ?: existingBankToken
+                        if (tok != null) {
+                            val linked = dao.getRecentBankTransactionsDirect(500, activeUid).firstOrNull {
+                                it.id.toString().equals(tok, true) || it.cloudId.equals(tok, true)
+                            }
+                            if (linked != null) {
+                                val newClass = when (parsed.type) {
+                                    com.example.ui.analytics.TransactionInstrumentType.BANK_ACCOUNT -> "Bank"
+                                    com.example.ui.analytics.TransactionInstrumentType.CREDIT_CARD -> "Credit Card"
+                                    com.example.ui.analytics.TransactionInstrumentType.DEBIT_CARD -> "Debit Card"
+                                    com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER -> "Peer Transfer"
+                                }
+                                dao.updateBankTransaction(
+                                    linked.copy(
+                                        classification = newClass,
+                                        bankName = if (parsed.type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER &&
+                                            !com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.isKnownBankIssuer(linked.bankName)
+                                        ) "P2P Transfer" else parsed.name.ifBlank { linked.bankName },
+                                        accountNumberLast4 = if (parsed.type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) linked.accountNumberLast4 else parsed.last4,
+                                        category = if (parsed.type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER) DebitCategory.PEER_TRANSFER.name else linked.category,
+                                        merchant = if (parsed.type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER && parsed.name.isNotBlank()) parsed.name else linked.merchant,
+                                        originalText = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine
+                                            .upsertInstrumentTagInNotes(linked.originalText, parsed.type, parsed.name, parsed.last4)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                com.example.learning.AdaptiveLearningEngine.learnFromIncomeModification(
+                    title = newTitle,
+                    oldTitle = old.title,
+                    category = newCategory
+                )
                 notifyUser(if (updatedReceived) "✓ Income updated (Received)." else "✓ Income updated (Pending Inflow).")
+            } else if (id.startsWith("bankTx:")) {
+                val txId = id.removePrefix("bankTx:").toLongOrNull()
+                val linked = if (txId != null) dao.getBankTransactionById(txId) else null
+                if (linked != null) {
+                    val parsed = instrumentTag?.let {
+                        com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.parseInstrumentTag(it)
+                    }
+                    val newClass = when (parsed?.type) {
+                        com.example.ui.analytics.TransactionInstrumentType.BANK_ACCOUNT -> "Bank"
+                        com.example.ui.analytics.TransactionInstrumentType.CREDIT_CARD -> "Credit Card"
+                        com.example.ui.analytics.TransactionInstrumentType.DEBIT_CARD -> "Debit Card"
+                        com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER -> "Peer Transfer"
+                        null -> linked.classification
+                    }
+                    val updatedText = if (parsed != null) {
+                        com.example.ui.analytics.AnalyticsAccountIntelligenceEngine
+                            .upsertInstrumentTagInNotes(linked.originalText, parsed.type, parsed.name, parsed.last4)
+                    } else linked.originalText
+                    dao.updateBankTransaction(
+                        linked.copy(
+                            merchant = newTitle.ifBlank { linked.merchant },
+                            amount = newAmount,
+                            category = newCategory.ifBlank { linked.category },
+                            timestamp = parsedTimestamp ?: linked.timestamp,
+                            classification = newClass,
+                            bankName = when {
+                                parsed == null -> linked.bankName
+                                parsed.type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER &&
+                                    !com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.isKnownBankIssuer(linked.bankName) -> "P2P Transfer"
+                                else -> parsed.name.ifBlank { linked.bankName }
+                            },
+                            accountNumberLast4 = when {
+                                parsed == null -> linked.accountNumberLast4
+                                parsed.type == com.example.ui.analytics.TransactionInstrumentType.PEER_TRANSFER -> linked.accountNumberLast4
+                                else -> parsed.last4
+                            },
+                            originalText = updatedText
+                        )
+                    )
+                    notifyUser("✓ Transaction updated.")
+                }
             }
         }
     }
@@ -3199,18 +4370,29 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
     suspend fun confirmLoginPhoneOtp(verificationId: String, otpCode: String, phone: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             val cleanPhone = phone.filter { it.isDigit() }.takeLast(10)
-            val verified = FinMoneyAuthService.verifyPhoneOtpCode(verificationId, otpCode)
+            val verified = FinMoneyAuthService.verifyPhoneOtpCode(verificationId, otpCode, cleanPhone)
             if (verified.isFailure) {
                 return@withContext Result.failure(
                     verified.exceptionOrNull() ?: IllegalStateException("Invalid OTP code. Please check SMS and try again.")
                 )
             }
-            identityBinding.reservePhoneAfterOtp(cleanPhone).getOrElse { return@withContext Result.failure(it) }
-            val current = dao.getUserProfileDirect()
-            if (current != null) {
-                dao.insertOrUpdateUserProfile(current.copy(phoneNumber = cleanPhone, isOtpVerified = true))
+            val firebaseUser = verified.getOrNull()
+            // Reserve phone ownership best-effort with short timeout; only hard-fail on real conflict.
+            val reserveOutcome = withTimeoutOrNull(8_000L) {
+                identityBinding.reservePhoneAfterOtp(cleanPhone)
             }
-            syncVerificationStatusFromFirebase().getOrElse { return@withContext Result.failure(it) }
+            if (reserveOutcome != null && reserveOutcome.isFailure) {
+                val err = reserveOutcome.exceptionOrNull()
+                if (err is com.example.identity.UserIdentityConflictException &&
+                    err.code != com.example.identity.UserIdentityConflictException.Code.OFFLINE_REGISTRY_REQUIRED
+                ) {
+                    return@withContext Result.failure(err)
+                }
+                Log.w("FinMoneyViewModel", "Phone registry reserve deferred after OTP: ${err?.message}")
+            }
+
+            commitVerifiedPhoneProfileLocally(cleanPhone, firebaseUser)
+            syncVerificationStatusFromFirebaseAsync(force = true)
             Result.success(Unit)
         }
 
@@ -3229,14 +4411,58 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
     suspend fun reservePhoneAfterVerification(phone: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             val cleanPhone = phone.filter { it.isDigit() }.takeLast(10)
-            identityBinding.reservePhoneAfterOtp(cleanPhone).getOrElse { return@withContext Result.failure(it) }
-            val current = dao.getUserProfileDirect()
-            if (current != null) {
-                dao.insertOrUpdateUserProfile(current.copy(phoneNumber = cleanPhone, isOtpVerified = true))
+            val reserveOutcome = withTimeoutOrNull(8_000L) {
+                identityBinding.reservePhoneAfterOtp(cleanPhone)
             }
-            syncVerificationStatusFromFirebase().getOrElse { return@withContext Result.failure(it) }
+            if (reserveOutcome != null && reserveOutcome.isFailure) {
+                val err = reserveOutcome.exceptionOrNull()
+                if (err is com.example.identity.UserIdentityConflictException &&
+                    err.code != com.example.identity.UserIdentityConflictException.Code.OFFLINE_REGISTRY_REQUIRED
+                ) {
+                    return@withContext Result.failure(err)
+                }
+                Log.w("FinMoneyViewModel", "Phone registry reserve deferred: ${err?.message}")
+            }
+            val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+            commitVerifiedPhoneProfileLocally(cleanPhone, firebaseUser)
+            syncVerificationStatusFromFirebaseAsync(force = true)
             Result.success(Unit)
         }
+
+    private suspend fun commitVerifiedPhoneProfileLocally(
+        cleanPhone: String,
+        firebaseUser: com.google.firebase.auth.FirebaseUser?
+    ) {
+        val activeLocal = dao.getUserProfileDirect()
+        val resolvedUid = firebaseUser?.uid
+            ?.takeIf { it.isNotBlank() }
+            ?: activeLocal?.userId?.takeIf { it.isNotBlank() && it != "user_default" }
+            ?: "user_$cleanPhone"
+        val existingByUid = dao.getUserById(resolvedUid)
+        val mergedEmail = firebaseUser?.email?.trim()?.lowercase().orEmpty()
+            .ifBlank { existingByUid?.email ?: "" }
+            .ifBlank { activeLocal?.takeIf { it.userId == resolvedUid }?.email ?: "" }
+        val mergedName = existingByUid?.name?.takeIf { it.isNotBlank() && it != "Signed Out" }
+            ?: firebaseUser?.displayName?.takeIf { it.isNotBlank() }
+            ?: activeLocal?.takeIf { it.userId == resolvedUid }?.name?.takeIf { it.isNotBlank() && it != "Signed Out" }
+            ?: "FinMoney Member"
+        val profile = UserProfile(
+            userId = resolvedUid,
+            name = mergedName,
+            email = mergedEmail,
+            phoneNumber = cleanPhone.ifBlank { existingByUid?.phoneNumber ?: "" },
+            profilePicUri = firebaseUser?.photoUrl?.toString() ?: existingByUid?.profilePicUri,
+            profileImageUri = firebaseUser?.photoUrl?.toString() ?: existingByUid?.profileImageUri,
+            isOtpVerified = true,
+            isEmailVerified = FinMoneyAuthService.isEmailVerifiedOnFirebase(firebaseUser) ||
+                (existingByUid?.isEmailVerified == true && mergedEmail.isNotBlank()),
+            isCurrentActive = true,
+            monthlyBudget = existingByUid?.monthlyBudget ?: 0.0,
+            currencySymbol = existingByUid?.currencySymbol ?: "₹",
+            lastLoginAt = System.currentTimeMillis()
+        )
+        dao.switchActiveUserProfile(profile)
+    }
 
     suspend fun forceVerifyPhoneNumber(phone: String): Result<Unit> = withContext(Dispatchers.IO) {
         val cleanPhone = phone.filter { it.isDigit() }.takeLast(10)
@@ -3244,7 +4470,7 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
             return@withContext Result.failure(IllegalArgumentException("Please enter a valid 10-digit mobile number."))
         }
         try {
-            identityBinding.reservePhoneAfterOtp(cleanPhone)
+            withTimeoutOrNull(6_000L) { identityBinding.reservePhoneAfterOtp(cleanPhone) }
         } catch (_: Exception) {}
         val current = dao.getUserProfileDirect()
         val updated = current?.copy(phoneNumber = cleanPhone, isOtpVerified = true)
@@ -3257,17 +4483,15 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 isEmailVerified = false,
                 isCurrentActive = true
             )
-        dao.insertOrUpdateUserProfile(updated)
-        try {
-            syncVerificationStatusFromFirebase()
-        } catch (_: Exception) {}
+        dao.switchActiveUserProfile(updated)
+        syncVerificationStatusFromFirebaseAsync(force = true)
         Result.success(Unit)
     }
 
     /**
      * Reload Firebase user and mirror phone/email verification flags into Room (source of truth for gating).
      */
-    suspend fun syncVerificationStatusFromFirebase(): Result<UserProfile?> = withContext(Dispatchers.IO) {
+    suspend fun syncVerificationStatusFromFirebase(runCloudSync: Boolean = true): Result<UserProfile?> = withContext(Dispatchers.IO) {
         try {
             val user = try {
                 Firebase.auth.currentUser
@@ -3278,15 +4502,11 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 return@withContext Result.success(dao.getUserProfileDirect())
             }
             try {
-                user.reload().await()
+                withTimeoutOrNull(8_000L) { user.reload().await() }
             } catch (e: Exception) {
                 Log.w("FinMoneyViewModel", "Firebase user reload skipped: ${e.message}")
             }
             val refreshed = Firebase.auth.currentUser ?: user
-            val activeLocal = dao.getUserProfileDirect()
-            if (activeLocal != null && activeLocal.userId != refreshed.uid) {
-                dao.deactivateAllUserProfiles()
-            }
             val existing = dao.getUserById(refreshed.uid)
             val phone10 = FinMoneyAuthService.phoneDigitsFromFirebase(refreshed).ifBlank { existing?.phoneNumber ?: "" }
             val phoneVerified = FinMoneyAuthService.isPhoneLinkedOnFirebase(refreshed) || (existing?.isOtpVerified == true && phone10.isNotBlank())
@@ -3309,49 +4529,63 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 currencySymbol = existing?.currencySymbol ?: "₹",
                 lastLoginAt = System.currentTimeMillis()
             )
-            dao.insertOrUpdateUserProfile(profile)
+            dao.switchActiveUserProfile(profile)
             val hasOtherAuthenticatedProfile = dao.getAllUserProfiles().any {
                 it.userId.isNotBlank() && it.userId != "user_default" && it.userId != refreshed.uid
             }
             if (!hasOtherAuthenticatedProfile) {
                 UserLocalDataScoping.assignOrphanedRowsToUser(dao, refreshed.uid)
             }
-            val cloudCtx = CloudUserContextResolver.fromProfile(profile, refreshed.uid)
-            val profileCloud = userCloudRepository.upsertUserProfileSnapshot(cloudCtx, profile)
-            if (profileCloud.isFailure) {
-                CloudSyncOutboxManager.enqueue(
-                    dao = dao,
-                    cloudUser = cloudCtx,
-                    subcollection = "account",
-                    documentId = "profile",
-                    data = mapOf(
-                        "name" to profile.name,
-                        "email" to cloudCtx.email,
-                        "phone" to cloudCtx.phone10,
-                        "phoneVerified" to profile.isOtpVerified,
-                        "emailVerified" to profile.isEmailVerified,
-                        "currencySymbol" to profile.currencySymbol,
-                        "monthlyBudget" to profile.monthlyBudget
-                    ),
-                    legacyCollections = emptyList(),
-                    error = profileCloud.exceptionOrNull()?.message
-                )
-            }
-            try {
+            if (runCloudSync) {
                 val cloudCtx = CloudUserContextResolver.fromProfile(profile, refreshed.uid)
-                val showOverlay = isLocalLedgerEmpty(refreshed.uid)
-                val report = performCloudAccountSync(cloudCtx, showFullscreenOverlay = showOverlay)
-                val restored = report.restore.totalRestored()
-                if (restored > 0 && !showOverlay) {
-                    notifyUser("Restored $restored item(s) from your cloud backup.")
+                val profileCloud = withTimeoutOrNull(8_000L) {
+                    userCloudRepository.upsertUserProfileSnapshot(cloudCtx, profile)
                 }
-            } catch (e: Exception) {
-                Log.w("FinMoneyViewModel", "Account cloud restore skipped: ${e.message}")
-            }
-            try {
-                LoanInviteService.pullInbox(app)
-            } catch (e: Exception) {
-                Log.w("FinMoneyViewModel", "Loan inbox pull skipped: ${e.message}")
+                if (profileCloud == null || profileCloud.isFailure) {
+                    CloudSyncOutboxManager.enqueue(
+                        dao = dao,
+                        cloudUser = cloudCtx,
+                        subcollection = "account",
+                        documentId = "profile",
+                        data = mapOf(
+                            "name" to profile.name,
+                            "email" to cloudCtx.email,
+                            "phone" to cloudCtx.phone10,
+                            "phoneVerified" to profile.isOtpVerified,
+                            "emailVerified" to profile.isEmailVerified,
+                            "currencySymbol" to profile.currencySymbol,
+                            "monthlyBudget" to profile.monthlyBudget
+                        ),
+                        legacyCollections = emptyList(),
+                        error = profileCloud?.exceptionOrNull()?.message ?: "Profile snapshot timed out"
+                    )
+                }
+                try {
+                    val showOverlay = isLocalLedgerEmpty(refreshed.uid)
+                    val report = withTimeoutOrNull(45_000L) {
+                        performCloudAccountSync(cloudCtx, showFullscreenOverlay = showOverlay)
+                    }
+                    if (report == null) {
+                        _cloudSyncUi.update {
+                            it.copy(isRunning = false, showFullscreenOverlay = false)
+                        }
+                    } else {
+                        val restored = report.restore.totalRestored()
+                        if (restored > 0 && !showOverlay) {
+                            notifyUser("Restored $restored item(s) from your cloud backup.")
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w("FinMoneyViewModel", "Account cloud restore skipped: ${e.message}")
+                    _cloudSyncUi.update {
+                        it.copy(isRunning = false, showFullscreenOverlay = false)
+                    }
+                }
+                try {
+                    withTimeoutOrNull(10_000L) { LoanInviteService.pullInbox(app) }
+                } catch (e: Exception) {
+                    Log.w("FinMoneyViewModel", "Loan inbox pull skipped: ${e.message}")
+                }
             }
             Result.success(profile)
         } catch (e: Exception) {
@@ -3359,11 +4593,19 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun syncVerificationStatusFromFirebaseAsync() {
+    fun syncVerificationStatusFromFirebaseAsync(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastAsyncSyncAtMs.get() < 5_000L) return
+        if (!authSyncInFlight.compareAndSet(false, true)) return
+        lastAsyncSyncAtMs.set(now)
         launchSafe(Dispatchers.IO) {
-            syncVerificationStatusFromFirebase()
-            flushPendingCloudSync()
-            refreshCloudSyncMeta()
+            try {
+                syncVerificationStatusFromFirebase(runCloudSync = true)
+                withTimeoutOrNull(15_000L) { flushPendingCloudSync() }
+                refreshCloudSyncMeta()
+            } finally {
+                authSyncInFlight.set(false)
+            }
         }
     }
 
@@ -3499,11 +4741,16 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private suspend fun persistExpense(item: DebitItem): Long {
         val activeUid = getActiveUserId()
-        val ready = item.copy(
+        val prepared = item.copy(
             userId = item.userId.ifBlank { activeUid },
             cloudId = item.cloudId.ifBlank { java.util.UUID.randomUUID().toString() },
             monthYear = item.monthYear.ifBlank { "%04d-%02d".format(item.year, item.month) }
         )
+        val ready = try {
+            com.example.learning.AdaptiveLearningEngine.applyLearnedCategoryToNewDebit(dao, prepared)
+        } catch (_: Exception) {
+            prepared
+        }
         val id = repository.insertDebit(ready)
         val saved = ready.copy(id = id)
         queueCloudAfterLocal { user -> LocalFirstCloudSync.queueExpense(app, user, saved) }
@@ -3682,6 +4929,66 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun deleteAccountAndSignOut(onResult: (Result<Unit>) -> Unit) {
+        launchSafe(Dispatchers.IO) {
+            try {
+                val activeId = getActiveUserId()
+                val firebaseUser = try {
+                    com.google.firebase.Firebase.auth.currentUser
+                } catch (_: Throwable) {
+                    null
+                }
+                val cloudUid = firebaseUser?.uid?.takeIf { it.isNotBlank() }
+
+                // Delete user-owned Firestore data while Firebase session token is still valid.
+                if (cloudUid != null) {
+                    userCloudRepository.deleteAllUserCloudData(cloudUid)
+                }
+
+                // Clear local user records in Room.
+                dao.clearAllDebits(activeId)
+                dao.clearAllSalaryRecords(activeId)
+                dao.clearAllLoans(activeId)
+                dao.clearAllBankTransactions(activeId)
+                dao.clearAllLearnedRules(activeId)
+                if (activeId.isNotBlank()) {
+                    dao.deleteUserProfileById(activeId)
+                }
+                dao.deactivateAllUserProfiles()
+
+                if (firebaseUser != null) {
+                    try {
+                        firebaseUser.delete().await()
+                    } catch (reauthNeeded: com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException) {
+                        com.google.firebase.Firebase.auth.signOut()
+                        kotlinx.coroutines.withContext(Dispatchers.Main) {
+                            onResult(
+                                Result.failure(
+                                    IllegalStateException(
+                                        "Your cloud and local records were removed. Please sign in once more to confirm deleting your login credentials."
+                                    )
+                                )
+                            )
+                        }
+                        return@launchSafe
+                    }
+                    try {
+                        com.google.firebase.Firebase.auth.signOut()
+                    } catch (_: Throwable) {}
+                }
+
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onResult(Result.success(Unit))
+                }
+            } catch (e: Throwable) {
+                Log.e("FinMoneyViewModel", "Error deleting account", e)
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onResult(Result.failure(e))
+                }
+            }
+        }
+    }
+
     fun markUserLoggedIn(name: String? = null, email: String? = null, phone: String? = null) {
         launchSafe {
             val cleanPhone = phone?.filter { it.isDigit() }?.takeLast(10) ?: ""
@@ -3784,6 +5091,38 @@ class FinMoneyViewModel(private val app: Application) : AndroidViewModel(app) {
                 }
             }
             checkAndAutoPrefillNewMonth(_currentMonth.value, _currentYear.value)
+        }
+        launchSafe(Dispatchers.IO) {
+            combine(
+                com.example.service.ai.OnDeviceGenAiLlmEngine.isForeground,
+                bankTransactions,
+                _analyticsMonth,
+                _analyticsYear
+            ) { fg, txs, m, y ->
+                val needsPending = txs.any {
+                    it.status.equals("PENDING", ignoreCase = true) &&
+                        !it.isConfirmed &&
+                        !it.isDuplicate &&
+                        !it.isIncorrect &&
+                        it.id !in autoRefinedPendingTxIds &&
+                        com.example.service.gemini.GeminiNotificationClassificationService.needsForegroundAiRefinement(it)
+                }
+                val needsAccountFix = txs.any {
+                    !it.isDuplicate &&
+                        !it.isIncorrect &&
+                        !it.originalText.contains("[inst:", ignoreCase = true) &&
+                        it.id !in autoReconciledAccountTxIds &&
+                        com.example.service.gemini.GeminiNotificationClassificationService.needsAccountAiReconciliation(it)
+                }
+                val needsBalancePrune = "$y-$m" !in prunedBalancePeriods
+                fg && (needsPending || needsAccountFix || needsBalancePrune)
+            }
+                .distinctUntilChanged()
+                .collect { shouldRun ->
+                    if (shouldRun) {
+                        autoRefinePendingOnForegroundOpen()
+                    }
+                }
         }
         try {
             com.google.firebase.Firebase.auth.addAuthStateListener(authStateListener)

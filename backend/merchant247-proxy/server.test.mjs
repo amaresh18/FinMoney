@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { createFirebaseTokenVerifier, createRequireClientAuth } from "./auth.js";
+import { getAllowedProxyRoutes, getConvenienceFeeRates, getSharedContract } from "./contract.js";
+import { createLegalHandlers } from "./legal.js";
 import { calculateConvenienceFee, createWalletUpiHandlers } from "./walletUpi.js";
 
 function toBase64Url(input) {
@@ -561,4 +565,43 @@ test("Convenience fee catalog charges ₹0 for UPI, applies MDR+GST on cards, is
   assert.equal(capturedWebhookBody?.amount, 1000);
   assert.equal(capturedWebhookBody?.total_payable_amount, 1023.6);
   assert.equal(capturedWebhookBody?.total_fee, 23.6);
+});
+
+test("contract.js drives allowlisted proxy routes and convenienceFeeRates from shared/api-contract/finmoney_contract.json", () => {
+  const raw = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), "shared/api-contract/finmoney_contract.json"), "utf8")
+  );
+  const loaded = getSharedContract();
+  assert.equal(loaded.schemaVersion, raw.schemaVersion);
+  assert.deepEqual(getConvenienceFeeRates(), raw.convenienceFeeRates);
+
+  const routes = getAllowedProxyRoutes();
+  assert.equal(routes.has("GET /wallet/balance"), true);
+  assert.equal(routes.has("POST /bbps/bill/pay"), true);
+  assert.equal(routes.has("GET /cibil/quote"), true);
+  assert.equal(routes.has("POST /wallet/upi/initiate"), false);
+});
+
+test("contract and legal.js serve compliance metadata and Privacy, Terms, and Support HTML pages", () => {
+  const contractJson = getSharedContract();
+  assert.equal(contractJson.compliance?.supportsInAppAccountDeletion, true);
+  assert.equal(contractJson.compliance?.privacyPath, "/legal/privacy");
+
+  const { privacyHandler, termsHandler, supportHandler } = createLegalHandlers();
+  for (const [handler, expectedText] of [
+    [privacyHandler, "FinMoney Privacy Policy"],
+    [termsHandler, "FinMoney Terms of Service"],
+    [supportHandler, "Delete Your Account"]
+  ]) {
+    const out = { statusCode: 0, contentType: "", body: "" };
+    const res = {
+      status(code) { out.statusCode = code; return this; },
+      type(ct) { out.contentType = ct; return this; },
+      send(html) { out.body = html; return this; }
+    };
+    handler({}, res);
+    assert.equal(out.statusCode, 200);
+    assert.equal(out.contentType, "html");
+    assert.equal(out.body.includes(expectedText), true);
+  }
 });

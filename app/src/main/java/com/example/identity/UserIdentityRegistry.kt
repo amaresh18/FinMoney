@@ -1,6 +1,7 @@
 package com.example.identity
 
 import android.util.Log
+import com.example.cloud.FirestoreCollections
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
@@ -15,15 +16,15 @@ import kotlinx.coroutines.tasks.await
  */
 class UserIdentityRegistry(
     private val firestore: FirebaseFirestore = try {
-        FirebaseFirestore.getInstance("ai-studio-android-e20fef11-4f95-4b1d-be45-fa8c63567bfb")
+        FirebaseFirestore.getInstance(FirestoreCollections.DATABASE_ID)
     } catch (_: Exception) {
         FirebaseFirestore.getInstance()
     }
 ) {
-    private val root = firestore.collection("identity_registry")
-    private val phones = root.document("phones").collection("entries")
-    private val emails = root.document("emails").collection("entries")
-    private val users = root.document("users").collection("entries")
+    private val root = firestore.collection(FirestoreCollections.IDENTITY_REGISTRY)
+    private val phones = root.document("phones").collection(FirestoreCollections.ENTRIES)
+    private val emails = root.document("emails").collection(FirestoreCollections.ENTRIES)
+    private val users = root.document("users").collection(FirestoreCollections.ENTRIES)
 
     data class PhoneRegistryEntry(val uid: String, val email: String, val phoneVerified: Boolean = true)
     data class EmailRegistryEntry(val uid: String, val phone: String)

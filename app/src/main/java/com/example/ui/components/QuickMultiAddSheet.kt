@@ -89,6 +89,11 @@ class MultiAddRowState(
     var currentMonthTenureText by mutableStateOf(initialCurrentMonthTenureText)
     var isRecurring by mutableStateOf(initialIsRecurring)
     var selectedDateMillis by mutableStateOf(initialSelectedDateMillis)
+    var categoryManuallySelected by mutableStateOf(
+        initialCategoryKey.isNotBlank() &&
+            !initialCategoryKey.equals(DebitCategory.GENERAL.name, ignoreCase = true)
+    )
+    var autoCategorySource by mutableStateOf<String?>(null)
 }
 
 /**
@@ -244,6 +249,7 @@ fun QuickMultiAddSheet(
     customCategories: List<CustomCategory>,
     customExpenseTags: List<CustomExpenseTag> = emptyList(),
     allHistoricalDebits: List<DebitItem> = emptyList(),
+    learnedRules: List<com.example.data.model.LearnedTransactionRule> = emptyList(),
     initialCategoryKey: String? = null,
     pendingCustomCategoryName: String? = null,
     pendingCustomCategoryRowId: String? = null,
@@ -668,6 +674,9 @@ fun QuickMultiAddSheet(
                             currencySymbol = currencySymbol,
                             allCategories = allCategoryMetas,
                             customExpenseTags = customExpenseTags,
+                            allHistoricalDebits = allHistoricalDebits,
+                            learnedRules = learnedRules,
+                            isEditMode = isEditMode,
                             onOpenCategoryPicker = {
                                 activeCategoryPickerRow = rowState
                             },
@@ -886,6 +895,8 @@ fun QuickMultiAddSheet(
             onCategorySelected = { key, customName ->
                 targetRow.categoryKey = key
                 targetRow.customCategoryName = customName
+                targetRow.categoryManuallySelected = true
+                targetRow.autoCategorySource = null
                 validationError = null
                 activeCategoryPickerRow = null
             },
@@ -963,6 +974,9 @@ private fun MultiAddRowCard(
     currencySymbol: String,
     allCategories: List<CategoryMeta>,
     customExpenseTags: List<CustomExpenseTag> = emptyList(),
+    allHistoricalDebits: List<DebitItem> = emptyList(),
+    learnedRules: List<com.example.data.model.LearnedTransactionRule> = emptyList(),
+    isEditMode: Boolean = false,
     onOpenCategoryPicker: () -> Unit,
     onOpenTagPicker: () -> Unit,
     onDelete: () -> Unit,
@@ -1140,6 +1154,31 @@ private fun MultiAddRowCard(
                 value = rowState.titleText,
                 onValueChange = { input ->
                     rowState.titleText = input
+                    if (!isEditMode && !rowState.categoryManuallySelected) {
+                        val suggestion = com.example.learning.AdaptiveLearningEngine.suggestCategoryForTitleInput(
+                            title = input,
+                            notes = rowState.notes,
+                            learnedRules = learnedRules,
+                            historicalDebits = allHistoricalDebits
+                        )
+                        if (suggestion != null) {
+                            val isCustomValid = !suggestion.categoryKey.equals(DebitCategory.CUSTOM.name, ignoreCase = true) ||
+                                allCategories.any { it.isCustom && it.customName.equals(suggestion.customCategoryName, ignoreCase = true) }
+                            val isStdValid = suggestion.categoryKey.equals(DebitCategory.CUSTOM.name, ignoreCase = true) ||
+                                allCategories.any { !it.isCustom && it.key.equals(suggestion.categoryKey, ignoreCase = true) }
+                            if (isCustomValid && isStdValid) {
+                                rowState.categoryKey = suggestion.categoryKey
+                                rowState.customCategoryName = suggestion.customCategoryName
+                                if (rowState.tagsList.isEmpty() && suggestion.tags.isNotEmpty()) {
+                                    rowState.tagsList = suggestion.tags
+                                    rowState.tag = suggestion.tags.firstOrNull().orEmpty()
+                                }
+                                rowState.autoCategorySource = suggestion.sourceLabel
+                            }
+                        } else {
+                            rowState.autoCategorySource = null
+                        }
+                    }
                 },
                 placeholder = {
                     Text(
@@ -1177,6 +1216,15 @@ private fun MultiAddRowCard(
                     unfocusedBorderColor = IndBorderSubtle
                 )
             )
+
+            if (!rowState.autoCategorySource.isNullOrBlank() && hasCategorySelected) {
+                Text(
+                    text = "✨ Auto-selected \"${currentMeta.displayName}\" (${rowState.autoCategorySource})",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = IndBlueDark
+                )
+            }
 
             // Multiple Attached Tags (Axio style: displayed directly with #tag badges and +Attach Tags)
             FlowRow(

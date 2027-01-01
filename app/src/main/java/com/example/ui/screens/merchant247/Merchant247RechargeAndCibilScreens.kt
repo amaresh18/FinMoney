@@ -834,12 +834,20 @@ fun CibilReportScreen(
     val consentText = quote?.consentText
         ?: "I authorize FinMoney to fetch my official CIBIL credit score & report using the details entered above."
 
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier = Modifier.fillMaxSize()
+    ) {
+        val sidePad = when {
+            maxWidth > 840.dp -> (maxWidth - 840.dp) / 2 + 16.dp
+            maxWidth < 360.dp -> 12.dp
+            else -> 16.dp
+        }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .testTag("m247_cibil_screen"),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(horizontal = sidePad, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -1071,5 +1079,6 @@ fun CibilReportScreen(
         }
 
         item { Spacer(modifier = Modifier.height(84.dp)) }
+    }
     }
 }

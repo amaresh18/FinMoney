@@ -327,7 +327,16 @@ object BbpsBillHelpers {
             val specLower = specKey.lowercase(Locale.US)
             val resolved = BbpsFieldCatalog.resolveField(spec, categoryHint, billerName)
 
-            val savedDirect = savedLower[specLower]?.trim().orEmpty()
+            val savedDirect = savedLower[specLower]?.trim().orEmpty().ifBlank {
+                if (resolved.controlType == BbpsFieldControlType.DATE) {
+                    savedLower.entries.firstOrNull { (k, v) ->
+                        (k.contains("dob") || k.contains("d.o.b") || k.contains("birth") || k.contains("date")) &&
+                            BbpsFieldCatalog.parseDateComponents(v, resolved.dateFormatPattern) != null
+                    }?.value?.trim().orEmpty()
+                } else {
+                    ""
+                }
+            }
             if (savedDirect.isNotBlank()) {
                 val sanitized = if (resolved.controlType == BbpsFieldControlType.DATE) {
                     BbpsFieldCatalog.normalizeDateValue(savedDirect, resolved)
@@ -388,8 +397,9 @@ object BbpsBillHelpers {
                 specLower.contains("consumer") || specLower.contains("account") ||
                 specLower.contains("service") || specLower.contains("usn") ||
                 specLower.contains("ca ") || specLower.contains("vehicle") ||
-                specLower.contains("policy") || specLower.contains("subscriber") ||
-                specLower.contains("loan")
+                specLower.contains("policy") || specLower.contains("application") ||
+                specLower.contains("proposal") || specLower.contains("subscriber") ||
+                specLower.contains("loan") || specLower.contains("folio")
 
             if (!usedPrimaryAccount && unmaskedAccount.isNotBlank() && (matchesPrimaryName || isCardOrAccountField)) {
                 val candidate = if (spec.dataType.equals("NUMERIC", ignoreCase = true)) {

@@ -737,3 +737,45 @@ fun AdaptiveScreenContainer(
         )
     }
 }
+
+/**
+ * Single-line text (typically a currency amount) that automatically shrinks its font size
+ * from [baseFontSize] down to [minFontSize] when placed inside a narrow or bounded slot,
+ * preventing sibling titles/subtitles in a Row from wrapping vertically letter-by-letter.
+ */
+@Composable
+fun AutoSizeAmountText(
+    text: String,
+    color: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
+    baseFontSize: androidx.compose.ui.unit.TextUnit = 15.5.sp,
+    minFontSize: androidx.compose.ui.unit.TextUnit = 10.sp,
+    fontWeight: FontWeight = FontWeight.Bold,
+    textAlign: androidx.compose.ui.text.style.TextAlign = androidx.compose.ui.text.style.TextAlign.End,
+    letterSpacing: androidx.compose.ui.unit.TextUnit = androidx.compose.ui.unit.TextUnit.Unspecified
+) {
+    var currentFontSize by remember(text, baseFontSize) { mutableStateOf(baseFontSize) }
+
+    Text(
+        text = text,
+        color = color,
+        fontSize = currentFontSize,
+        lineHeight = (currentFontSize.value * 1.18f).sp,
+        fontWeight = fontWeight,
+        textAlign = textAlign,
+        letterSpacing = letterSpacing,
+        maxLines = 1,
+        softWrap = false,
+        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        onTextLayout = { result ->
+            if (result.didOverflowWidth && currentFontSize > minFontSize) {
+                val next = (currentFontSize.value - 1f).coerceAtLeast(minFontSize.value).sp
+                if (next != currentFontSize) {
+                    currentFontSize = next
+                }
+            }
+        },
+        modifier = modifier
+    )
+}
+

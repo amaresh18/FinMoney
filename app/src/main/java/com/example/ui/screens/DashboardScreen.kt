@@ -39,6 +39,12 @@ import com.example.data.model.isActualCreditCardTransaction
 import com.example.data.model.getTagList
 import com.example.data.model.getDisplayTitle
 import com.example.ui.FinMoneyViewModel
+import com.example.ui.analytics.AnalyticsAccountIntelligenceEngine
+import com.example.ui.analytics.InstrumentTypeFilterRow
+import com.example.ui.analytics.ReassignInstrumentDialog
+import com.example.ui.analytics.ResolvedTransactionInstrument
+import com.example.ui.analytics.TransactionInstrumentLogoBadge
+import com.example.ui.analytics.TransactionInstrumentType
 import com.example.ui.components.*
 import com.example.ui.entry.CommonEntryType
 import com.example.ui.theme.*
@@ -67,11 +73,29 @@ fun DashboardScreen(
     val currentDebits by viewModel.currentDebits.collectAsStateWithLifecycle()
     val customCategories by viewModel.customCategories.collectAsStateWithLifecycle()
     val customExpenseTags by viewModel.customExpenseTags.collectAsStateWithLifecycle()
+    val learnedRules by viewModel.learnedRules.collectAsStateWithLifecycle()
     val currentSalaryRecord by viewModel.currentSalaryRecord.collectAsStateWithLifecycle()
     val pendingBankTransactions by viewModel.pendingBankTransactions.collectAsStateWithLifecycle()
+    val allBankTransactions by viewModel.bankTransactions.collectAsStateWithLifecycle()
+    val currentReconciliation by viewModel.currentReconciliation.collectAsStateWithLifecycle()
     val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
     val userProfilePicUri = userProfile?.profilePicUri?.takeIf { it.isNotBlank() }
         ?: userProfile?.profileImageUri?.takeIf { it.isNotBlank() }
+
+    val bankTxByToken = remember(allBankTransactions) {
+        buildMap<String, BankTransactionRecord> {
+            allBankTransactions.forEach { tx ->
+                put(tx.id.toString().lowercase(java.util.Locale.US), tx)
+                if (tx.cloudId.isNotBlank()) put(tx.cloudId.trim().lowercase(java.util.Locale.US), tx)
+                if (tx.matchedDebitId != null && tx.matchedDebitId > 0L) {
+                    put("debit:${tx.matchedDebitId}", tx)
+                }
+            }
+        }
+    }
+    val accountsOverviewForPicker by viewModel.allKnownInstrumentsOverview.collectAsStateWithLifecycle()
+    var reassignDebitTarget by remember { mutableStateOf<Pair<DebitItem, ResolvedTransactionInstrument>?>(null) }
+    var reassignIncomeTarget by remember { mutableStateOf<Pair<IncomeSource, ResolvedTransactionInstrument>?>(null) }
 
     val monthName = FinMoneyViewModel.getMonthName(month)
 
@@ -129,7 +153,7 @@ fun DashboardScreen(
 
     // Debits State
     var selectedStatusFilter by remember { mutableStateOf("ALL") } // "ALL", "YET_TO_PAY", "ALREADY_PAID"
-    var creditCardOnlyFilter by remember { mutableStateOf(false) }
+    var selectedInstrumentFilter by remember { mutableStateOf<TransactionInstrumentType?>(null) }
     var recurringOnlyFilter by remember { mutableStateOf(false) }
     var selectedCategoryFilter by remember { mutableStateOf("ALL") }
     var dashboardViewMode by remember { mutableStateOf("LIST") } // "GROUP_BY_CATEGORY" or "LIST"
@@ -137,12 +161,27 @@ fun DashboardScreen(
 
     // Credits State
     var selectedCreditStatusFilter by remember { mutableStateOf("ALL") } // "ALL", "RECEIVED", "PENDING"
+    var selectedCreditInstrumentFilter by remember { mutableStateOf<TransactionInstrumentType?>(null) }
     var selectedCreditCategoryFilter by remember { mutableStateOf("ALL") }
     var creditsViewMode by remember { mutableStateOf("LIST") } // "GROUP_BY_CATEGORY" or "LIST"
     var expandedCreditCategoryKeys by remember { mutableStateOf(setOf<String>()) }
 
     val currentIncomeSources = summary.incomeSources
-    val filteredCredits = remember(
+    val incomeInstrumentMap = remember(currentIncomeSources, bankTxByToken) {
+        currentIncomeSources.associate { item ->
+            val linkedTx = AnalyticsAccountIntelligenceEngine.extractBankTxToken(item.id)?.let { bankTxByToken[it] }
+            item.id to AnalyticsAccountIntelligenceEngine.resolveInstrumentForIncome(item, linkedTx)
+        }
+    }
+    val debitInstrumentMap = remember(currentDebits, bankTxByToken) {
+        currentDebits.associate { item ->
+            val linkedTx = AnalyticsAccountIntelligenceEngine.extractBankTxToken(item.notes)?.let { bankTxByToken[it] }
+                ?: bankTxByToken["debit:${item.id}"]
+            item.id to AnalyticsAccountIntelligenceEngine.resolveInstrumentForDebit(item, linkedTx)
+        }
+    }
+
+    val filteredCreditsBeforeInstrument = remember(
         currentIncomeSources,
         selectedCreditStatusFilter,
         selectedCreditCategoryFilter,
@@ -150,11 +189,10 @@ fun DashboardScreen(
         selectedStartDay,
         selectedEndDay,
         customDateRange,
-        creditsViewMode,
         month,
         year
     ) {
-        val list = currentIncomeSources.filter { item ->
+        currentIncomeSources.filter { item ->
             val matchesStatus = when (selectedCreditStatusFilter) {
                 "RECEIVED" -> item.isReceived
                 "PENDING" -> !item.isReceived
@@ -186,7 +224,30 @@ fun DashboardScreen(
             }
             matchesStatus && matchesCategory && matchesDay
         }
+    }
 
+    val creditInstrumentCounts = remember(filteredCreditsBeforeInstrument, incomeInstrumentMap) {
+        filteredCreditsBeforeInstrument
+            .mapNotNull { incomeInstrumentMap[it.id]?.type }
+            .groupingBy { it }
+            .eachCount()
+    }
+
+    val filteredCredits = remember(
+        filteredCreditsBeforeInstrument,
+        selectedCreditInstrumentFilter,
+        incomeInstrumentMap,
+        creditsViewMode,
+        month,
+        year
+    ) {
+        val list = if (selectedCreditInstrumentFilter == null) {
+            filteredCreditsBeforeInstrument
+        } else {
+            filteredCreditsBeforeInstrument.filter { item ->
+                incomeInstrumentMap[item.id]?.type == selectedCreditInstrumentFilter
+            }
+        }
         if (creditsViewMode == "LIST") {
             list.sortedWith(compareCreditsByRecency(month, year))
         } else {
@@ -232,30 +293,23 @@ fun DashboardScreen(
             .sortedByDescending { it.totalAmount } // Highest total credit category at top
     }
 
-    val filteredDebits = remember(
+    val filteredDebitsBeforeInstrument = remember(
         currentDebits,
         selectedStatusFilter,
-        creditCardOnlyFilter,
         recurringOnlyFilter,
         selectedCategoryFilter,
         selectedSpecificDay,
         selectedStartDay,
         selectedEndDay,
         customDateRange,
-        dashboardViewMode,
         month,
         year
     ) {
-        val list = currentDebits.filter { item ->
+        currentDebits.filter { item ->
             val matchesStatus = when (selectedStatusFilter) {
                 "YET_TO_PAY" -> !item.isPaid
                 "ALREADY_PAID" -> item.isPaid
                 else -> true
-            }
-            val matchesCreditCard = if (creditCardOnlyFilter) {
-                item.isPaidViaCreditCard || item.category.equals("Credit Card", true)
-            } else {
-                true
             }
             val matchesRecurring = if (recurringOnlyFilter) {
                 item.isRecurring ||
@@ -283,9 +337,32 @@ fun DashboardScreen(
                 }
                 else -> true
             }
-            matchesStatus && matchesCreditCard && matchesRecurring && matchesCategory && matchesDay
+            matchesStatus && matchesRecurring && matchesCategory && matchesDay
         }
+    }
 
+    val debitInstrumentCounts = remember(filteredDebitsBeforeInstrument, debitInstrumentMap) {
+        filteredDebitsBeforeInstrument
+            .mapNotNull { debitInstrumentMap[it.id]?.type }
+            .groupingBy { it }
+            .eachCount()
+    }
+
+    val filteredDebits = remember(
+        filteredDebitsBeforeInstrument,
+        selectedInstrumentFilter,
+        debitInstrumentMap,
+        dashboardViewMode,
+        month,
+        year
+    ) {
+        val list = if (selectedInstrumentFilter == null) {
+            filteredDebitsBeforeInstrument
+        } else {
+            filteredDebitsBeforeInstrument.filter { item ->
+                debitInstrumentMap[item.id]?.type == selectedInstrumentFilter
+            }
+        }
         if (dashboardViewMode == "LIST") {
             list.sortedWith(compareDebitsByRecency(month, year))
         } else {
@@ -332,7 +409,14 @@ fun DashboardScreen(
             .map { it.key to it.value.sortedWith(compareDebitsByRecency(it.key.month, it.key.year)) }
     }
 
-    val horizontalPad = AppTheme.dimensions.screenHorizontal
+    val baseHorizontalPad = AppTheme.dimensions.screenHorizontal
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val horizontalPad = if (maxWidth > 840.dp) {
+            maxOf(baseHorizontalPad, (maxWidth - 840.dp) / 2)
+        } else {
+            baseHorizontalPad
+        }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -478,7 +562,8 @@ fun DashboardScreen(
                                         text = "${tx.category.replace('_', ' ')} · $currencySymbol${"%,.0f".format(tx.amount)}",
                                         fontSize = 11.sp,
                                         color = IndTextSecondary,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Text(
@@ -640,7 +725,7 @@ fun DashboardScreen(
                     .sortedByDescending { it.total }
             }
             val visibleTotal = filteredDebits.sumOf { it.amount }
-            val filtersActive = selectedStatusFilter != "ALL" || creditCardOnlyFilter || recurringOnlyFilter ||
+            val filtersActive = selectedStatusFilter != "ALL" || selectedInstrumentFilter != null || recurringOnlyFilter ||
                 selectedCategoryFilter != "ALL" || selectedSpecificDay != null || selectedStartDay != null || selectedEndDay != null
 
             Column(
@@ -690,11 +775,24 @@ fun DashboardScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "Filters",
+                            text = "Account / Card / P2P",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = IndTextMuted,
                             modifier = Modifier.padding(start = 2.dp)
+                        )
+                        InstrumentTypeFilterRow(
+                            selectedType = selectedInstrumentFilter,
+                            counts = debitInstrumentCounts,
+                            onSelectType = { selectedInstrumentFilter = it },
+                            testTagPrefix = "debit_filter_instrument"
+                        )
+                        Text(
+                            text = "Filters",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = IndTextMuted,
+                            modifier = Modifier.padding(start = 2.dp, top = 2.dp)
                         )
                         LazyRow(
                             modifier = Modifier.fillMaxWidth(),
@@ -711,11 +809,6 @@ fun DashboardScreen(
                                     selectedStatusFilter = if (selectedStatusFilter == "ALREADY_PAID") "ALL" else "ALREADY_PAID"
                                 }
                             }
-                            item(key = "cc") {
-                                DashIconChip("Credit card", Icons.Filled.CreditCard, creditCardOnlyFilter, IndPurple) {
-                                    creditCardOnlyFilter = !creditCardOnlyFilter
-                                }
-                            }
                             item(key = "repeat") {
                                 DashIconChip("Repeat", Icons.Filled.Repeat, recurringOnlyFilter, Color(0xFF0284C7)) {
                                     recurringOnlyFilter = !recurringOnlyFilter
@@ -725,7 +818,7 @@ fun DashboardScreen(
                                 item(key = "clear") {
                                     DashIconChip("Clear", Icons.Filled.Close, false, IndRed) {
                                         selectedStatusFilter = "ALL"
-                                        creditCardOnlyFilter = false
+                                        selectedInstrumentFilter = null
                                         recurringOnlyFilter = false
                                         selectedCategoryFilter = "ALL"
                                         viewModel.clearDateFilter()
@@ -775,7 +868,7 @@ fun DashboardScreen(
                 Box(modifier = Modifier.padding(horizontal = horizontalPad)) {
                 val hasDebitFilters = currentDebits.isNotEmpty() && (
                     selectedStatusFilter != "ALL" ||
-                    creditCardOnlyFilter ||
+                    selectedInstrumentFilter != null ||
                     recurringOnlyFilter ||
                     selectedCategoryFilter != "ALL" ||
                     selectedSpecificDay != null ||
@@ -792,13 +885,13 @@ fun DashboardScreen(
                         onPrimaryAction = {
                             viewModel.clearDateFilter()
                             selectedStatusFilter = "ALL"
-                            creditCardOnlyFilter = false
+                            selectedInstrumentFilter = null
                             recurringOnlyFilter = false
                             selectedCategoryFilter = "ALL"
                         },
                         onSecondaryAction = {
                             selectedStatusFilter = "ALL"
-                            creditCardOnlyFilter = false
+                            selectedInstrumentFilter = null
                             recurringOnlyFilter = false
                             selectedCategoryFilter = "ALL"
                         }
@@ -844,6 +937,8 @@ fun DashboardScreen(
                     }
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val maxAmountWidth = (maxWidth * 0.40f).coerceAtLeast(88.dp)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -852,42 +947,57 @@ fun DashboardScreen(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
                             ) {
                                 CategoryIconBadge(
-                                    categoryKey = cat.categoryName,
+                                    categoryKey = if (cat.categoryKey.startsWith(CUSTOM_CATEGORY_FILTER_PREFIX, ignoreCase = true)) {
+                                        cat.categoryName
+                                    } else {
+                                        cat.categoryKey.ifBlank { cat.categoryName }
+                                    },
                                     storedIconName = categorySummaryStoredIcon(cat),
                                     customColor = customCategoryTint(cat.colorHex)
                                 )
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         prettyCategory(cat.categoryName),
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = FontWeight.Bold,
-                                        color = IndTextPrimary
+                                        color = IndTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = "${cat.itemCount} items • ${cat.paidCount} paid • ${(categoryShare * 100).toInt()}% of outflow",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = IndTextSecondary
+                                        color = IndTextSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(0.dp)
                             ) {
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    modifier = Modifier.widthIn(max = maxAmountWidth)
+                                ) {
+                                    com.example.ui.components.AutoSizeAmountText(
                                         text = "$currencySymbol${"%,.0f".format(cat.totalAmount)}",
-                                        style = MaterialTheme.typography.titleMedium,
+                                        baseFontSize = 15.5.sp,
+                                        minFontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = IndNavyHeader
+                                        color = IndRed
                                     )
                                     if (cat.yetToPayAmount > 0) {
-                                        Text(
+                                        com.example.ui.components.AutoSizeAmountText(
                                             text = "$currencySymbol${"%,.0f".format(cat.yetToPayAmount)} pending",
-                                            fontSize = 10.sp,
+                                            baseFontSize = 10.sp,
+                                            minFontSize = 8.5.sp,
                                             color = IndRed,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -896,7 +1006,9 @@ fun DashboardScreen(
                                             text = "All Paid ✓",
                                             fontSize = 10.sp,
                                             color = IndGreenDark,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }
@@ -908,17 +1020,17 @@ fun DashboardScreen(
                                         } else {
                                             expandedCategoryKeys + cat.categoryKey
                                         }
-                                    },
-                                    modifier = Modifier.size(24.dp)
+                                    }
                                 ) {
                                     Icon(
                                         imageVector = if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                                         contentDescription = if (isExpanded) "Collapse" else "Expand inline",
                                         tint = IndTextSecondary,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
+                        }
                         }
 
                         LinearProgressIndicator(
@@ -942,48 +1054,19 @@ fun DashboardScreen(
                                     val (itemYear, itemMonth, day) = dateKey
                                     val dateStr = formatDayToDateString(day, itemMonth, itemYear)
                                     val dateTotal = dateDebits.sumOf { it.amount }
-                                    Surface(
-                                        color = IndBackground,
-                                        shape = RoundedCornerShape(8.dp),
-                                        border = BorderStroke(0.5.dp, IndBorderSubtle),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 4.dp, bottom = 2.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.CalendarToday,
-                                                    contentDescription = null,
-                                                    tint = IndBlue,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                                Text(
-                                                    text = "Transaction Date: $dateStr",
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = IndNavyHeader
-                                                )
-                                            }
-                                            Text(
-                                                text = "$currencySymbol${"%,.0f".format(dateTotal)}",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = IndNavyHeader
-                                            )
-                                        }
-                                    }
+                                    DashboardDateGroupHeader(
+                                        dateLabel = dateStr,
+                                        totalText = "$currencySymbol${"%,.0f".format(dateTotal)}",
+                                        isCredit = false,
+                                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                                    )
 
                                     dateDebits.forEach { item ->
+                                        val linkedTx = AnalyticsAccountIntelligenceEngine.extractBankTxToken(item.notes)?.let { bankTxByToken[it] }
+                                            ?: bankTxByToken["debit:${item.id}"]
+                                        val resolvedInst = remember(item, linkedTx) {
+                                            AnalyticsAccountIntelligenceEngine.resolveInstrumentForDebit(item, linkedTx)
+                                        }
                                         DebitItemCard(
                                             item = item,
                                             currencySymbol = currencySymbol,
@@ -993,7 +1076,9 @@ fun DashboardScreen(
                                             onEdit = { onOpenEditExpense(item) },
                                             onDelete = { expensePendingDelete = item },
                                             customCategories = customCategories,
-                                            customExpenseTags = customExpenseTags
+                                            customExpenseTags = customExpenseTags,
+                                            instrument = resolvedInst,
+                                            onChangeInstrument = { reassignDebitTarget = item to resolvedInst }
                                         )
                                     }
                                 }
@@ -1008,49 +1093,21 @@ fun DashboardScreen(
                 item(key = "date_header_${itemYear}_${itemMonth}_${day}") {
                     val dateStr = formatDayToDateString(day, itemMonth, itemYear)
                     val dayTotal = dayDebits.sumOf { it.amount }
-                    Surface(
-                        color = IndBackground,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(0.5.dp, IndBorderSubtle),
+                    DashboardDateGroupHeader(
+                        dateLabel = dateStr,
+                        totalText = "$currencySymbol${"%,.0f".format(dayTotal)}",
+                        isCredit = false,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = horizontalPad)
-                            .padding(top = 4.dp, bottom = 2.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CalendarToday,
-                                    contentDescription = null,
-                                    tint = IndBlue,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "Transaction Date: $dateStr",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = IndNavyHeader
-                                )
-                            }
-                            Text(
-                                text = "$currencySymbol${"%,.0f".format(dayTotal)}",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = IndNavyHeader
-                            )
-                        }
-                    }
+                            .padding(horizontal = horizontalPad + 4.dp)
+                            .padding(top = 6.dp, bottom = 0.dp)
+                    )
                 }
                 items(dayDebits, key = { it.id }) { item ->
+                    val linkedTx = AnalyticsAccountIntelligenceEngine.extractBankTxToken(item.notes)?.let { bankTxByToken[it] }
+                        ?: bankTxByToken["debit:${item.id}"]
+                    val resolvedInst = remember(item, linkedTx) {
+                        AnalyticsAccountIntelligenceEngine.resolveInstrumentForDebit(item, linkedTx)
+                    }
                     Box(modifier = Modifier.padding(horizontal = horizontalPad)) {
                         DebitItemCard(
                             item = item,
@@ -1061,7 +1118,9 @@ fun DashboardScreen(
                             onEdit = { onOpenEditExpense(item) },
                             onDelete = { expensePendingDelete = item },
                             customCategories = customCategories,
-                            customExpenseTags = customExpenseTags
+                            customExpenseTags = customExpenseTags,
+                            instrument = resolvedInst,
+                            onChangeInstrument = { reassignDebitTarget = item to resolvedInst }
                         )
                     }
                 }
@@ -1079,7 +1138,9 @@ fun DashboardScreen(
                         .sortedByDescending { it.second }
                 }
                 val visibleCreditTotal = filteredCredits.sumOf { it.amount }
-                val creditFiltersActive = selectedCreditStatusFilter != "ALL" || selectedCreditCategoryFilter != "ALL" ||
+                val creditFiltersActive = selectedCreditStatusFilter != "ALL" ||
+                    selectedCreditInstrumentFilter != null ||
+                    selectedCreditCategoryFilter != "ALL" ||
                     selectedSpecificDay != null || selectedStartDay != null || selectedEndDay != null
 
                 Column(
@@ -1129,11 +1190,24 @@ fun DashboardScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "Filters",
+                                text = "Account / Card / P2P",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = IndTextMuted,
                                 modifier = Modifier.padding(start = 2.dp)
+                            )
+                            InstrumentTypeFilterRow(
+                                selectedType = selectedCreditInstrumentFilter,
+                                counts = creditInstrumentCounts,
+                                onSelectType = { selectedCreditInstrumentFilter = it },
+                                testTagPrefix = "credit_filter_instrument"
+                            )
+                            Text(
+                                text = "Filters",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = IndTextMuted,
+                                modifier = Modifier.padding(start = 2.dp, top = 2.dp)
                             )
                             LazyRow(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1154,6 +1228,7 @@ fun DashboardScreen(
                                     item(key = "clear") {
                                         DashIconChip("Clear", Icons.Filled.Close, false, IndRed) {
                                             selectedCreditStatusFilter = "ALL"
+                                            selectedCreditInstrumentFilter = null
                                             selectedCreditCategoryFilter = "ALL"
                                             viewModel.clearDateFilter()
                                         }
@@ -1200,6 +1275,7 @@ fun DashboardScreen(
                     Box(modifier = Modifier.padding(horizontal = horizontalPad)) {
                     val hasCreditDateFilter = currentIncomeSources.isNotEmpty() && (
                         selectedCreditStatusFilter != "ALL" ||
+                        selectedCreditInstrumentFilter != null ||
                         selectedCreditCategoryFilter != "ALL" ||
                         selectedStartDay != null ||
                         selectedEndDay != null ||
@@ -1208,17 +1284,19 @@ fun DashboardScreen(
                     )
                     if (hasCreditDateFilter) {
                         EmptyState(
-                            title = "No Income in Date Range",
+                            title = "No Income Matches Filters",
                             subtitle = "You have ${currentIncomeSources.size} income records ($currencySymbol${"%,.0f".format(summary.totalIncome)}), but none match the active date/filter selection.",
                             primaryButtonText = "Show All Month",
                             secondaryButtonText = "Clear Filters",
                             onPrimaryAction = {
                                 viewModel.clearDateFilter()
                                 selectedCreditStatusFilter = "ALL"
+                                selectedCreditInstrumentFilter = null
                                 selectedCreditCategoryFilter = "ALL"
                             },
                             onSecondaryAction = {
                                 selectedCreditStatusFilter = "ALL"
+                                selectedCreditInstrumentFilter = null
                                 selectedCreditCategoryFilter = "ALL"
                             }
                         )
@@ -1268,6 +1346,8 @@ fun DashboardScreen(
                         }
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val maxAmountWidth = (maxWidth * 0.40f).coerceAtLeast(88.dp)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1276,31 +1356,41 @@ fun DashboardScreen(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp)
                                 ) {
                                     CategoryIconBadge(categoryKey = cat.iconKey)
-                                    Column {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             prettyCategory(cat.categoryName),
                                             style = MaterialTheme.typography.bodyLarge,
                                             fontWeight = FontWeight.Bold,
-                                            color = IndTextPrimary
+                                            color = IndTextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = "${cat.itemCount} items • ${cat.paidCount} received",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = IndTextSecondary
+                                            color = IndTextSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(0.dp)
                                 ) {
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(
+                                    Column(
+                                        horizontalAlignment = Alignment.End,
+                                        modifier = Modifier.widthIn(max = maxAmountWidth)
+                                    ) {
+                                        com.example.ui.components.AutoSizeAmountText(
                                             text = "+$currencySymbol${"%,.0f".format(cat.totalAmount)}",
-                                            style = MaterialTheme.typography.titleMedium,
+                                            baseFontSize = 15.5.sp,
+                                            minFontSize = 10.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = Color(0xFF16A34A)
                                         )
@@ -1313,17 +1403,17 @@ fun DashboardScreen(
                                             } else {
                                                 expandedCreditCategoryKeys + cat.categoryKey
                                             }
-                                        },
-                                        modifier = Modifier.size(24.dp)
+                                        }
                                     ) {
                                         Icon(
                                             imageVector = if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                                             contentDescription = "Expand",
                                             tint = IndTextSecondary,
-                                            modifier = Modifier.size(18.dp)
+                                            modifier = Modifier.size(20.dp)
                                         )
                                     }
                                 }
+                            }
                             }
 
                             if (isExpanded) {
@@ -1337,48 +1427,18 @@ fun DashboardScreen(
                                         val (itemYear, itemMonth, day) = dateKey
                                         val dateStr = formatDayToDateString(day, itemMonth, itemYear)
                                         val dateTotal = dateCredits.sumOf { it.amount }
-                                        Surface(
-                                            color = IndBackground,
-                                            shape = RoundedCornerShape(8.dp),
-                                            border = BorderStroke(0.5.dp, IndBorderSubtle),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(top = 4.dp, bottom = 2.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.CalendarToday,
-                                                        contentDescription = null,
-                                                        tint = Color(0xFF16A34A),
-                                                        modifier = Modifier.size(14.dp)
-                                                    )
-                                                    Text(
-                                                        text = "Credit Date: $dateStr",
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = IndNavyHeader
-                                                    )
-                                                }
-                                                Text(
-                                                    text = "+$currencySymbol${"%,.0f".format(dateTotal)}",
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color(0xFF16A34A)
-                                                )
-                                            }
-                                        }
+                                        DashboardDateGroupHeader(
+                                            dateLabel = dateStr,
+                                            totalText = "+$currencySymbol${"%,.0f".format(dateTotal)}",
+                                            isCredit = true,
+                                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                                        )
 
                                         dateCredits.forEach { item ->
+                                            val linkedTx = AnalyticsAccountIntelligenceEngine.extractBankTxToken(item.id)?.let { bankTxByToken[it] }
+                                            val resolvedInst = remember(item, linkedTx) {
+                                                AnalyticsAccountIntelligenceEngine.resolveInstrumentForIncome(item, linkedTx)
+                                            }
                                             CreditItemCard(
                                                 item = item,
                                                 currencySymbol = currencySymbol,
@@ -1393,7 +1453,9 @@ fun DashboardScreen(
                                                     viewModel.toggleIncomeRecurring(item.id, targetM, targetY)
                                                 },
                                                 onEdit = { onOpenEditIncome(item) },
-                                                onDelete = { creditPendingDelete = item }
+                                                onDelete = { creditPendingDelete = item },
+                                                instrument = resolvedInst,
+                                                onChangeInstrument = { reassignIncomeTarget = item to resolvedInst }
                                             )
                                         }
                                     }
@@ -1408,49 +1470,20 @@ fun DashboardScreen(
                     item(key = "credit_date_header_${itemYear}_${itemMonth}_${day}") {
                         val dateStr = formatDayToDateString(day, itemMonth, itemYear)
                         val dayTotal = dayCredits.sumOf { it.amount }
-                        Surface(
-                            color = IndBackground,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(0.5.dp, IndBorderSubtle),
+                        DashboardDateGroupHeader(
+                            dateLabel = dateStr,
+                            totalText = "+$currencySymbol${"%,.0f".format(dayTotal)}",
+                            isCredit = true,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = horizontalPad)
-                                .padding(top = 4.dp, bottom = 2.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.CalendarToday,
-                                        contentDescription = null,
-                                        tint = Color(0xFF16A34A),
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = "Credit Date: $dateStr",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = IndNavyHeader
-                                    )
-                                }
-                                Text(
-                                    text = "+$currencySymbol${"%,.0f".format(dayTotal)}",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF16A34A)
-                                )
-                            }
-                        }
+                                .padding(horizontal = horizontalPad + 4.dp)
+                                .padding(top = 6.dp, bottom = 0.dp)
+                        )
                     }
                     items(dayCredits, key = { "credit_${it.id}_${itemYear}_${itemMonth}" }) { item ->
+                        val linkedTx = AnalyticsAccountIntelligenceEngine.extractBankTxToken(item.id)?.let { bankTxByToken[it] }
+                        val resolvedInst = remember(item, linkedTx) {
+                            AnalyticsAccountIntelligenceEngine.resolveInstrumentForIncome(item, linkedTx)
+                        }
                         Box(modifier = Modifier.padding(horizontal = horizontalPad)) {
                             CreditItemCard(
                                 item = item,
@@ -1466,13 +1499,16 @@ fun DashboardScreen(
                                     viewModel.toggleIncomeRecurring(item.id, targetM, targetY)
                                 },
                                 onEdit = { onOpenEditIncome(item) },
-                                onDelete = { creditPendingDelete = item }
+                                onDelete = { creditPendingDelete = item },
+                                instrument = resolvedInst,
+                                onChangeInstrument = { reassignIncomeTarget = item to resolvedInst }
                             )
                         }
                     }
                 }
             }
         }
+    }
     }
 
     if (showQuickMenu) {
@@ -1547,6 +1583,7 @@ fun DashboardScreen(
             customCategories = customCategories,
             customExpenseTags = customExpenseTags,
             allHistoricalDebits = allDebits,
+            learnedRules = learnedRules,
             initialCategoryKey = lastAddedCustomCategoryForEntry,
             onSaveCustomExpenseTag = { name, icon, color ->
                 viewModel.addCustomExpenseTag(name, icon, color)
@@ -1626,6 +1663,7 @@ fun DashboardScreen(
             customCategories = customCategories,
             customExpenseTags = customExpenseTags,
             allHistoricalDebits = allDebits,
+            learnedRules = learnedRules,
             editingDebit = item,
             onSaveCustomExpenseTag = { name, icon, color ->
                 viewModel.addCustomExpenseTag(name, icon, color)
@@ -1675,6 +1713,54 @@ fun DashboardScreen(
                 creditPendingDelete = null
                 if (editingCreditSource?.id == src.id) editingCreditSource = null
             }
+        )
+    }
+
+    reassignDebitTarget?.let { (debit, inst) ->
+        ReassignInstrumentDialog(
+            txTitle = debit.getDisplayTitle(),
+            txAmountText = "$currencySymbol${"%,.0f".format(debit.amount)}",
+            isCredit = false,
+            initialInstrument = inst,
+            overview = accountsOverviewForPicker,
+            onConfirm = { type, name, last4 ->
+                viewModel.reassignDebitInstrument(debit, type, name, last4)
+                reassignDebitTarget = null
+            },
+            onRemoveLink = if (inst.isExplicitOverride) {
+                {
+                    viewModel.clearDebitInstrumentLink(debit)
+                    reassignDebitTarget = null
+                }
+            } else null,
+            onRemoveInstrumentEntity = { type, name, last4 ->
+                viewModel.removeInstrumentEntity(type, name, last4)
+            },
+            onDismiss = { reassignDebitTarget = null }
+        )
+    }
+
+    reassignIncomeTarget?.let { (income, inst) ->
+        ReassignInstrumentDialog(
+            txTitle = income.title.ifBlank { income.name.ifBlank { "Credit" } },
+            txAmountText = "$currencySymbol${"%,.0f".format(income.amount)}",
+            isCredit = true,
+            initialInstrument = inst,
+            overview = accountsOverviewForPicker,
+            onConfirm = { type, name, last4 ->
+                viewModel.reassignIncomeInstrument(income, type, name, last4)
+                reassignIncomeTarget = null
+            },
+            onRemoveLink = if (inst.isExplicitOverride) {
+                {
+                    viewModel.clearIncomeInstrumentLink(income)
+                    reassignIncomeTarget = null
+                }
+            } else null,
+            onRemoveInstrumentEntity = { type, name, last4 ->
+                viewModel.removeInstrumentEntity(type, name, last4)
+            },
+            onDismiss = { reassignIncomeTarget = null }
         )
     }
 
@@ -1767,8 +1853,8 @@ fun DashboardScreen(
         com.example.ui.components.DuePaymentMatchPromptDialog(
             prompt = dueMatchPrompt!!,
             currencySymbol = currencySymbol,
-            onConfirmSettle = {
-                viewModel.confirmSettleDuePaymentMatch()
+            onConfirmSettle = { candidate ->
+                viewModel.confirmSettleDuePaymentMatch(candidate)
             },
             onRejectKeepSeparate = {
                 val tx = dueMatchPrompt!!.transaction
@@ -1792,7 +1878,9 @@ fun DebitItemCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit = {},
     customCategories: List<com.example.data.model.CustomCategory> = emptyList(),
-    customExpenseTags: List<com.example.data.model.CustomExpenseTag> = emptyList()
+    customExpenseTags: List<com.example.data.model.CustomExpenseTag> = emptyList(),
+    instrument: ResolvedTransactionInstrument? = null,
+    onChangeInstrument: (() -> Unit)? = null
 ) {
     val categoryLabel = debitCategoryDisplayLabel(item)
     val isChit = item.category.equals("CHIT", ignoreCase = true) || item.title.contains("CHIT", ignoreCase = true)
@@ -1803,10 +1891,22 @@ fun DebitItemCard(
 
     val paidMonths = if (item.isPaid) item.currentMonthTenure else (item.currentMonthTenure - 1).coerceAtLeast(0)
 
-    val timestamp = item.paidDateTimestamp ?: item.paidDate ?: item.createdAt
-    val formattedDateTime = remember(timestamp, item.dueDateDay, item.month, item.year, item.isPaid) {
-        val prefix = if (item.isPaid) "Paid on" else "Due on"
-        formatTransactionTimestamp(prefix, timestamp, item.dueDateDay, item.month, item.year)
+    val formattedDateTime = remember(
+        item.paidDateTimestamp,
+        item.paidDate,
+        item.dueDate,
+        item.dueDateDay,
+        item.month,
+        item.year,
+        item.isPaid,
+        item.createdAt
+    ) {
+        if (item.isPaid) {
+            val paidTs = item.paidDateTimestamp ?: item.paidDate ?: item.dueDate ?: item.createdAt
+            formatTransactionTimestamp("Paid on", paidTs, item.dueDateDay, item.month, item.year)
+        } else {
+            "Due on: ${formatDayToDateString(item.dueDateDay, item.month, item.year)}"
+        }
     }
 
     val metaLine = remember(categoryLabel, isLoan, isChit, isCcItem, item.isRecurring, paidMonths, item.totalTenureMonths, item.currentMonthTenure) {
@@ -1826,92 +1926,176 @@ fun DebitItemCard(
         }
     }
 
+    val resolvedInstrument = instrument ?: remember(item) {
+        AnalyticsAccountIntelligenceEngine.resolveInstrumentForDebit(item)
+    }
+
     SleekTransactionCardShell(
         modifier = Modifier.testTag("debit_card_item_${item.id}"),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+        borderColor = SleekTxTokens.CardBorder.copy(alpha = 0.85f),
+        elevation = 1.dp,
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 0.dp),
         onClick = onEdit
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                DebitExpenseLeadingBadge(
-                    item = item,
-                    customCategories = customCategories,
-                    customExpenseTags = customExpenseTags,
-                    badgeSize = 44.dp,
-                    circular = true
-                )
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val maxAmountWidth = (maxWidth * 0.36f).coerceAtLeast(82.dp)
+            val maxInstrumentWidth = (maxWidth * 0.44f).coerceAtLeast(96.dp)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Row 1: Leading circular icon, Title + Date, Right-aligned Amount + compact Status Pill
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = displayTitle,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = SleekTxTokens.TitleInk,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        DebitExpenseLeadingBadge(
+                            item = item,
+                            customCategories = customCategories,
+                            customExpenseTags = customExpenseTags,
+                            badgeSize = 36.dp,
+                            circular = true
+                        )
 
-                    Text(
-                        text = metaLine,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = SleekTxTokens.SubtitleSlate,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Text(
+                                text = displayTitle,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.5.sp,
+                                lineHeight = 18.sp,
+                                color = SleekTxTokens.TitleInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
 
-                    Text(
-                        text = formattedDateTime,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Normal,
-                        color = SleekTxTokens.MutedSlate,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                            Text(
+                                text = formattedDateTime,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = SleekTxTokens.MutedSlate,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
 
-                    if (itemTags.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        com.example.ui.components.AxioExpenseTagsRow(
-                            tags = itemTags,
-                            maxVisible = 3
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.widthIn(max = maxAmountWidth)
+                    ) {
+                        com.example.ui.components.AutoSizeAmountText(
+                            text = "$currencySymbol${"%,.0f".format(item.amount)}",
+                            fontWeight = FontWeight.Bold,
+                            baseFontSize = 15.sp,
+                            minFontSize = 10.sp,
+                            color = SleekTxTokens.ExpenseAmountInk
+                        )
+
+                        SleekTransactionStatusPill(
+                            label = if (item.isPaid) "PAID" else "PENDING",
+                            tone = if (item.isPaid) SleekTxStatusTone.SUCCESS else SleekTxStatusTone.PENDING,
+                            compact = true
                         )
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.width(10.dp))
-
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier.wrapContentWidth()
-            ) {
-                Text(
-                    text = "$currencySymbol${"%,.0f".format(item.amount)}",
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 15.5.sp,
-                    color = SleekTxTokens.ExpenseAmountInk,
-                    maxLines = 1,
-                    softWrap = false
+                // Hairline inset divider aligned cleanly with the title column
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 46.dp, top = 5.dp),
+                    thickness = 0.5.dp,
+                    color = Color(0xFFEEF2F6)
                 )
 
-                SleekTransactionStatusPill(
-                    label = if (item.isPaid) "PAID" else "PENDING",
-                    tone = if (item.isPaid) SleekTxStatusTone.SUCCESS else SleekTxStatusTone.PENDING
-                )
+                // Row 2: Full-width metadata + optional tags beside the compact instrument switcher
+                // (48dp touch target on the switcher naturally doubles as clean bottom padding)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 46.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(
+                                end = 6.dp,
+                                bottom = if (itemTags.isNotEmpty()) 4.dp else 0.dp
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = metaLine,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SleekTxTokens.SubtitleSlate,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        if (itemTags.isNotEmpty()) {
+                            com.example.ui.components.AxioExpenseTagsRow(
+                                tags = itemTags,
+                                maxVisible = 3
+                            )
+                        }
+                    }
+
+                    TransactionInstrumentLogoBadge(
+                        instrument = resolvedInstrument,
+                        onClick = onChangeInstrument,
+                        modifier = Modifier
+                            .widthIn(max = maxInstrumentWidth)
+                            .testTag("debit_instrument_badge_${item.id}")
+                    )
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun DashboardDateGroupHeader(
+    dateLabel: String,
+    totalText: String,
+    isCredit: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = dateLabel,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.15.sp,
+            color = SleekTxTokens.SubtitleSlate,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = totalText,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (isCredit) SleekTxTokens.IncomeAmountEmerald else SleekTxTokens.SubtitleSlate,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -1958,8 +2142,14 @@ private fun prettyCategory(raw: String): String {
 }
 
 private fun formatDayToDateString(day: Int, month: Int, year: Int): String {
+    val safeMonth = month.coerceIn(1, 12)
+    val safeYear = if (year > 1970) year else java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
     val cal = java.util.Calendar.getInstance().apply {
-        set(year, month - 1, day.coerceIn(1, 31))
+        set(java.util.Calendar.YEAR, safeYear)
+        set(java.util.Calendar.MONTH, safeMonth - 1)
+        set(java.util.Calendar.DAY_OF_MONTH, 1)
+        val maxDay = getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+        set(java.util.Calendar.DAY_OF_MONTH, day.coerceIn(1, maxDay))
     }
     val sdf = java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.ENGLISH)
     return sdf.format(cal.time)
@@ -2231,7 +2421,9 @@ fun CreditItemCard(
     onToggleReceived: () -> Unit,
     onToggleRecurring: () -> Unit = {},
     onEdit: () -> Unit,
-    onDelete: () -> Unit = {}
+    onDelete: () -> Unit = {},
+    instrument: ResolvedTransactionInstrument? = null,
+    onChangeInstrument: (() -> Unit)? = null
 ) {
     val categoryName = if (item.category.isNotBlank()) item.category else "Income"
     val displayTitle = item.title.ifBlank { item.name.ifBlank { "Credit Transaction" } }
@@ -2253,81 +2445,121 @@ fun CreditItemCard(
         }
     }
 
+    val resolvedInstrument = instrument ?: remember(item) {
+        AnalyticsAccountIntelligenceEngine.resolveInstrumentForIncome(item)
+    }
+
     SleekTransactionCardShell(
         modifier = Modifier.testTag("credit_card_item_${item.id}"),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+        borderColor = SleekTxTokens.CardBorder.copy(alpha = 0.85f),
+        elevation = 1.dp,
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 0.dp),
         onClick = onEdit
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                CategoryIconBadge(
-                    categoryKey = categoryName,
-                    badgeSize = 44.dp,
-                    iconSize = 21.dp,
-                    circular = true
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val maxAmountWidth = (maxWidth * 0.36f).coerceAtLeast(82.dp)
+            val maxInstrumentWidth = (maxWidth * 0.44f).coerceAtLeast(96.dp)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        CategoryIconBadge(
+                            categoryKey = categoryName,
+                            badgeSize = 36.dp,
+                            iconSize = 18.dp,
+                            circular = true
+                        )
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Text(
+                                text = displayTitle,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.5.sp,
+                                lineHeight = 18.sp,
+                                color = SleekTxTokens.TitleInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+
+                            Text(
+                                text = formattedDateTime,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = SleekTxTokens.MutedSlate,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.widthIn(max = maxAmountWidth)
+                    ) {
+                        com.example.ui.components.AutoSizeAmountText(
+                            text = "+ $currencySymbol${"%,.0f".format(item.amount)}",
+                            fontWeight = FontWeight.Bold,
+                            baseFontSize = 15.sp,
+                            minFontSize = 10.sp,
+                            color = SleekTxTokens.IncomeAmountEmerald
+                        )
+
+                        SleekTransactionStatusPill(
+                            label = if (item.isReceived) "CREDITED" else "PENDING",
+                            tone = if (item.isReceived) SleekTxStatusTone.SUCCESS else SleekTxStatusTone.PENDING,
+                            compact = true
+                        )
+                    }
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 46.dp, top = 5.dp),
+                    thickness = 0.5.dp,
+                    color = Color(0xFFEEF2F6)
                 )
 
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 46.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = displayTitle,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = SleekTxTokens.TitleInk,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    Text(
                         text = creditMetaLine,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = SleekTxTokens.SubtitleSlate,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 6.dp)
                     )
 
-                    Text(
-                        text = formattedDateTime,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Normal,
-                        color = SleekTxTokens.MutedSlate,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    TransactionInstrumentLogoBadge(
+                        instrument = resolvedInstrument,
+                        onClick = onChangeInstrument,
+                        modifier = Modifier
+                            .widthIn(max = maxInstrumentWidth)
+                            .testTag("credit_instrument_badge_${item.id}")
                     )
                 }
-            }
-
-            Spacer(modifier = Modifier.width(10.dp))
-
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier.wrapContentWidth()
-            ) {
-                Text(
-                    text = "+ $currencySymbol${"%,.0f".format(item.amount)}",
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 15.5.sp,
-                    color = SleekTxTokens.IncomeAmountEmerald,
-                    maxLines = 1,
-                    softWrap = false
-                )
-
-                SleekTransactionStatusPill(
-                    label = if (item.isReceived) "CREDITED" else "PENDING",
-                    tone = if (item.isReceived) SleekTxStatusTone.SUCCESS else SleekTxStatusTone.PENDING
-                )
             }
         }
     }

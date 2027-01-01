@@ -253,6 +253,7 @@ fun resolveBillTileIconType(categoryName: String, slug: String = ""): BillTileIc
         hay.contains("ev recharge") || hay.contains("electric vehicle") || hay.startsWith("ev ") -> BillTileIconType.EV_RECHARGE
         hay.contains("electricity") || hay.contains("power") -> BillTileIconType.ELECTRICITY
         hay.contains("credit card") -> BillTileIconType.CREDIT_CARD
+        hay.contains("cibil") || hay.contains("credit score") -> BillTileIconType.CIBIL_SCORE
         hay.contains("mobile postpaid") || hay.contains("postpaid") -> BillTileIconType.MOBILE_POSTPAID
         hay.contains("mobile prepaid") || hay.contains("prepaid") -> BillTileIconType.MOBILE_RECHARGE
         hay.contains("dth") -> BillTileIconType.DTH
@@ -579,7 +580,7 @@ private fun defaultSubtitleTag(type: BillTileIconType): String = when (type) {
     else -> "BBPS"
 }
 
-private fun billTileVisuals(type: BillTileIconType): Triple<ImageVector, Color, Color> = when (type) {
+internal fun billTileVisuals(type: BillTileIconType): Triple<ImageVector, Color, Color> = when (type) {
     BillTileIconType.MOBILE_RECHARGE -> Triple(Icons.Default.PhoneAndroid, IndAmber, IndAmberLight)
     BillTileIconType.DTH -> Triple(Icons.Default.SatelliteAlt, IndBlue, IndBlueLight)
     BillTileIconType.FASTAG -> Triple(Icons.Default.DirectionsCar, IndGreen, IndGreenLight)
@@ -762,12 +763,13 @@ fun AddManageBillerDialog(
                             }
                             IconButton(
                                 onClick = { onDeleteBiller(item.id) },
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.DeleteOutline,
                                     contentDescription = "Delete ${item.nickname}",
-                                    tint = IndRed
+                                    tint = IndRed,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -855,7 +857,7 @@ fun ManageVerifiedBillersDialog(
                             IconButton(
                                 onClick = { onDeleteBiller(biller.id) },
                                 modifier = Modifier
-                                    .size(40.dp)
+                                    .size(48.dp)
                                     .testTag("m247_delete_biller_${biller.id}")
                             ) {
                                 Icon(

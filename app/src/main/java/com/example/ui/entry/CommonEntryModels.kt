@@ -1,11 +1,14 @@
 package com.example.ui.entry
 
+import com.example.data.model.BankTransactionRecord
 import com.example.data.model.CustomCategory
 import com.example.data.model.DebitCategory
 import com.example.data.model.DebitItem
 import com.example.data.model.IncomeCategory
 import com.example.data.model.IncomeSource
 import com.example.data.model.getTagList
+import com.example.ui.analytics.AnalyticsAccountIntelligenceEngine
+import com.example.ui.analytics.TransactionInstrumentType
 import com.example.ui.components.CategoryMeta
 import com.example.ui.components.isDueDateExpenseCategory
 import com.example.ui.components.isLoanOrEmi
@@ -39,7 +42,8 @@ data class CommonIncomePayload(
     val month: Int,
     val year: Int,
     val isRecurring: Boolean,
-    val isReceived: Boolean
+    val isReceived: Boolean,
+    val instrumentTag: String? = null
 )
 
 data class CommonEntryValidationErrors(
@@ -74,7 +78,12 @@ data class CommonEntryFormState(
     val currentMonthTenureText: String = "1",
     // Income-specific fields
     val incomeCategory: IncomeCategory = IncomeCategory.SALARY,
-    val incomeIsReceived: Boolean = true
+    val incomeIsReceived: Boolean = true,
+    // Linked Account / Card / Peer instrument (shared by Expense & Income)
+    val instrumentType: TransactionInstrumentType? = null,
+    val instrumentName: String = "",
+    val instrumentLast4: String = "",
+    val hasExplicitInstrument: Boolean = false
 ) {
     val isLoanOrEmiExpense: Boolean
         get() = entryType == CommonEntryType.EXPENSE && isLoanOrEmi(expenseCategoryKey)
@@ -225,7 +234,10 @@ object CommonEntryValidator {
         }
     }
 
-    fun fromDebitItem(item: DebitItem): CommonEntryFormState {
+    fun fromDebitItem(
+        item: DebitItem,
+        linkedBankTx: BankTransactionRecord? = null
+    ): CommonEntryFormState {
         val isCustom = item.category.equals(DebitCategory.CUSTOM.name, ignoreCase = true)
         val categoryKey = when {
             isCustom -> DebitCategory.CUSTOM.name
@@ -259,6 +271,16 @@ object CommonEntryValidator {
             it.isBlank() || it.equals(fallbackLabel, ignoreCase = true) && customName.isBlank() && item.category.equals(DebitCategory.GENERAL.name, ignoreCase = true)
         } ?: item.title
 
+        val resolvedInstrument = AnalyticsAccountIntelligenceEngine.resolveInstrumentForDebit(
+            debit = item,
+            linkedBankTx = linkedBankTx
+        )
+        val hasRealInstrument = AnalyticsAccountIntelligenceEngine.parseInstrumentTag(item.notes) != null ||
+            linkedBankTx != null ||
+            !resolvedInstrument.name.equals("Bank", ignoreCase = true) ||
+            resolvedInstrument.last4.isNotBlank() ||
+            resolvedInstrument.type != TransactionInstrumentType.BANK_ACCOUNT
+
         return CommonEntryFormState(
             entryType = CommonEntryType.EXPENSE,
             amountText = formatAmountInput(item.amount),
@@ -274,7 +296,11 @@ object CommonEntryValidator {
             principalAmountText = formatAmountInput(item.principalAmount),
             interestRateText = formatAmountInput(interestVal),
             totalTenureMonthsText = if (item.totalTenureMonths > 0) item.totalTenureMonths.toString() else "",
-            currentMonthTenureText = if (item.currentMonthTenure > 0) item.currentMonthTenure.toString() else "1"
+            currentMonthTenureText = if (item.currentMonthTenure > 0) item.currentMonthTenure.toString() else "1",
+            instrumentType = resolvedInstrument.type,
+            instrumentName = resolvedInstrument.name,
+            instrumentLast4 = resolvedInstrument.last4,
+            hasExplicitInstrument = hasRealInstrument && AnalyticsAccountIntelligenceEngine.parseInstrumentTag(item.notes) != null
         )
     }
 
@@ -282,7 +308,8 @@ object CommonEntryValidator {
         source: IncomeSource,
         fallbackMonth: Int,
         fallbackYear: Int,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        linkedBankTx: BankTransactionRecord? = null
     ): CommonEntryFormState {
         val targetMonth = source.sourceMonth.takeIf { it in 1..12 } ?: fallbackMonth
         val targetYear = source.sourceYear.takeIf { it > 0 } ?: fallbackYear
@@ -292,6 +319,11 @@ object CommonEntryValidator {
             it.name.equals(source.category.trim(), ignoreCase = true)
         } ?: IncomeCategory.OTHER
 
+        val resolvedInstrument = AnalyticsAccountIntelligenceEngine.resolveInstrumentForIncome(
+            income = source,
+            linkedBankTx = linkedBankTx
+        )
+
         return CommonEntryFormState(
             entryType = CommonEntryType.INCOME,
             amountText = formatAmountInput(source.amount),
@@ -299,7 +331,11 @@ object CommonEntryValidator {
             selectedDateMillis = itemMillis,
             isRecurring = source.isRecurring,
             incomeCategory = matchedCategory,
-            incomeIsReceived = source.isReceived
+            incomeIsReceived = source.isReceived,
+            instrumentType = resolvedInstrument.type,
+            instrumentName = resolvedInstrument.name,
+            instrumentLast4 = resolvedInstrument.last4,
+            hasExplicitInstrument = AnalyticsAccountIntelligenceEngine.parseInstrumentTag(source.instrumentTag) != null
         )
     }
 
@@ -317,7 +353,11 @@ object CommonEntryValidator {
             principalAmountText = "",
             interestRateText = "",
             totalTenureMonthsText = "",
-            currentMonthTenureText = "1"
+            currentMonthTenureText = "1",
+            instrumentType = null,
+            instrumentName = "",
+            instrumentLast4 = "",
+            hasExplicitInstrument = false
         )
     }
 
@@ -405,6 +445,13 @@ object CommonEntryValidator {
         val year = cal.get(Calendar.YEAR)
 
         if (state.entryType == CommonEntryType.INCOME) {
+            val encodedTag = if (state.hasExplicitInstrument && state.instrumentType != null) {
+                AnalyticsAccountIntelligenceEngine.encodeInstrumentTag(
+                    type = state.instrumentType,
+                    name = state.instrumentName.trim().ifBlank { state.instrumentType.label },
+                    last4 = state.instrumentLast4
+                )
+            } else null
             val payload = CommonIncomePayload(
                 title = state.titleText.trim(),
                 amount = amount,
@@ -413,7 +460,8 @@ object CommonEntryValidator {
                 month = month,
                 year = year,
                 isRecurring = state.isRecurring,
-                isReceived = state.incomeIsReceived
+                isReceived = state.incomeIsReceived,
+                instrumentTag = encodedTag
             )
             return CommonEntryBuildResult.ValidIncome(payload)
         }
@@ -443,6 +491,34 @@ object CommonEntryValidator {
         val isLoan = state.isLoanOrEmiExpense
         val rateValue = if (isLoan) (state.interestRateText.trim().toDoubleOrNull() ?: 0.0) else 0.0
 
+        val explicitInstType = if (state.hasExplicitInstrument) state.instrumentType else null
+        val finalNotes = if (explicitInstType != null) {
+            AnalyticsAccountIntelligenceEngine.upsertInstrumentTagInNotes(
+                notes = state.expenseNotes.trim(),
+                type = explicitInstType,
+                name = state.instrumentName.trim().ifBlank {
+                    if (explicitInstType == TransactionInstrumentType.PEER_TRANSFER) resolvedTitle else explicitInstType.label
+                },
+                last4 = state.instrumentLast4
+            )
+        } else {
+            state.expenseNotes.trim()
+        }
+        val finalIsCreditCard = when (explicitInstType) {
+            TransactionInstrumentType.CREDIT_CARD -> true
+            TransactionInstrumentType.DEBIT_CARD,
+            TransactionInstrumentType.BANK_ACCOUNT,
+            TransactionInstrumentType.PEER_TRANSFER -> false
+            null -> state.paymentMethod == ExpensePaymentMethod.CREDIT_CARD
+        }
+        val finalIsDebitCard = when (explicitInstType) {
+            TransactionInstrumentType.DEBIT_CARD -> true
+            TransactionInstrumentType.CREDIT_CARD,
+            TransactionInstrumentType.BANK_ACCOUNT,
+            TransactionInstrumentType.PEER_TRANSFER -> false
+            null -> state.paymentMethod == ExpensePaymentMethod.DEBIT_CARD
+        }
+
         val item = DebitItem(
             id = editingDebit?.id ?: 0L,
             userId = editingDebit?.userId ?: "",
@@ -458,11 +534,11 @@ object CommonEntryValidator {
             dueDateDay = day,
             dueDate = state.selectedDateMillis,
             isPaid = state.expenseIsPaid,
-            isPaidViaCreditCard = state.paymentMethod == ExpensePaymentMethod.CREDIT_CARD,
-            isPaidViaDebitCard = state.paymentMethod == ExpensePaymentMethod.DEBIT_CARD,
+            isPaidViaCreditCard = finalIsCreditCard,
+            isPaidViaDebitCard = finalIsDebitCard,
             paidDateTimestamp = if (state.expenseIsPaid) state.selectedDateMillis else null,
             paidDate = if (state.expenseIsPaid) state.selectedDateMillis else null,
-            notes = state.expenseNotes.trim(),
+            notes = finalNotes,
             principalAmount = if (isLoan) (state.principalAmountText.trim().toDoubleOrNull() ?: 0.0) else 0.0,
             interestRate = rateValue,
             interestRatePercent = rateValue,

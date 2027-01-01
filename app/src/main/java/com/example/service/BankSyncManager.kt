@@ -29,6 +29,7 @@ import com.example.data.model.SalaryRecord
 import com.example.cloud.CloudUserContext
 import com.example.cloud.CloudUserContextResolver
 import com.example.cloud.CloudSyncOutboxManager
+import com.example.cloud.FirestoreCollections
 import com.example.data.repository.FinMoneyRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,8 +48,11 @@ import java.util.UUID
 object BankSyncManager {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val slmProcessingDispatcher = Dispatchers.Default.limitedParallelism(1)
 
     private val processedTxSignatures = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+    private val queuedSbnKeys = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
     private val dedupLock = Any()
     private data class PaymentBurst(val type: String, val amount: Double, val accountLast4: String, val at: Long)
     private val recentPaymentBursts = ArrayDeque<PaymentBurst>()
@@ -122,7 +126,57 @@ object BankSyncManager {
     }
 
     /**
-     * Core processing method: parses notification text and evaluates duplicates using BankTransactionDeduplicator.
+     * Non-blocking entry point for Android's [BankNotificationListenerService].
+     * Performs O(1) duplicate/noise pre-filtering on the Binder thread in microseconds
+     * and dispatches SLM parsing & Room persistence onto a single serialized background worker.
+     */
+    fun enqueueNotification(
+        context: Context,
+        title: String,
+        text: String,
+        packageName: String,
+        timestamp: Long = System.currentTimeMillis(),
+        sbnKey: String = ""
+    ) {
+        val trimmed = text.trim()
+        if (trimmed.length < 8) return
+        if (sbnKey.isNotBlank()) {
+            val eventKey = BankNotificationListenerService.buildNotificationEventKey(
+                sbnKey = sbnKey,
+                title = title,
+                body = trimmed,
+                postTimeMs = timestamp
+            )
+            synchronized(dedupLock) {
+                if (!queuedSbnKeys.add(eventKey)) return
+                while (queuedSbnKeys.size > 200) {
+                    val it = queuedSbnKeys.iterator()
+                    if (it.hasNext()) {
+                        it.next()
+                        it.remove()
+                    }
+                }
+            }
+        }
+        val appContext = context.applicationContext
+        scope.launch(slmProcessingDispatcher) {
+            try {
+                processNotificationSuspend(
+                    context = appContext,
+                    title = title,
+                    text = trimmed,
+                    packageName = packageName,
+                    timestamp = timestamp,
+                    sbnKey = sbnKey
+                )
+            } catch (e: Exception) {
+                android.util.Log.e("BankSyncManager", "Async notification processing error: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * Synchronous compatibility wrapper for callers/tests expecting an immediate return value.
      */
     fun processNotification(
         context: Context,
@@ -131,7 +185,31 @@ object BankSyncManager {
         packageName: String,
         timestamp: Long = System.currentTimeMillis(),
         sbnKey: String = ""
+    ): ParsedBankTransaction? = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+        processNotificationSuspend(
+            context = context,
+            title = title,
+            text = text,
+            packageName = packageName,
+            timestamp = timestamp,
+            sbnKey = sbnKey
+        )
+    }
+
+    /**
+     * Core suspending processing method: evaluates the message on-device with FinMoney's
+     * lightweight SLM, applies anti-invalid-entry gates, deduplicates, and persists cleanly.
+     */
+    suspend fun processNotificationSuspend(
+        context: Context,
+        title: String,
+        text: String,
+        packageName: String,
+        timestamp: Long = System.currentTimeMillis(),
+        sbnKey: String = ""
     ): ParsedBankTransaction? {
+        com.example.service.ai.OnDeviceMessageSlmEngine.init(context)
+
         val isFinancial = BankTransactionParser.isFinancialMessage(text, title) ||
             TransactionParser.isFinancialText(text, title)
 
@@ -143,7 +221,7 @@ object BankSyncManager {
         val year = cal.get(Calendar.YEAR)
 
         val plannedDebits = try {
-            kotlinx.coroutines.runBlocking { dao.getDebitsForMonthDirect(month, year) }
+            dao.getDebitsForMonthDirect(month, year)
         } catch (e: Exception) {
             emptyList()
         }
@@ -171,21 +249,38 @@ object BankSyncManager {
             )
         }
 
-        var effectiveParseResult = parseResult
-        val aiRefined = kotlinx.coroutines.runBlocking {
-            com.example.service.ai.TransactionAiClassifier.refineIfNeeded(
+        // Resolve active user & learned prompt hints early so on-device Gemini Nano & SLM incorporate user modifications
+        val activeUserIdForLearning = try {
+            CloudUserContextResolver.resolve(dao).userId
+        } catch (_: Exception) { "" }
+
+        val learnedPromptHints = try {
+            com.example.learning.AdaptiveLearningEngine.buildLlmPromptHints(
+                dao = dao,
+                userId = activeUserIdForLearning
+            )
+        } catch (_: Exception) { "" }
+
+        val slmRefined = kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+            com.example.service.ai.TransactionAiClassifier.refineWithOnDeviceLlm(
                 rawText = text,
                 senderOrTitle = title,
                 sourcePackage = packageName,
                 timestamp = timestamp,
                 local = parseResult,
-                parsed = parsed
+                parsed = parsed,
+                learnedHints = learnedPromptHints
             )
-        }
-        if (aiRefined != null) {
-            effectiveParseResult = aiRefined.first
-            parsed = aiRefined.second
-        }
+        } ?: com.example.service.ai.TransactionAiClassifier.refineOnDevice(
+            rawText = text,
+            senderOrTitle = title,
+            sourcePackage = packageName,
+            timestamp = timestamp,
+            local = parseResult,
+            parsed = parsed
+        )
+        val effectiveParseResult = slmRefined.first
+        parsed = slmRefined.second
 
         val gateDecision = NotificationTransactionGate.evaluate(
             title = title,
@@ -202,7 +297,7 @@ object BankSyncManager {
             body = text,
             timestamp = timestamp,
             isMonitoredPkg = true,
-            isFinancialContent = isFinancial,
+            isFinancialContent = isFinancial && effectiveParseResult.isFinancialNotification,
             parsedTx = parsed
         )
 
@@ -212,26 +307,24 @@ object BankSyncManager {
                 return null
             }
             NotificationTransactionGate.Action.BALANCE_UPDATE_ONLY -> {
-                scope.launch {
-                    try {
-                        val balance = gateDecision.balanceToApply ?: effectiveParseResult.availableBalance
-                        if (balance != null && balance >= 0.0) {
-                            updateReconciliationBankBalance(
-                                dao = dao,
-                                month = month,
-                                year = year,
-                                bankName = effectiveParseResult.bankName,
-                                accountLast4 = effectiveParseResult.accountEnding,
-                                newBalance = balance
-                            )
-                            android.util.Log.i(
-                                "BankSyncManager",
-                                "Silent balance update for ${effectiveParseResult.bankName}: ₹${"%,.2f".format(balance)} (${gateDecision.reason})"
-                            )
-                        }
-                    } catch (e: Exception) {
-                        android.util.Log.w("BankSyncManager", "Balance-only update failed: ${e.message}")
+                try {
+                    val balance = gateDecision.balanceToApply ?: effectiveParseResult.availableBalance
+                    if (balance != null && balance >= 0.0) {
+                        updateReconciliationBankBalance(
+                            dao = dao,
+                            month = month,
+                            year = year,
+                            bankName = effectiveParseResult.bankName,
+                            accountLast4 = effectiveParseResult.accountEnding,
+                            newBalance = balance
+                        )
+                        android.util.Log.i(
+                            "BankSyncManager",
+                            "Silent balance update for ${effectiveParseResult.bankName}: ₹${"%,.2f".format(balance)} (${gateDecision.reason})"
+                        )
                     }
+                } catch (e: Exception) {
+                    android.util.Log.w("BankSyncManager", "Balance-only update failed: ${e.message}")
                 }
                 return null
             }
@@ -243,23 +336,17 @@ object BankSyncManager {
             return null
         }
 
-        // Self-Learning Engine Evaluation: Resolve active userId and check for auto-suppression or learned category/title enhancements
-        val activeUserIdForLearning = try {
-            kotlinx.coroutines.runBlocking { CloudUserContextResolver.resolve(dao).userId }
-        } catch (_: Exception) { "" }
-
-        val learningDecision = kotlinx.coroutines.runBlocking {
-            try {
-                com.example.learning.AdaptiveLearningEngine.evaluateAndApply(
-                    dao = dao,
-                    parsedTx = parsed,
-                    rawText = text,
-                    sender = title,
-                    userId = activeUserIdForLearning
-                )
-            } catch (e: Exception) {
-                com.example.learning.AdaptiveLearningEngine.EvaluationResult(enhancedTx = parsed)
-            }
+        // Self-Learning Engine Evaluation: Check for auto-suppression or learned category/title enhancements
+        val learningDecision = try {
+            com.example.learning.AdaptiveLearningEngine.evaluateAndApply(
+                dao = dao,
+                parsedTx = parsed,
+                rawText = text,
+                sender = title,
+                userId = activeUserIdForLearning
+            )
+        } catch (e: Exception) {
+            com.example.learning.AdaptiveLearningEngine.EvaluationResult(enhancedTx = parsed)
         }
 
         val nonNullParsed = parsed
@@ -342,7 +429,7 @@ object BankSyncManager {
 
         // Query database for recent transactions to run deep market-proven deduplication check
         val existingTxs = try {
-            kotlinx.coroutines.runBlocking { dao.getRecentBankTransactionsDirect(100) }
+            dao.getRecentBankTransactionsDirect(100)
         } catch (e: Exception) {
             emptyList()
         }
@@ -357,14 +444,34 @@ object BankSyncManager {
             return null
         }
 
-        // Automated deep deduplication against pending, confirmed, and debits
+        val slmSecondary = com.example.service.ai.OnDeviceMessageSlmEngine.predict(
+            rawText = text,
+            senderOrTitle = title,
+            sourcePackage = packageName
+        ).isSecondaryConfirmation
+
+        val existingIncomeSources = try {
+            val salaryRec = dao.getSalaryRecordDirect(month, year, activeUserIdForLearning)
+                ?: dao.getSalaryRecordDirect(month, year)
+            if (salaryRec != null && !salaryRec.incomeSourcesJson.isNullOrBlank() && salaryRec.incomeSourcesJson != "[]") {
+                FinMoneyRepository.parseIncomeSources(salaryRec.incomeSourcesJson)
+            } else {
+                emptyList()
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        // Automated deep deduplication against pending, confirmed, debits, and recorded income
         val dedupResult = BankTransactionDeduplicator.evaluate(
             newTx = parsed,
             existingRecords = existingTxs,
-            existingDebits = plannedDebits
+            existingDebits = plannedDebits,
+            existingIncomeSources = existingIncomeSources,
+            isSecondaryConfirmation = slmSecondary
         )
 
-        // Silently discard duplicates (SMS + app push, same UTR, repeats, prior rejections).
+        // Silently discard duplicates (SMS + app push, same UTR, delayed biller confirmation, repeats, prior rejections).
         if (dedupResult.isDuplicate) {
             android.util.Log.i("BankSyncManager", "Silently discarding duplicate bank notification (${dedupResult.confidence}): ${dedupResult.reason}")
             processedTxSignatures.add(fingerprint)
@@ -379,8 +486,8 @@ object BankSyncManager {
 
         // Self-Account & Peer-to-Peer (P2P) Transfer Detection
         val transferDecision = try {
-            val activeProfile = kotlinx.coroutines.runBlocking { dao.getUserProfileDirect() }
-            val recon = kotlinx.coroutines.runBlocking { dao.getReconciliationForMonthDirect(month, year, activeUserIdForLearning) }
+            val activeProfile = dao.getUserProfileDirect()
+            val recon = dao.getReconciliationForMonthDirect(month, year, activeUserIdForLearning)
             val reconAccounts = if (recon != null && recon.bankBalancesJson.isNotBlank() && recon.bankBalancesJson != "[]") {
                 FinMoneyRepository.parseBankBalances(recon.bankBalancesJson).map { it.accountNumberLast4 }
             } else {
@@ -460,7 +567,11 @@ object BankSyncManager {
                     referenceNumber = parsed.referenceNumber,
                     availableBalance = parsed.availableBalance ?: 0.0,
                     originalText = parsed.rawText,
-                    source = if (packageName.contains("sms", ignoreCase = true) || packageName.contains("messaging", ignoreCase = true)) "SMS_ALERT" else "NOTIFICATION",
+                    source = when {
+                        BankNotificationListenerService.isEmailPackage(packageName) -> "EMAIL_ALERT"
+                        packageName.contains("sms", ignoreCase = true) || packageName.contains("messaging", ignoreCase = true) -> "SMS_ALERT"
+                        else -> "NOTIFICATION"
+                    },
                     timestamp = parsed.timestamp,
                     matchedDebitId = parsed.matchedDebitId,
                     matchedDebitTitle = parsed.matchedDebitTitle,
@@ -563,7 +674,7 @@ object BankSyncManager {
                 piFlags
             )
 
-            val isCredit = record.type.equals("CREDIT", ignoreCase = true)
+            val isCredit = isCreditTransaction(record)
             val enriched = com.example.data.bank.MerchantEnrichmentEngine.enrich(
                 rawMerchant = record.merchant.ifBlank { record.bankName },
                 rawText = record.originalText,
@@ -584,7 +695,14 @@ object BankSyncManager {
                 .setContentText("$merchantDisplay • $subtext")
                 .setStyle(
                     NotificationCompat.BigTextStyle()
-                        .bigText("$merchantDisplay\n${record.originalText.ifBlank { "Tap to approve and automatically create an expense entry in FinMoney." }}")
+                        .bigText(
+                            "$merchantDisplay\n${
+                                record.originalText.ifBlank {
+                                    if (isCredit) "Tap to approve and automatically create an income entry in FinMoney."
+                                    else "Tap to approve and automatically create an expense entry in FinMoney."
+                                }
+                            }"
+                        )
                 )
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
@@ -617,7 +735,8 @@ object BankSyncManager {
         customCategory: String? = null,
         matchPlannedDebit: Boolean = true,
         cloudId: String = "",
-        fingerprint: String = ""
+        fingerprint: String = "",
+        allowDuplicateOverride: Boolean = false
     ): String {
         android.util.Log.d("BankSyncManager", "Approving transaction: $txId cloud=$cloudId")
         val db = AppDatabase.getDatabase(context.applicationContext)
@@ -636,6 +755,43 @@ object BankSyncManager {
         val ownerId = cloudUser.userId.ifBlank { tx.userId }
         val updatedTx = tx.copy(isConfirmed = true, status = "APPROVED", userId = ownerId, timestamp = txTs)
         val ledgerToken = "bankTx:${if (tx.cloudId.isNotBlank()) tx.cloudId else tx.id}"
+
+        if (!allowDuplicateOverride) {
+            val recentBankTxs = try { dao.getRecentBankTransactionsDirect(100) } catch (_: Exception) { emptyList() }
+            val monthDebits = try { dao.getDebitsForMonthDirect(txMonth, txYear, ownerId) } catch (_: Exception) { emptyList() }
+            val monthSalary = try {
+                dao.getSalaryRecordDirect(txMonth, txYear, ownerId) ?: dao.getSalaryRecordDirect(txMonth, txYear)
+            } catch (_: Exception) { null }
+            val monthIncomeSources = if (monthSalary != null && !monthSalary.incomeSourcesJson.isNullOrBlank() && monthSalary.incomeSourcesJson != "[]") {
+                try { FinMoneyRepository.parseIncomeSources(monthSalary.incomeSourcesJson) } catch (_: Exception) { emptyList() }
+            } else {
+                emptyList()
+            }
+            val slmSecondary = com.example.service.ai.OnDeviceMessageSlmEngine.predict(
+                rawText = tx.originalText,
+                senderOrTitle = tx.bankName
+            ).isSecondaryConfirmation
+
+            val approvalDup = BankTransactionDeduplicator.evaluateApprovalDuplicate(
+                tx = updatedTx,
+                ledgerToken = ledgerToken,
+                existingBankTransactions = recentBankTxs,
+                existingDebits = monthDebits,
+                existingIncomeSources = monthIncomeSources,
+                isSecondaryConfirmation = slmSecondary
+            )
+            if (approvalDup.isDuplicate) {
+                dao.updateBankTransactionDuplicateState(
+                    id = tx.id,
+                    confirmed = true,
+                    status = "DUPLICATE",
+                    isDuplicate = true,
+                    duplicateReason = approvalDup.reason
+                )
+                dismissIncomingNotification(context, tx)
+                return "Skipped duplicate: ${approvalDup.reason}"
+            }
+        }
 
         val effectiveCategory = customCategory?.takeIf { it.isNotBlank() }
             ?: updatedTx.category.ifBlank { DebitCategory.GENERAL.name }
@@ -686,6 +842,12 @@ object BankSyncManager {
                 tx = updatedTx,
                 customCategory = customCategory,
                 customTitle = updatedTx.merchant.takeIf { it.isNotBlank() }
+            )
+            com.example.service.ai.OnDeviceMessageSlmEngine.recordUserFeedback(
+                merchantOrKey = updatedTx.merchant.ifBlank { updatedTx.bankName },
+                correctedCategory = effectiveCategory,
+                rejected = false,
+                preferredTitle = updatedTx.merchant.takeIf { it.isNotBlank() && !it.equals(updatedTx.bankName, ignoreCase = true) }
             )
         } catch (_: Exception) {}
         try {
@@ -740,6 +902,10 @@ object BankSyncManager {
         dismissIncomingNotification(context, tx)
         try {
             com.example.learning.AdaptiveLearningEngine.learnFromTransactionRejection(context, tx)
+            com.example.service.ai.OnDeviceMessageSlmEngine.recordUserFeedback(
+                merchantOrKey = tx.merchant.ifBlank { tx.originalText.take(40) },
+                rejected = true
+            )
         } catch (_: Exception) {}
         try {
             com.example.audit.UserActionAuditLogger.logMessageRejected(context, tx)
@@ -844,6 +1010,7 @@ object BankSyncManager {
         val customCatNameToUse = learnedRule?.learnedCustomCategoryName ?: ""
         val tagsToUse = learnedRule?.learnedTags ?: ""
         val isCc = tx.isCreditCardRecord()
+        val isGenuineDebitCard = !isCc && isGenuineDebitCardTransaction(tx)
         val originalPayeeForNotes = rawCounterparty.ifBlank {
             if (!txMerchantWasEditedByUser) tx.merchant else ""
         }
@@ -862,7 +1029,7 @@ object BankSyncManager {
             dueDateDay = txDay,
             dueDate = tx.timestamp,
             isPaid = true,
-            isPaidViaDebitCard = !isCc,
+            isPaidViaDebitCard = isGenuineDebitCard,
             isPaidViaCreditCard = isCc,
             paidDateTimestamp = tx.timestamp,
             paidDate = tx.timestamp,
@@ -877,6 +1044,31 @@ object BankSyncManager {
         } else {
             "✓ Expense of ₹${"%,.0f".format(tx.amount)} added to $categoryToUse."
         }
+    }
+
+    private fun isGenuineDebitCardTransaction(tx: BankTransactionRecord): Boolean {
+        if (tx.type.equals("CREDIT", ignoreCase = true)) return false
+        if (tx.category.equals(DebitCategory.PEER_TRANSFER.name, ignoreCase = true) ||
+            tx.classification.equals("Peer Transfer", ignoreCase = true) ||
+            tx.classification.equals("Peer", ignoreCase = true) ||
+            tx.classification.equals("UPI", ignoreCase = true)
+        ) {
+            return false
+        }
+        if (com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.isRepeatedPersonSenderTitle(tx.bankName)) {
+            return false
+        }
+        val strippedText = tx.originalText.replace(
+            Regex("""(?is)(?:not\s+you\?|if\s+not\s+done|if\s+not\s+authorized|to\s+block|call\s+to\s+block|block\s+(?:your\s+)?(?:card|debit\s+card|upi)|report\s+fraud|dispute\s+this|sms\s+block|send\s+sms).*$"""),
+            " "
+        )
+        val hasAccountRail = Regex("""(?i)\b(?:upi|imps|neft|rtgs|nach|ecs|autopay|mandate|salary|(?:sent|paid|debited|transferred)\b[^.]{0,40}\bfrom\s+(?:your\s+)?(?:[a-z]+\s+){0,2}(?:a/?c|acct|account)|(?:a/?c|acct|account)\s*(?:no\.?|ending|xx+|\*+|x+|-|\d{3,4}))\b""")
+            .containsMatchIn(strippedText)
+        if (hasAccountRail) return false
+        val hasExplicitCardSpend = Regex("""(?i)\b(?:debit\s*card\s*(?:xx|\*+|x+|ending|no\.?|\d{4})?\s*(?:used|spent|charged|swiped|debited|txn|purchase|at)|spent\s+on\s+(?:your\s+)?debit\s*card|dc\s*(?:xx|\*+|no\.?|\d{4})\s*(?:used|spent|charged|swiped|debited|at)|pos\s*(?:purchase|debit|txn)|atm\s*(?:card|withdrawal|w/d|wdl|cash)|swiped\s+(?:your\s+)?(?:debit\s+)?card)\b""")
+            .containsMatchIn(strippedText)
+        val isKnownBank = com.example.ui.analytics.AnalyticsAccountIntelligenceEngine.isKnownBankIssuer(tx.bankName)
+        return hasExplicitCardSpend || (tx.classification.equals("Debit Card", ignoreCase = true) && isKnownBank)
     }
 
     private suspend fun createIncomeFromApprovedTx(
@@ -1024,13 +1216,13 @@ object BankSyncManager {
             val uid = cloudUser.userId
 
             // 1. Check by exact cloudId / document ID (user-scoped + legacy)
-            val userDoc = firestore.collection("users").document(uid)
-                .collection("expenses").document(cloudId).get().await()
+            val userDoc = firestore.collection(FirestoreCollections.USERS).document(uid)
+                .collection(FirestoreCollections.EXPENSES).document(cloudId).get().await()
             if (userDoc.exists()) {
                 android.util.Log.d("BankSyncManager", "Idempotency check: Expense with cloudId $cloudId already exists for user.")
                 return true
             }
-            val docRef = firestore.collection("expenses").document(cloudId).get().await()
+            val docRef = firestore.collection(FirestoreCollections.EXPENSES).document(cloudId).get().await()
             if (docRef.exists()) {
                 android.util.Log.d("BankSyncManager", "Idempotency check: Expense with cloudId $cloudId already exists.")
                 return true
@@ -1038,7 +1230,7 @@ object BankSyncManager {
 
             // 2. Check by reference number if present
             if (referenceNumber.isNotBlank()) {
-                val refQuery = firestore.collection("expenses")
+                val refQuery = firestore.collection(FirestoreCollections.EXPENSES)
                     .whereEqualTo("userId", uid)
                     .whereEqualTo("referenceNumber", referenceNumber)
                     .limit(1)
@@ -1049,7 +1241,7 @@ object BankSyncManager {
                     return true
                 }
                 if (cleanPhone.isNotBlank()) {
-                    val refPhoneQuery = firestore.collection("expenses")
+                    val refPhoneQuery = firestore.collection(FirestoreCollections.EXPENSES)
                         .whereEqualTo("userPhone", cleanPhone)
                         .whereEqualTo("referenceNumber", referenceNumber)
                         .limit(1)
@@ -1062,7 +1254,7 @@ object BankSyncManager {
             // 3. Check by amount and timestamp proximity (within 60 seconds tolerance for same amount)
             val startWindow = timestamp - 60000L
             val endWindow = timestamp + 60000L
-            val querySnapshot = firestore.collection("expenses")
+            val querySnapshot = firestore.collection(FirestoreCollections.EXPENSES)
                 .whereEqualTo("userId", uid)
                 .whereEqualTo("amount", amount)
                 .whereGreaterThanOrEqualTo("timestamp", startWindow)

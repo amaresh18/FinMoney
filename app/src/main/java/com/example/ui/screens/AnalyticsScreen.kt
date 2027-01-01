@@ -38,6 +38,8 @@ import com.example.data.model.SalaryRecord
 import com.example.data.model.getTagList
 import com.example.data.model.getDisplayTitle
 import com.example.ui.FinMoneyViewModel
+import com.example.ui.analytics.AnalyticsAccountIntelligenceEngine
+import com.example.ui.analytics.AnalyticsAccountsAndP2pSectionCard
 import com.example.ui.analytics.AnalyticsExecutiveHeroCard
 import com.example.ui.analytics.AnalyticsExecutiveInsightsGrid
 import com.example.ui.analytics.AnalyticsMetricsEngine
@@ -52,7 +54,8 @@ import kotlin.math.abs
 @Composable
 fun AnalyticsScreen(
     viewModel: FinMoneyViewModel,
-    onBackToDashboard: () -> Unit
+    onBackToDashboard: () -> Unit,
+    onOpenInstrumentTransaction: ((com.example.ui.analytics.InstrumentTxItem) -> Unit)? = null
 ) {
     val month by viewModel.analyticsMonth.collectAsStateWithLifecycle()
     val year by viewModel.analyticsYear.collectAsStateWithLifecycle()
@@ -67,14 +70,20 @@ fun AnalyticsScreen(
     val selectedEndDay by viewModel.analyticsSelectedEndDay.collectAsStateWithLifecycle()
     val analyticsCustomDateRange by viewModel.analyticsCustomDateRange.collectAsStateWithLifecycle()
     val reconciliation by viewModel.analyticsReconciliation.collectAsStateWithLifecycle()
+    val bankTransactions by viewModel.bankTransactions.collectAsStateWithLifecycle()
+    val analyticsPeriodDebits by viewModel.analyticsDebits.collectAsStateWithLifecycle()
+    val activeUserProfile by viewModel.userProfile.collectAsStateWithLifecycle()
 
-    val startingBankBalance = remember(reconciliation) {
+    val bankBalances = remember(reconciliation) {
         val recon = reconciliation
         if (recon != null && recon.bankBalancesJson.isNotBlank() && recon.bankBalancesJson != "[]") {
-            com.example.data.repository.FinMoneyRepository.parseBankBalances(recon.bankBalancesJson).sumOf { it.startingBalance }
+            com.example.data.repository.FinMoneyRepository.parseBankBalances(recon.bankBalancesJson)
         } else {
-            0.0
+            emptyList()
         }
+    }
+    val startingBankBalance = remember(bankBalances) {
+        bankBalances.sumOf { it.startingBalance }
     }
 
     val monthName = FinMoneyViewModel.getMonthName(month)
@@ -93,6 +102,7 @@ fun AnalyticsScreen(
     var pendingCustomCategoryRowId by remember { mutableStateOf<String?>(null) }
     val customCategories by viewModel.customCategories.collectAsStateWithLifecycle()
     val customExpenseTags by viewModel.customExpenseTags.collectAsStateWithLifecycle()
+    val learnedRules by viewModel.learnedRules.collectAsStateWithLifecycle()
 
     val currentMonthDebits = remember(allDebits, month, year) {
         allDebits.filter { it.month == month && it.year == year }
@@ -133,7 +143,42 @@ fun AnalyticsScreen(
         summary.categoryBreakdown.maxByOrNull { it.totalAmount }
     }
 
+    val excludedInstrumentKeys by viewModel.excludedInstrumentKeys.collectAsStateWithLifecycle()
+    val allKnownInstrumentsOverview by viewModel.allKnownInstrumentsOverview.collectAsStateWithLifecycle()
+
+    val accountsAndP2pOverview = remember(
+        bankTransactions,
+        analyticsPeriodDebits,
+        summary.incomeSources,
+        bankBalances,
+        month,
+        year,
+        analyticsCustomDateRange,
+        selectedSpecificDay,
+        selectedStartDay,
+        selectedEndDay,
+        activeUserProfile,
+        excludedInstrumentKeys
+    ) {
+        AnalyticsAccountIntelligenceEngine.analyze(
+            bankTransactions = bankTransactions,
+            periodDebits = analyticsPeriodDebits,
+            incomeSources = summary.incomeSources,
+            bankBalances = bankBalances,
+            month = month,
+            year = year,
+            customDateRange = analyticsCustomDateRange,
+            selectedDay = selectedSpecificDay,
+            selectedStartDay = selectedStartDay,
+            selectedEndDay = selectedEndDay,
+            userDisplayName = activeUserProfile?.name.orEmpty(),
+            userPhoneDigits = activeUserProfile?.phoneNumber.orEmpty(),
+            excludedInstrumentKeys = excludedInstrumentKeys
+        )
+    }
+
     val showCashFlow = selectedSection == AnalyticsSectionFilter.ALL || selectedSection == AnalyticsSectionFilter.CASH_FLOW
+    val showAccountsAndP2p = selectedSection == AnalyticsSectionFilter.ALL || selectedSection == AnalyticsSectionFilter.ACCOUNTS
     val showCalendar = selectedSection == AnalyticsSectionFilter.ALL || selectedSection == AnalyticsSectionFilter.CALENDAR
     val showCategories = selectedSection == AnalyticsSectionFilter.ALL || selectedSection == AnalyticsSectionFilter.CATEGORIES
 
@@ -232,6 +277,33 @@ fun AnalyticsScreen(
             }
         }
 
+        // 3B. Intelligent Cards, Bank Accounts & P2P Transfers Section
+        if (showAccountsAndP2p) {
+            item(key = "analytics_accounts_and_p2p") {
+                AnalyticsSectionContainer {
+                    AnalyticsAccountsAndP2pSectionCard(
+                        overview = accountsAndP2pOverview,
+                        currencySymbol = currencySymbol,
+                        isPrivacyVisible = isFinancialSafetyVisible,
+                        pickerOverview = allKnownInstrumentsOverview,
+                        onReassignTransaction = { txItem, type, name, last4 ->
+                            viewModel.reassignInstrumentTxItem(txItem, type, name, last4)
+                        },
+                        onSaveStartingBalance = { type, key, name, last4, startingBalance ->
+                            viewModel.saveEntityStartingBalance(type, key, name, last4, startingBalance, month, year)
+                        },
+                        onRenameOrReclassifyEntity = { oldType, oldName, oldLast4, newType, newName, newLast4, affected ->
+                            viewModel.renameOrReclassifyInstrument(oldType, oldName, oldLast4, newType, newName, newLast4, affected)
+                        },
+                        onRemoveEntity = { type, name, last4 ->
+                            viewModel.removeInstrumentEntity(type, name, last4)
+                        },
+                        onOpenTransaction = onOpenInstrumentTransaction
+                    )
+                }
+            }
+        }
+
         // 4. Daily Budget P&L Calendar Section (Preserved 100%)
         if (showCalendar) {
             item(key = "analytics_budget_calendar") {
@@ -244,6 +316,8 @@ fun AnalyticsScreen(
                         isPrivacyVisible = isFinancialSafetyVisible,
                         debits = allDebits,
                         incomeSources = summary.incomeSources,
+                        customCategories = customCategories,
+                        customExpenseTags = customExpenseTags,
                         monthlyBudgetPreference = summary.totalIncome,
                         onSelectDate = { m, y, d -> viewModel.setAnalyticsMonthYear(m, y, d) },
                         onPreviousMonth = { viewModel.previousAnalyticsMonth() },
@@ -436,6 +510,7 @@ fun AnalyticsScreen(
             customCategories = customCategories,
             customExpenseTags = customExpenseTags,
             allHistoricalDebits = allDebits,
+            learnedRules = learnedRules,
             editingDebit = item,
             onSaveCustomExpenseTag = { name, icon, color ->
                 viewModel.addCustomExpenseTag(name, icon, color)
@@ -776,7 +851,11 @@ fun CategoryDrillDownDialog(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             CategoryIconBadge(
-                                categoryKey = categorySummary.categoryName,
+                                categoryKey = if (categorySummary.categoryKey.startsWith(com.example.ui.components.CUSTOM_CATEGORY_FILTER_PREFIX, ignoreCase = true)) {
+                                    categorySummary.categoryName
+                                } else {
+                                    categorySummary.categoryKey.ifBlank { categorySummary.categoryName }
+                                },
                                 storedIconName = categorySummaryStoredIcon(categorySummary),
                                 customColor = customCategoryTint(categorySummary.colorHex)
                             )

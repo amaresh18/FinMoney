@@ -89,7 +89,8 @@ data class IncomeSource(
     val isRecurring: Boolean = false,
     val receivedDateTimestamp: Long? = null,
     val sourceMonth: Int = 0,
-    val sourceYear: Int = 0
+    val sourceYear: Int = 0,
+    val instrumentTag: String? = null
 )
 
 data class CustomDateRange(

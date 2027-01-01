@@ -171,7 +171,7 @@ object StatementImportManager {
                     dueDateDay = tx.day,
                     dueDate = tx.timestamp,
                     isPaid = true,
-                    isPaidViaDebitCard = true,
+                    isPaidViaDebitCard = Regex("""(?i)\b(?:debit\s*card|pos\s*(?:purchase|debit|txn)?|atm\s*(?:w/d|wdl|withdrawal|cash)|card\s*(?:purchase|spend|xx|\*\*))\b""").containsMatchIn(tx.rawLine),
                     isPaidViaCreditCard = false,
                     paidDateTimestamp = tx.timestamp,
                     paidDate = tx.timestamp,

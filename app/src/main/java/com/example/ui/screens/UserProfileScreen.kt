@@ -1,11 +1,9 @@
 package com.example.ui.screens
 
-import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -37,11 +35,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.gmail.GmailSyncViewModel
 import com.example.service.BankSyncManager
 import com.example.ui.FinMoneyViewModel
-import com.example.ui.screens.merchant247.GmailOneTapConsentBannerCard
 import com.example.data.model.CustomCategory
 import com.example.ui.components.AddCustomCategoryDialog
 import com.example.ui.components.IndCard
@@ -63,22 +58,13 @@ fun UserProfileScreen(
     viewModel: FinMoneyViewModel,
     onBack: () -> Unit = {},
     /** When true, shows back + "Profile & Settings" + top Sign Out (standalone). Main tab uses false. */
-    showShellHeader: Boolean = true,
-    gmailViewModel: GmailSyncViewModel = viewModel(
-        factory = GmailSyncViewModel.Factory(LocalContext.current.applicationContext as Application)
-    )
+    showShellHeader: Boolean = true
 ) {
     if (showShellHeader) {
         BackHandler { onBack() }
     }
 
     val context = LocalContext.current
-    val gmailState by gmailViewModel.uiState.collectAsStateWithLifecycle()
-    val gmailConsentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        gmailViewModel.handleAuthorizationResult(context, result.resultCode, result.data)
-    }
     val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
     val firebaseUser = remember {
         try {
@@ -161,11 +147,16 @@ fun UserProfileScreen(
     }
 
     var showSignOutDialog by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
+    var isDeletingAccount by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
     var showPhoneVerifyDialog by remember { mutableStateOf(false) }
     var showManageCustomCategoriesDialog by remember { mutableStateOf(false) }
     var editingCustomCategory by remember { mutableStateOf<CustomCategory?>(null) }
     val customCategories by viewModel.customCategories.collectAsStateWithLifecycle()
+    val backendOriginUrl = remember {
+        com.example.merchant247.Merchant247Config.fromBuildConfig().originUrl
+    }
 
     Scaffold(
         containerColor = IndBackground,
@@ -176,61 +167,76 @@ fun UserProfileScreen(
                     shadowElevation = 2.dp,
                     border = BorderStroke(1.dp, IndBorderSubtle)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
                     ) {
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 840.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            IconButton(
-                                onClick = onBack,
-                                modifier = Modifier.testTag("profile_back_button")
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back",
-                                    tint = IndNavyHeader
+                                IconButton(
+                                    onClick = onBack,
+                                    modifier = Modifier.testTag("profile_back_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Back",
+                                        tint = IndNavyHeader
+                                    )
+                                }
+                                com.example.ui.components.BrandLogo(
+                                    name = "FinMoney",
+                                    badgeSize = 28.dp
+                                )
+                                Text(
+                                    text = "Profile & Settings",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = IndNavyHeader,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                 )
                             }
-                            com.example.ui.components.BrandLogo(
-                                name = "FinMoney",
-                                badgeSize = 28.dp
-                            )
-                            Text(
-                                text = "Profile & Settings",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = IndNavyHeader
-                            )
-                        }
 
-                        TextButton(
-                            onClick = { showSignOutDialog = true },
-                            modifier = Modifier.testTag("top_sign_out_button")
-                        ) {
-                            Text(
-                                text = "Sign Out",
-                                fontWeight = FontWeight.Bold,
-                                color = IndRed,
-                                fontSize = 13.sp
-                            )
+                            TextButton(
+                                onClick = { showSignOutDialog = true },
+                                modifier = Modifier.testTag("top_sign_out_button")
+                            ) {
+                                Text(
+                                    text = "Sign Out",
+                                    fontWeight = FontWeight.Bold,
+                                    color = IndRed,
+                                    fontSize = 13.sp,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
             }
         }
     ) { padding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp)
+                .padding(padding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 840.dp)
+                .fillMaxWidth()
+                .padding(horizontal = AppTheme.dimensions.screenHorizontal)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -644,24 +650,6 @@ fun UserProfileScreen(
                 }
             }
 
-            // Optional Read-Only Gmail Credit Card Statement Sync
-            GmailOneTapConsentBannerCard(
-                gmailState = gmailState,
-                onConnectOneTap = {
-                    gmailViewModel.requestOneTapGmailConsentAndSync(context) { sender ->
-                        gmailConsentLauncher.launch(IntentSenderRequest.Builder(sender).build())
-                    }
-                },
-                onSyncNow = {
-                    gmailViewModel.requestOneTapGmailConsentAndSync(context) { sender ->
-                        gmailConsentLauncher.launch(IntentSenderRequest.Builder(sender).build())
-                    }
-                },
-                onDisconnect = { gmailViewModel.disconnectGmail() },
-                onDismissAlert = { gmailViewModel.clearAlerts() },
-                modifier = Modifier.testTag("profile_gmail_statement_sync_section")
-            )
-
             // Daily System Reminders Card
             var is1030PmReminderEnabled by remember {
                 mutableStateOf(com.example.util.FinMoneyPrefs.isDailyReminderEnabled(context))
@@ -693,76 +681,28 @@ fun UserProfileScreen(
                 }
             }
 
-            IndCard(modifier = Modifier.fillMaxWidth().testTag("profile_google_youtube_hub_card")) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ProfileSectionTitle(
-                        title = "Google & YouTube Hub",
-                        subtitle = "Tutorials, Google Play reviews & community guides",
-                        icon = Icons.Filled.PlayCircleFilled
-                    )
-
-                    ProfileSettingsNavRow(
-                        title = "Watch YouTube Video Tutorials",
-                        subtitle = "Learn SMS auto-sync, Kubera AI & Khaata debt tracker",
-                        titleColor = IndNavyHeader,
-                        icon = Icons.Filled.OndemandVideo,
-                        iconTint = Color(0xFFFF0000),
-                        onClick = {
-                            try {
-                                val ytIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=FinMoney+App+Tutorials")).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(ytIntent)
-                            } catch (_: Exception) {
-                                android.widget.Toast.makeText(context, "Opening YouTube channel...", android.widget.Toast.LENGTH_SHORT).show()
+            IndCard(modifier = Modifier.fillMaxWidth().testTag("profile_rate_app_card")) {
+                ProfileSettingsNavRow(
+                    title = "Rate FinMoney on Google Play",
+                    subtitle = "Package: com.aistudio.finmoney.vqpz",
+                    titleColor = IndNavyHeader,
+                    icon = Icons.Filled.Star,
+                    iconTint = Color(0xFFFBBC04),
+                    onClick = {
+                        try {
+                            val playStoreIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.aistudio.finmoney.vqpz")).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
-                        },
-                        testTag = "open_youtube_tutorials_button"
-                    )
-
-                    HorizontalDivider(color = IndBorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
-
-                    ProfileSettingsNavRow(
-                        title = "Rate FinMoney on Google Play",
-                        subtitle = "Package: com.aistudio.finmoney.vqpz",
-                        titleColor = IndNavyHeader,
-                        icon = Icons.Filled.Star,
-                        iconTint = Color(0xFFFBBC04),
-                        onClick = {
-                            try {
-                                val playStoreIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.aistudio.finmoney.vqpz")).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(playStoreIntent)
-                            } catch (_: Exception) {
-                                val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=com.aistudio.finmoney.vqpz")).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(webIntent)
+                            context.startActivity(playStoreIntent)
+                        } catch (_: Exception) {
+                            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=com.aistudio.finmoney.vqpz")).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
-                        },
-                        testTag = "rate_google_play_button"
-                    )
-
-                    HorizontalDivider(color = IndBorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
-
-                    ProfileSettingsNavRow(
-                        title = "Search FinMoney on Google",
-                        subtitle = "Official updates, FAQs & user community",
-                        titleColor = IndNavyHeader,
-                        icon = Icons.Filled.Search,
-                        iconTint = IndBlue,
-                        onClick = {
-                            try {
-                                val googleIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=FinMoney+App+com.aistudio.finmoney.vqpz")).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(googleIntent)
-                            } catch (_: Exception) {}
-                        },
-                        testTag = "search_google_app_button"
-                    )
-                }
+                            context.startActivity(webIntent)
+                        }
+                    },
+                    testTag = "rate_google_play_button"
+                )
             }
 
             IndCard(modifier = Modifier.fillMaxWidth()) {
@@ -828,6 +768,38 @@ fun UserProfileScreen(
 
                     HorizontalDivider(color = IndBorderSubtle, modifier = Modifier.padding(vertical = 8.dp))
 
+                    if (!backendOriginUrl.isNullOrBlank()) {
+                        ProfileSettingsNavRow(
+                            title = "Privacy Policy & Terms",
+                            subtitle = "View how FinMoney protects your financial data",
+                            titleColor = IndNavyHeader,
+                            icon = Icons.Filled.Policy,
+                            iconTint = IndBlue,
+                            onClick = {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("$backendOriginUrl/legal/privacy")).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            },
+                            testTag = "privacy_policy_link_button"
+                        )
+                        ProfileSettingsNavRow(
+                            title = "Support & Disclosures",
+                            subtitle = "Regulated partner disclosures and contact support",
+                            titleColor = IndNavyHeader,
+                            icon = Icons.Filled.SupportAgent,
+                            iconTint = IndBlue,
+                            onClick = {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("$backendOriginUrl/legal/support")).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            },
+                            testTag = "support_link_button"
+                        )
+                        HorizontalDivider(color = IndBorderSubtle, modifier = Modifier.padding(vertical = 8.dp))
+                    }
+
                     ProfileSettingsNavRow(
                         title = "Reset local budget data",
                         subtitle = "Re-seed October 2026 starter template",
@@ -835,6 +807,16 @@ fun UserProfileScreen(
                         icon = Icons.Filled.RestartAlt,
                         iconTint = IndRed,
                         onClick = { showResetDialog = true }
+                    )
+
+                    ProfileSettingsNavRow(
+                        title = "Delete Account & Cloud Data",
+                        subtitle = "Permanently remove your profile, synced data, and login",
+                        titleColor = IndRed,
+                        icon = Icons.Filled.DeleteForever,
+                        iconTint = IndRed,
+                        onClick = { showDeleteAccountDialog = true },
+                        testTag = "delete_account_button"
                     )
                 }
             }
@@ -854,6 +836,7 @@ fun UserProfileScreen(
             }
 
             Spacer(modifier = Modifier.height(28.dp))
+        }
         }
     }
 
@@ -877,6 +860,54 @@ fun UserProfileScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showSignOutDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Delete Account Confirmation Dialog (App Store & Play Store Mandatory Flow)
+    if (showDeleteAccountDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingAccount) showDeleteAccountDialog = false },
+            title = { Text("Delete Account & Data?", fontWeight = FontWeight.Bold, color = IndRed) },
+            text = {
+                Text(
+                    "This permanently deletes your FinMoney login, synced cloud ledgers, and local expenses on this device. This action cannot be undone."
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isDeletingAccount,
+                    onClick = {
+                        isDeletingAccount = true
+                        viewModel.deleteAccountAndSignOut { result ->
+                            isDeletingAccount = false
+                            showDeleteAccountDialog = false
+                            result.onSuccess {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Your FinMoney account and data have been deleted.",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                                onBack()
+                            }.onFailure { err ->
+                                android.widget.Toast.makeText(
+                                    context,
+                                    err.message ?: "Unable to complete deletion. Please sign in and retry.",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = IndRed),
+                    modifier = Modifier.testTag("confirm_delete_account_button")
+                ) {
+                    Text(if (isDeletingAccount) "Deleting..." else "Delete Permanently", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !isDeletingAccount, onClick = { showDeleteAccountDialog = false }) {
                     Text("Cancel")
                 }
             }

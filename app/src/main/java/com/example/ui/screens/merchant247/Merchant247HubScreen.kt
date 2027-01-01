@@ -12,10 +12,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -101,6 +104,7 @@ import com.example.merchant247.Merchant247ViewModel
 import com.example.merchant247.PrefetchedBillItem
 import com.example.merchant247.SavedBillerBrand
 import com.example.merchant247.SavedBillerRecord
+import com.example.ui.components.AutoSizeAmountText
 import com.example.ui.components.SleekTransactionCardShell
 import com.example.ui.components.SleekTransactionIconDisc
 import com.example.ui.components.SleekTransactionSectionHeader
@@ -377,6 +381,9 @@ fun Merchant247HubScreen(
                     onDismissAlert = { viewModel.clearAlerts() },
                     onLoadMoreBillers = { query -> viewModel.loadMoreBbpsBillers(search = query) },
                     onChangeBiller = { viewModel.clearSelectedBbpsBiller() },
+                    onSwitchToBiller = { target, mobile, currentParams ->
+                        viewModel.switchToBbpsBillerPreservingInputs(target, mobile, currentParams)
+                    },
                     savedBillerIds = savedBillerIds
                 )
             }
@@ -523,11 +530,14 @@ fun Merchant247HubScreen(
                 .background(
                     color = HubSheetCanvas,
                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-                )
+                ),
+            contentAlignment = Alignment.TopCenter
         ) {
             LazyColumn(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .widthIn(max = 840.dp)
+                    .fillMaxWidth()
+                    .fillMaxHeight()
                     .testTag("m247_hub_list"),
                 contentPadding = PaddingValues(top = 14.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1201,7 +1211,13 @@ private fun FinMoneyPayTopBar(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
+            .statusBarsPadding(),
+        contentAlignment = Alignment.Center
+    ) {
+    Box(
+        modifier = Modifier
+            .widthIn(max = 840.dp)
+            .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
         if (onBack != null) {
@@ -1275,6 +1291,7 @@ private fun FinMoneyPayTopBar(
                 )
             }
         }
+    }
     }
 }
 
@@ -2168,26 +2185,6 @@ internal fun Merchant247TransactionCard(
         Merchant247TxStatus.UNKNOWN -> SleekTxStatusTone.NEUTRAL
     }
 
-    val (leadingIcon, leadingTint) = remember(record.serviceType, record.title) {
-        val lower = record.title.lowercase(Locale.US)
-        when {
-            lower.contains("gas") || lower.contains("electric") || lower.contains("power") ->
-                Icons.Default.Bolt to Color(0xFFF59E0B)
-            lower.contains("fastag") || lower.contains("toll") ->
-                Icons.Default.DirectionsCar to Color(0xFF10B981)
-            lower.contains("credit") || lower.contains("card") ->
-                Icons.Default.CreditCard to Color(0xFF4F46E5)
-            record.serviceType == Merchant247ServiceType.MOBILE_RECHARGE || lower.contains("mobile") || lower.contains("recharge") || lower.contains("dth") ->
-                Icons.Default.PhoneAndroid to Color(0xFF9333EA)
-            record.serviceType == Merchant247ServiceType.CIBIL_REPORT ->
-                Icons.Default.VerifiedUser to Color(0xFF0D9488)
-            record.serviceType == Merchant247ServiceType.HIGH_COMMISSION_BBPS ->
-                Icons.Default.SwapHoriz to Color(0xFF2563EB)
-            else ->
-                Icons.AutoMirrored.Filled.ReceiptLong to Color(0xFF4F46E5)
-        }
-    }
-
     SleekTransactionCardShell(
         modifier = Modifier.testTag("m247_tx_${record.id}"),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp)
@@ -2196,60 +2193,63 @@ internal fun Merchant247TransactionCard(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val maxAmountWidth = (maxWidth * 0.42f).coerceAtLeast(88.dp)
                 Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Merchant247BillerLogoBadge(
-                        billerName = record.title,
-                        categoryLabel = record.serviceType.title,
-                        size = 44.dp
-                    )
-                    Column(
+                    Row(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            text = record.title,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = SleekTxTokens.TitleInk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        Merchant247BillerLogoBadge(
+                            billerName = record.title,
+                            categoryLabel = record.serviceType.title,
+                            size = 44.dp
                         )
-                        Text(
-                            text = record.subtitle.ifBlank { record.partnerReference.ifBlank { record.transactionId } },
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SleekTxTokens.SubtitleSlate,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = record.title,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SleekTxTokens.TitleInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = record.subtitle.ifBlank { record.partnerReference.ifBlank { record.transactionId } },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SleekTxTokens.SubtitleSlate,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.widthIn(max = maxAmountWidth)
+                    ) {
+                        AutoSizeAmountText(
+                            text = String.format(Locale.US, "₹%.2f", record.amount),
+                            color = SleekTxTokens.ExpenseAmountInk,
+                            baseFontSize = 15.5.sp,
+                            minFontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        SleekTransactionStatusPill(
+                            label = record.status.label,
+                            tone = statusTone
                         )
                     }
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Text(
-                        text = String.format(Locale.US, "₹%.2f", record.amount),
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = SleekTxTokens.ExpenseAmountInk,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    SleekTransactionStatusPill(
-                        label = record.status.label,
-                        tone = statusTone
-                    )
                 }
             }
 

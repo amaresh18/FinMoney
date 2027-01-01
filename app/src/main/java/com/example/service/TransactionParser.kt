@@ -203,6 +203,14 @@ Return ONLY a valid JSON object matching the schema below. Do not include markdo
     private val FINANCIAL_VERBS = mapOf(
         "debited" to BankTxType.DEBIT,
         "debit" to BankTxType.DEBIT,
+        "deducted" to BankTxType.DEBIT,
+        "utilized" to BankTxType.DEBIT,
+        "utilised" to BankTxType.DEBIT,
+        "swiped" to BankTxType.DEBIT,
+        "billed" to BankTxType.DEBIT,
+        "nach" to BankTxType.DEBIT,
+        "ecs" to BankTxType.DEBIT,
+        "settled" to BankTxType.DEBIT,
         "spent" to BankTxType.DEBIT,
         "paid" to BankTxType.DEBIT,
         "sent" to BankTxType.DEBIT,
@@ -388,45 +396,73 @@ Return ONLY a valid JSON object matching the schema below. Do not include markdo
             }
         }
 
-        // 5. Promotional Offers, Cashback Hooks & Shopping Discounts
-        if (lower.contains("scratch card") || lower.contains("tap to claim") ||
+        // 5. Promotional Offers, Cashback Hooks, Rewards, EMI Ads & Shopping Discounts
+        val promoBaitRegex = Regex(
+            """flat\s+(?:\d+\s*%|(?:rs\.?|₹|inr)\s*[\d,]+)|\b\d+\s*%\s*(?:off|discount|cashback|back)\b|\b(?:up\s*to|upto)\s*(?:rs\.?|₹|inr)\s*[\d,]+|\b(?:get|win|earn|save|grab|enjoy|unlock|worth)\s+(?:flat\s+|up\s*to\s+|upto\s+)?(?:rs\.?|₹|inr)\s*[\d,]+|\b(?:starting\s+(?:at|from|@)|just|only)\s*(?:rs\.?|₹|inr)\s*[\d,]+|\b(?:apply|avail|grab|claim|shop|book|order|buy|invest|subscribe|activate|upgrade|unlock)\s+now\b|\b(?:know\s+more|check\s+eligibility|eligible\s+for|pre[- ]?qualified|prequalified|congratulations|congrats|t\s*&\s*c\s*(?:apply)?|valid\s+till|offer\s+valid|expires\s+(?:today|tonight|soon)|ending\s+soon|flash\s+sale|sale\s+is\s+live|weekend\s+deal|deal\s+of\s+the\s+day|reward\s+points?|bonus\s+points?|supercoins?|gift\s+(?:card|voucher)|promo\s+code|use\s+promo|no[\s-]?cost\s+emi|convert\s+to\s+emi|flexipay|smartemi|zero\s+markup|lounge\s+access|free\s+delivery|complimentary|welcome\s+benefit|when\s+you\s+spend|on\s+spends?\s+of|min(?:imum)?\s+(?:spend|order|txn)|credited\s+in\s+\d+\s*min|credited\s+instantly|wallet\s+bonus|off\s+on\s+(?:your|dining|bills|flights|hotels|shopping|first)|instant\s+discount|extra\s+off|assured\s+cashback|cashback\s+up\s*to|cashback\s+upto|exclusive\s+for\s+you|just\s+for\s+you|only\s+for\s+you|waiting\s+for\s+you|unclaimed|bumper|jackpot|refer\s+friends?|invite\s+friends?|new\s+fund\s+offer|fd\s+rate|%\s*p\.a\.?|webinar|survey|download\s+app)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        val hasPromoPhrase = lower.contains("scratch card") || lower.contains("tap to claim") ||
             lower.contains("win up to") || lower.contains("won a scratch") ||
             lower.contains("claim your") || lower.contains("cashback on your next") ||
             lower.contains("earn up to") || lower.contains("spin to win") ||
             lower.contains("refer and earn") || lower.contains("refer & earn") ||
             lower.contains("lucky draw") || lower.contains("earn cashback") ||
-            lower.contains("get cashback") || lower.contains("cashback offer") ||
-            lower.contains("cashback rewards") || lower.contains("rewards unlocked") ||
-            lower.contains("coupon code") || lower.contains("voucher inside") ||
-            lower.contains("use code") || lower.contains("flat 50% off") ||
-            lower.contains("flat 40% off") || lower.contains("flat 30% off") ||
-            lower.contains("flat 20% off") || lower.contains("flat 10% off") ||
+            lower.contains("get cashback") || lower.contains("win cashback") ||
+            lower.contains("cashback offer") || lower.contains("cashback rewards") ||
+            lower.contains("rewards unlocked") || lower.contains("coupon code") ||
+            lower.contains("voucher inside") || lower.contains("use code") ||
             lower.contains("save up to") || lower.contains("save upto") ||
             lower.contains("get up to") || lower.contains("discount of") ||
-            lower.contains("voucher of") || lower.contains("coupon of") ||
-            lower.contains("off on your") || lower.contains("deals starting") ||
-            lower.contains("hurry") || lower.contains("don't miss") ||
-            lower.contains("limited period offer") || lower.contains("limited time offer") ||
-            lower.contains("exclusive deal") || lower.contains("special offer") ||
-            lower.contains("festival sale") || lower.contains("mega sale") ||
-            lower.contains("stand a chance to win")) {
-            val isActualCashbackSettled = lower.contains("cashback credited") ||
-                lower.contains("cashback received") || lower.contains("cashback of inr") ||
-                lower.contains("cashback of rs") || lower.contains("cashback of ₹")
-            if (!isActualCashbackSettled) {
-                return "Matches scratch card/reward promotional pattern"
+            lower.contains("discount on") || lower.contains("voucher of") ||
+            lower.contains("coupon of") || lower.contains("off on your") ||
+            lower.contains("deals starting") || lower.contains("hurry") ||
+            lower.contains("don't miss") || lower.contains("miss out") ||
+            lower.contains("limited period") || lower.contains("limited time") ||
+            lower.contains("exclusive deal") || lower.contains("exclusive offer") ||
+            lower.contains("exciting offer") || lower.contains("amazing offer") ||
+            lower.contains("special offer") || lower.contains("festival sale") ||
+            lower.contains("festive offer") || lower.contains("festive sale") ||
+            lower.contains("mega sale") || lower.contains("stand a chance to win") ||
+            promoBaitRegex.containsMatchIn(lower)
+        if (hasPromoPhrase) {
+            val hasStrictSettledBankEvent = lower.contains("debited from a/c") ||
+                lower.contains("debited from account") ||
+                lower.contains("cashback credited to") ||
+                lower.contains("cashback received in") ||
+                lower.contains("cashback of inr") ||
+                lower.contains("cashback of rs") ||
+                lower.contains("cashback of ₹") ||
+                (lower.contains("refund") && (lower.contains("credited to your a/c") || lower.contains("credited to your account") || lower.contains("credited to a/c"))) ||
+                Regex("""\b(?:debited|deducted|spent|charged|withdrawn|swiped|utilized|utilised)\b.*?\b(?:a\/c|account|acct|xx\d{4}|\*\*\d{4}|card\s+(?:ending|xx|\*\*|\d{4}))\b""").containsMatchIn(lower) ||
+                Regex("""\b(?:a\/c|account|acct|xx\d{4}|\*\*\d{4}|card\s+(?:ending|xx|\*\*|\d{4}))\b.*?\b(?:debited|deducted|spent|charged|withdrawn|swiped|utilized|utilised)\b""").containsMatchIn(lower)
+            val isUnmistakablePromoBait = lower.contains("avail now") ||
+                lower.contains("grab now") || lower.contains("shop now") ||
+                lower.contains("book now") || lower.contains("order now") ||
+                lower.contains("use code") || lower.contains("coupon code") || lower.contains("promo code") ||
+                lower.contains("scratch card") || lower.contains("spin to win") ||
+                lower.contains("no cost emi") || lower.contains("no-cost emi") ||
+                lower.contains("flash sale") || lower.contains("sale is live") ||
+                lower.contains("when you spend") || lower.contains("on spends of") ||
+                lower.contains("min spend") || lower.contains("minimum spend") ||
+                Regex("""flat\s+(?:\d+\s*%|(?:rs\.?|₹|inr)\s*[\d,]+)""").containsMatchIn(lower)
+            if (isUnmistakablePromoBait || !hasStrictSettledBankEvent) {
+                return "Matches promotional/offer/reward marketing pattern"
             }
         }
 
         // 6. Loan Marketing, Credit Limit & Card Advertisements
         if (lower.contains("pre-approved") || lower.contains("preapproved") ||
+            lower.contains("pre-qualified") || lower.contains("prequalified") ||
             lower.contains("instant loan") || lower.contains("personal loan") ||
-            lower.contains("loan offer") || lower.contains("apply for loan") ||
-            lower.contains("apply for credit card") || lower.contains("eligible for loan") ||
-            lower.contains("credit line of") || lower.contains("instant cash up to") ||
-            lower.contains("credit limit increased") || lower.contains("limit increase to") ||
-            lower.contains("lifetime free credit card") || lower.contains("upgrade your card") ||
-            lower.contains("zero processing fee") || lower.contains("instant disbursement")) {
+            lower.contains("top-up loan") || lower.contains("loan offer") ||
+            lower.contains("loan approved") || lower.contains("instant approval") ||
+            lower.contains("apply for loan") || lower.contains("apply for credit card") ||
+            lower.contains("eligible for loan") || lower.contains("credit line of") ||
+            lower.contains("instant cash up to") || lower.contains("credit limit increased") ||
+            lower.contains("limit increase to") || lower.contains("limit increase up") ||
+            lower.contains("enhance your limit") || lower.contains("lifetime free credit card") ||
+            lower.contains("upgrade your card") || lower.contains("zero processing fee") ||
+            lower.contains("instant disbursement") || lower.contains("overdraft")) {
             val isActualLoanDisbursement = (lower.contains("loan disbursed") || lower.contains("disbursement of")) &&
                 (lower.contains("credited to") || lower.contains("credited in"))
             if (!isActualLoanDisbursement) {
@@ -502,7 +538,8 @@ Return ONLY a valid JSON object matching the schema below. Do not include markdo
 
         val hasExplicitVerb = NotificationTransactionGate.hasExplicitTransactionVerb(lower)
         val hasRefHint = lower.contains("utr") || lower.contains("txn id") || lower.contains("transaction id") ||
-            lower.contains("ref no") || lower.contains("reference no") || lower.contains("rrn")
+            lower.contains("ref no") || lower.contains("reference no") || lower.contains("rrn") ||
+            lower.contains("ref ")
 
         val hasBalanceOnlyHint = lower.contains("avl bal") || lower.contains("available bal") ||
             lower.contains("account balance") || lower.contains("balance in a/c") ||
@@ -512,8 +549,13 @@ Return ONLY a valid JSON object matching the schema below. Do not include markdo
                 lower.contains("₹") || lower.contains("r.s") || lower.contains("rupees") ||
                 lower.contains("usd") || lower.contains("$")
 
-        val isValid = (hasExplicitVerb && hasCurrency) ||
-            (hasRefHint && (hasCurrency || hasExplicitVerb)) ||
+        val hasAcctOrCardCue = lower.contains("a/c") || lower.contains("acct") ||
+            lower.contains("account") ||
+            Regex("""\bcard\s+(?:ending|xx|\*\*|\d{4})\b""").containsMatchIn(lower) ||
+            Regex("""(?:xx|\*\*|x)\d{4}\b""").containsMatchIn(lower)
+
+        val isValid = (hasExplicitVerb && (hasCurrency || hasAcctOrCardCue)) ||
+            (hasRefHint && (hasCurrency || hasExplicitVerb || hasAcctOrCardCue)) ||
             (hasBalanceOnlyHint && hasCurrency)
 
         return if (!isValid) "Non-financial message content" else null
@@ -544,10 +586,10 @@ Return ONLY a valid JSON object matching the schema below. Do not include markdo
             // 1. Explicit payment phrases: payment of Rs 500, paid Rs 300, order payment of ₹450
             Regex("""(?:payment|order payment)\s+(?:of|for|amounting to)?\s*(?:inr|rs\.?|₹|usd|\$)?\s*([\d,]+(?:\.\d{1,2})?)(?:\/\-|\/\=)?""", RegexOption.IGNORE_CASE),
             // 2. Action verbs followed by optional colon/hyphen/prepositions and amount:
-            // "credited:Rs. 15,000.00", "Paid ₹150 to Swiggy", "Debited by INR 450", "Received Rs 500 from Amit", "Sent Rs 200", etc.
-            Regex("""(?:debited|credited|paid|sent|spent|charged|withdrawn|transferred|transfer|withdrawal|done|received|recd|rec'd|added|deposited|refunded|refund|cashback)\s*(?:[:\-\s]\s*|(?:(?:by|with|for|of|to|from|is|was|has been)\s+)*)(?:inr|rs\.?|₹|usd|\$)?\s*([\d,]+(?:\.\d{1,2})?)(?:\/\-|\/\=)?""", RegexOption.IGNORE_CASE),
-            // 3. Amount with explicit currency followed by action verb: "Rs 500 debited", "₹150 paid", "INR 1,200 spent", "Rs. 500.00 credited"
-            Regex("""(?:inr|rs\.?|₹|usd|\$)\s*([\d,]+(?:\.\d{1,2})?)(?:\/\-|\/\=)?\s*(?:(?:is|was|has been|done|transferred|transfer|paid|debited|credited|spent|sent|charged|received|deposited|refunded)\s+)*(?:debited|credited|paid|spent|sent|charged|received|deposited|refunded)""", RegexOption.IGNORE_CASE),
+            // "credited:Rs. 15,000.00", "Paid ₹150 to Swiggy", "Debited by INR 450", "Deducted Rs 899", etc.
+            Regex("""(?:debited|deducted|utilized|utilised|used|swiped|billed|credited|paid|sent|spent|charged|withdrawn|transferred|transfer|withdrawal|done|received|recd|rec'd|added|deposited|refunded|refund|cashback)\s*(?:[:\-\s]\s*|(?:(?:by|with|for|of|to|from|at|on|is|was|has been)\s+)*)(?:inr|rs\.?|₹|usd|\$)?\s*([\d,]+(?:\.\d{1,2})?)(?:\/\-|\/\=)?""", RegexOption.IGNORE_CASE),
+            // 3. Amount with explicit currency followed by action verb: "Rs 500 debited", "₹150 paid", "INR 899 deducted"
+            Regex("""(?:inr|rs\.?|₹|usd|\$)\s*([\d,]+(?:\.\d{1,2})?)(?:\/\-|\/\=)?\s*(?:(?:is|was|has been|done|transferred|transfer|paid|debited|deducted|utilized|utilised|used|swiped|credited|spent|sent|charged|received|deposited|refunded)\s+)*(?:debited|deducted|utilized|utilised|swiped|billed|credited|paid|spent|sent|charged|received|deposited|refunded)""", RegexOption.IGNORE_CASE),
             // 4. Mandate / Autopay / ATM / SIP / UPI / Salary / Deposit / Refund
             Regex("""(?:autopay|mandate|sip|atm|upi|salary|deposit|refund)\s+(?:of|for|by)?\s*(?:inr|rs\.?|₹|usd|\$)?\s*([\d,]+(?:\.\d{1,2})?)(?:\/\-|\/\=)?""", RegexOption.IGNORE_CASE),
             // 5. UPI / IMPS / NEFT format: UPI/DR/1234/500.00 or UPI:Rs.500
@@ -602,8 +644,12 @@ Return ONLY a valid JSON object matching the schema below. Do not include markdo
         return lowerPrefix.contains("flat") || lowerPrefix.contains("up to") ||
             lowerPrefix.contains("upto") || lowerPrefix.contains("save") ||
             lowerPrefix.contains("discount") || lowerPrefix.contains("win") ||
-            lowerPrefix.contains("earn") || lowerPrefix.contains("voucher of") ||
-            lowerPrefix.contains("coupon of")
+            lowerPrefix.contains("earn") || lowerPrefix.contains("enjoy") ||
+            lowerPrefix.contains("get ") || lowerPrefix.contains("worth") ||
+            lowerPrefix.contains("starting") || lowerPrefix.contains("just ") ||
+            lowerPrefix.contains("bonus") || lowerPrefix.contains("reward") ||
+            lowerPrefix.contains("voucher of") || lowerPrefix.contains("coupon of") ||
+            lowerPrefix.contains("offer of") || lowerPrefix.contains("loan of")
     }
 
     private fun isBalanceOrLimitPrefix(lowerPrefix: String): Boolean {
@@ -630,8 +676,8 @@ Return ONLY a valid JSON object matching the schema below. Do not include markdo
         val normalizedText = text.replace("&nbsp;", " ").replace("\u00A0", " ")
 
         val balanceRegexes = listOf(
-            // 1. Balance in account no. ending with 0989 is Rs. 3,021.57 / Balance in A/C XX0989 is Rs. 3,021.57
-            Regex("""(?:bal|balance)\s+(?:in|for|of)?\s*(?:a\/c|account|acct|card)?\s*(?:no\.?|num\.?)?\s*(?:ending\s+with\s+|ending\s+in\s+|ending\s+|XX|\*\*|\*)*\s*\d*\s*(?:is|:|-)?\s*(?:inr|rs\.?|₹|usd)?\s*([\d,]+(?:\.\d{1,2})?)(?:\/\-|\/\=)?""", RegexOption.IGNORE_CASE),
+            // 1. Balance in account no. ending with 0989 [as on DATE] is Rs. 3,021.57 / Balance in A/C XX0989 is Rs. 3,021.57
+            Regex("""(?:bal|balance)\s+(?:in|for|of)?\s*(?:your\s+)?(?:a\/c|account|acct|card)?\s*(?:no\.?|num\.?)?\s*(?:ending\s+with\s+|ending\s+in\s+|ending\s+|XX|\*\*|\*)*\s*\d*(?:\s+as\s+on\s+[A-Za-z0-9\-\/]+)?\s*(?:is|:|-)?\s*(?:inr|rs\.?|₹|usd)?\s*([\d,]+(?:\.\d{1,2})?)(?:\/\-|\/\=)?""", RegexOption.IGNORE_CASE),
             // 2. Available Limit / Credit Limit / Avl Limit / Total Limit
             Regex("""(?:avail|available|total|net|card)?\s*(?:credit\s*)?limit\s*(?:is|:|-)?\s*(?:inr|rs\.?|₹|usd)?\s*([\d,]+(?:\.\d{1,2})?)(?:\/\-|\/\=)?""", RegexOption.IGNORE_CASE),
             // 3. Avl Bal: INR 35,420.50 or Available Balance: Rs. 12,000 or A/C ending 1234 balance is Rs. 45,000.00
@@ -733,6 +779,9 @@ Return ONLY a valid JSON object matching the schema below. Do not include markdo
             lowerText.contains("is debited") || lowerText.contains("was debited") ||
             lowerText.contains("has been debited") || lowerText.contains("debited from") ||
             lowerText.contains("debited by") || lowerText.contains("debited with") ||
+            lowerText.contains("deducted") || lowerText.contains("utilized") || lowerText.contains("utilised") ||
+            lowerText.contains("used at") || lowerText.contains("used on") || lowerText.contains("used for") ||
+            lowerText.contains("swiped") || lowerText.contains("billed") ||
             lowerText.contains("paid") || lowerText.contains("you paid") ||
             lowerText.contains("payment to") || lowerText.contains("payment at") ||
             lowerText.contains("spent") || lowerText.contains("spent on") || lowerText.contains("spent at") ||

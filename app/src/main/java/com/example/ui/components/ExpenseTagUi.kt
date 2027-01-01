@@ -182,6 +182,7 @@ fun AxioExpenseTagsRow(
                         Text(
                             text = "#$cleanTag",
                             fontSize = 10.sp,
+                            lineHeight = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = IndBlueDark,
                             maxLines = 1,
@@ -200,9 +201,10 @@ fun AxioExpenseTagsRow(
                 Text(
                     text = "+${tags.size - maxVisible}",
                     fontSize = 9.sp,
+                    lineHeight = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = IndTextSecondary,
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
                 )
             }
         }

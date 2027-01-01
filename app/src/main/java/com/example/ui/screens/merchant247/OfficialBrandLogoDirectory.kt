@@ -148,7 +148,7 @@ private val OFFICIAL_BRAND_DOMAIN_RULES: List<BrandDomainRule> = listOf(
     BrandDomainRule({ it.contains("jana small") || it.contains("jana bank") }, "janabank.com"),
     BrandDomainRule({ it.contains("esaf") }, "esafbank.com"),
     BrandDomainRule({ it.contains("suryoday") }, "suryodaybank.com"),
-    BrandDomainRule({ it.contains("fino") }, "finobank.com"),
+    BrandDomainRule({ containsWord(it, "fino") }, "finobank.com"),
     BrandDomainRule({ it.contains("ippb") || it.contains("india post payments") }, "ippbonline.com"),
     BrandDomainRule({ it.contains("park+") || it.contains("parkplus") }, "parkplus.io"),
     BrandDomainRule({ it.contains("nsdl") }, "nsdlbank.com"),
@@ -156,48 +156,25 @@ private val OFFICIAL_BRAND_DOMAIN_RULES: List<BrandDomainRule> = listOf(
     BrandDomainRule({ it.contains("freecharge") }, "freecharge.in"),
     BrandDomainRule({ it.contains("scapia") }, "scapia.cards"),
     BrandDomainRule({ it.contains("jupiter") }, "jupiter.money"),
-    BrandDomainRule({ it.contains("niyo") }, "goniyo.com"),
-    BrandDomainRule({ it.contains("slice") }, "sliceit.com"),
+    BrandDomainRule({ containsWord(it, "niyo") }, "goniyo.com"),
+    BrandDomainRule({ containsWord(it, "slice") }, "sliceit.com"),
     BrandDomainRule({ it.contains("uni card") || it.contains("unicard") }, "uni.cards"),
 
-    // --- NBFCs & Loan Repayment ---
-    BrandDomainRule({ it.contains("shriram") }, "shriramfinance.in"),
-    BrandDomainRule({ it.contains("l&t finance") || it.contains("l and t finance") || containsWord(it, "ltfs") }, "ltfs.com"),
-    BrandDomainRule({ it.contains("mahindra finance") || it.contains("mahindra & mahindra") }, "mahindrafinance.com"),
-    BrandDomainRule({ it.contains("iifl") }, "iifl.com"),
-    BrandDomainRule({ it.contains("aditya birla") }, "adityabirlacapital.com"),
-    BrandDomainRule({ it.contains("cholamandalam") || it.contains("chola") }, "cholamandalam.com"),
-    BrandDomainRule({ it.contains("piramal") }, "piramalfinance.com"),
-    BrandDomainRule({ it.contains("hero fincorp") }, "herofincorp.com"),
-    BrandDomainRule({ it.contains("tvs credit") }, "tvscredit.com"),
-    BrandDomainRule({ it.contains("sundaram finance") || it.contains("sundaram home") }, "sundaramfinance.in"),
-    BrandDomainRule({ it.contains("manappuram") }, "manappuram.com"),
-    BrandDomainRule({ it.contains("home credit") }, "homecredit.co.in"),
-    BrandDomainRule({ it.contains("hdb financial") || containsWord(it, "hdbfs") }, "hdbfs.com"),
-    BrandDomainRule({ it.contains("smfg") || it.contains("fullerton") }, "smfgindiacredit.com"),
-    BrandDomainRule({ it.contains("indiabulls") || it.contains("sammaan") }, "sammaancapital.com"),
-    BrandDomainRule({ it.contains("kreditbee") }, "kreditbee.in"),
-    BrandDomainRule({ it.contains("navi") }, "navi.com"),
-    BrandDomainRule({ it.contains("fibe") || it.contains("earlysalary") }, "fibe.in"),
-    BrandDomainRule({ it.contains("cashe") }, "cashe.co.in"),
-    BrandDomainRule({ it.contains("kissht") || it.contains("ring ") }, "kissht.com"),
-    BrandDomainRule({ it.contains("paysense") }, "gopaysense.com"),
-    BrandDomainRule({ it.contains("axio") || it.contains("capital float") }, "axio.co.in"),
-    BrandDomainRule({ it.contains("lic housing") || it.contains("lichfl") }, "lichousing.com"),
-    BrandDomainRule({ it.contains("pnb housing") }, "pnbhousing.com"),
-    BrandDomainRule({ it.contains("gic housing") }, "gichfindia.com"),
-    BrandDomainRule({ it.contains("aavas") }, "aavas.in"),
-    BrandDomainRule({ it.contains("aptus") }, "aptusindia.com"),
-    BrandDomainRule({ it.contains("can fin") || it.contains("canfin") }, "canfinhomes.com"),
-    BrandDomainRule({ it.contains("repco") }, "repcohome.com"),
-    BrandDomainRule({ it.contains("ugro") }, "ugrocapital.com"),
-    BrandDomainRule({ it.contains("kogta") }, "kogta.in"),
-    BrandDomainRule({ it.contains("dmi finance") }, "dmifinance.in"),
-    BrandDomainRule({ it.contains("lendingkart") }, "lendingkart.com"),
-    BrandDomainRule({ it.contains("dhani") }, "dhani.com"),
-    BrandDomainRule({ it.contains("branch international") }, "branch.co"),
-
-    // --- Insurance (Life, Health, Motor, General) ---
+    // --- Insurance (subsidiaries BEFORE parent banks / NBFCs) ---
+    BrandDomainRule({ it.contains("icici prudential") || it.contains("icici pru") }, "iciciprulife.com"),
+    BrandDomainRule({ it.contains("icici lombard") }, "icicilombard.com"),
+    BrandDomainRule({ it.contains("hdfc life") || it.contains("hdfc standard life") }, "hdfclife.com"),
+    BrandDomainRule({ it.contains("hdfc ergo") }, "hdfcergo.com"),
+    BrandDomainRule({ it.contains("sbi life") }, "sbilife.co.in"),
+    BrandDomainRule({ it.contains("sbi general") }, "sbigeneral.in"),
+    BrandDomainRule({ it.contains("kotak mahindra life") || it.contains("kotak life") }, "kotaklife.com"),
+    BrandDomainRule({ it.contains("kotak general") || it.contains("kotak mahindra general") }, "kotakgeneral.com"),
+    BrandDomainRule({ it.contains("bajaj allianz life") }, "bajajallianzlife.com"),
+    BrandDomainRule({ it.contains("bajaj allianz") }, "bajajallianz.com"),
+    BrandDomainRule({ it.contains("tata aia") }, "tataaia.com"),
+    BrandDomainRule({ it.contains("tata aig") }, "tataaig.com"),
+    BrandDomainRule({ it.contains("shriram life") }, "shriramlife.com"),
+    BrandDomainRule({ it.contains("shriram general") }, "shriramgi.com"),
     BrandDomainRule({ it.contains("new india assurance") }, "newindia.co.in"),
     BrandDomainRule({ it.contains("oriental insurance") }, "orientalinsurance.org.in"),
     BrandDomainRule({ it.contains("united india insurance") }, "uiic.co.in"),
@@ -206,7 +183,6 @@ private val OFFICIAL_BRAND_DOMAIN_RULES: List<BrandDomainRule> = listOf(
     BrandDomainRule({ it.contains("niva bupa") || it.contains("max bupa") }, "nivabupa.com"),
     BrandDomainRule({ it.contains("acko") }, "acko.com"),
     BrandDomainRule({ it.contains("go digit") || it.contains("digit insurance") }, "godigit.com"),
-    BrandDomainRule({ it.contains("tata aig") }, "tataaig.com"),
     BrandDomainRule({ it.contains("reliance general") }, "reliancegeneral.co.in"),
     BrandDomainRule({ it.contains("reliance nippon") }, "reliancenipponlife.com"),
     BrandDomainRule({ it.contains("pnb metlife") }, "pnbmetlife.com"),
@@ -224,6 +200,43 @@ private val OFFICIAL_BRAND_DOMAIN_RULES: List<BrandDomainRule> = listOf(
     BrandDomainRule({ it.contains("royal sundaram") }, "royalsundaram.in"),
     BrandDomainRule({ it.contains("liberty general") }, "libertyinsurance.in"),
     BrandDomainRule({ it.contains("zuno") }, "hizuno.com"),
+
+    // --- NBFCs & Loan Repayment ---
+    BrandDomainRule({ it.contains("shriram") }, "shriramfinance.in"),
+    BrandDomainRule({ it.contains("l&t finance") || it.contains("l and t finance") || containsWord(it, "ltfs") }, "ltfs.com"),
+    BrandDomainRule({ it.contains("mahindra finance") || it.contains("mahindra & mahindra") }, "mahindrafinance.com"),
+    BrandDomainRule({ it.contains("iifl") }, "iifl.com"),
+    BrandDomainRule({ it.contains("aditya birla") }, "adityabirlacapital.com"),
+    BrandDomainRule({ it.contains("cholamandalam") || containsWord(it, "chola") }, "cholamandalam.com"),
+    BrandDomainRule({ it.contains("piramal") }, "piramalfinance.com"),
+    BrandDomainRule({ it.contains("hero fincorp") }, "herofincorp.com"),
+    BrandDomainRule({ it.contains("tvs credit") }, "tvscredit.com"),
+    BrandDomainRule({ it.contains("sundaram finance") || it.contains("sundaram home") }, "sundaramfinance.in"),
+    BrandDomainRule({ it.contains("manappuram") }, "manappuram.com"),
+    BrandDomainRule({ it.contains("home credit") }, "homecredit.co.in"),
+    BrandDomainRule({ it.contains("hdb financial") || containsWord(it, "hdbfs") }, "hdbfs.com"),
+    BrandDomainRule({ it.contains("smfg") || it.contains("fullerton") }, "smfgindiacredit.com"),
+    BrandDomainRule({ it.contains("indiabulls") || it.contains("sammaan") }, "sammaancapital.com"),
+    BrandDomainRule({ it.contains("kreditbee") }, "kreditbee.in"),
+    BrandDomainRule({ containsWord(it, "navi") || it.contains("navi finserv") }, "navi.com"),
+    BrandDomainRule({ it.contains("fibe") || it.contains("earlysalary") }, "fibe.in"),
+    BrandDomainRule({ it.contains("cashe") }, "cashe.co.in"),
+    BrandDomainRule({ it.contains("kissht") || containsWord(it, "ring") }, "kissht.com"),
+    BrandDomainRule({ it.contains("paysense") }, "gopaysense.com"),
+    BrandDomainRule({ it.contains("axio") || it.contains("capital float") }, "axio.co.in"),
+    BrandDomainRule({ it.contains("lic housing") || it.contains("lichfl") }, "lichousing.com"),
+    BrandDomainRule({ it.contains("pnb housing") }, "pnbhousing.com"),
+    BrandDomainRule({ it.contains("gic housing") }, "gichfindia.com"),
+    BrandDomainRule({ it.contains("aavas") }, "aavas.in"),
+    BrandDomainRule({ it.contains("aptus") }, "aptusindia.com"),
+    BrandDomainRule({ it.contains("can fin") || it.contains("canfin") }, "canfinhomes.com"),
+    BrandDomainRule({ it.contains("repco") }, "repcohome.com"),
+    BrandDomainRule({ it.contains("ugro") }, "ugrocapital.com"),
+    BrandDomainRule({ it.contains("kogta") }, "kogta.in"),
+    BrandDomainRule({ it.contains("dmi finance") }, "dmifinance.in"),
+    BrandDomainRule({ it.contains("lendingkart") }, "lendingkart.com"),
+    BrandDomainRule({ it.contains("dhani") }, "dhani.com"),
+    BrandDomainRule({ it.contains("branch international") }, "branch.co"),
 
     // --- Water Boards & Municipal Corporations ---
     BrandDomainRule({ it.contains("delhi jal board") || containsWord(it, "djb") }, "delhijalboard.nic.in"),
@@ -321,7 +334,13 @@ fun enrichBrandNameForLogoLookup(name: String, categoryHint: String, brandDispla
         return trimmed
     }
     val fromBrand = brandDisplayName.trim()
-    if (fromBrand.isNotBlank() && fromBrand.length > 2) return fromBrand
+    if (fromBrand.isNotBlank() && fromBrand.length > 2 &&
+        !fromBrand.equals("utility", ignoreCase = true) &&
+        !fromBrand.equals("dth", ignoreCase = true) &&
+        !fromBrand.equals("fastag", ignoreCase = true)
+    ) {
+        return fromBrand
+    }
     val hint = categoryHint.trim()
     return when {
         hint.contains("electric", ignoreCase = true) -> "Electricity Board"

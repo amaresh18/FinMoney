@@ -114,25 +114,28 @@ fun MyBillsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.1f))
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
+                        IconButton(onClick = onBack) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.1f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
 
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -141,7 +144,9 @@ fun MyBillsScreen(
                                     text = "My Bills",
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Surface(
                                     color = IndGreenButton,
@@ -152,6 +157,7 @@ fun MyBillsScreen(
                                         fontSize = 9.sp,
                                         fontWeight = FontWeight.Black,
                                         color = Color.White,
+                                        maxLines = 1,
                                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                     )
                                 }
@@ -159,7 +165,9 @@ fun MyBillsScreen(
                             Text(
                                 text = "Credit cards, utilities & instant 1-click payments",
                                 fontSize = 11.sp,
-                                color = Color.White.copy(alpha = 0.7f)
+                                color = Color.White.copy(alpha = 0.7f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -552,7 +560,11 @@ private fun INDMoneyBillCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // Provider / Bank Logo
-                        BillProviderAvatar(providerCode = bill.providerCode, category = bill.category)
+                        BillProviderAvatar(
+                            providerCode = bill.providerCode,
+                            category = bill.category,
+                            providerName = bill.providerName
+                        )
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -766,7 +778,18 @@ private fun INDMoneyBillCard(
 }
 
 @Composable
-private fun BillProviderAvatar(providerCode: String, category: BillCategory) {
+private fun BillProviderAvatar(
+    providerCode: String,
+    category: BillCategory,
+    providerName: String = ""
+) {
+    val lookupName = remember(providerCode, providerName) {
+        providerName.trim().ifBlank { providerCode.trim() }
+    }
+    val hasBundledDrawable = remember(lookupName, providerCode, category) {
+        com.example.ui.screens.merchant247.resolveOriginalBrandDrawable(lookupName, category.displayName) != null ||
+            com.example.ui.screens.merchant247.resolveOriginalBrandDrawable(providerCode, category.displayName) != null
+    }
     val brandType = remember(providerCode) {
         when (providerCode.uppercase()) {
             "HDFC" -> BrandType.HDFC
@@ -786,10 +809,18 @@ private fun BillProviderAvatar(providerCode: String, category: BillCategory) {
         }
     }
 
-    if (brandType != null) {
+    if (hasBundledDrawable || brandType != null) {
+        val displayLogoName = if (
+            com.example.ui.screens.merchant247.resolveOriginalBrandDrawable(lookupName, category.displayName) != null
+        ) {
+            lookupName
+        } else {
+            providerCode
+        }
         BrandLogo(
-            name = providerCode,
-            badgeSize = 38.dp
+            name = displayLogoName,
+            badgeSize = 38.dp,
+            fallbackCategory = category.displayName
         )
     } else {
         Surface(
@@ -855,52 +886,71 @@ private fun PreApprovedCardItem(
         contentPadding = PaddingValues(16.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = card.bankName,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = IndTextSecondary
-                    )
-                    Text(
-                        text = card.cardName,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = IndNavyHeader
-                    )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = Color(0xFFEFF6FF),
-                        border = BorderStroke(0.5.dp, Color(0xFF93C5FD))
-                    ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val maxBadgesWidth = (maxWidth * 0.48f).coerceAtLeast(108.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = card.productType.uppercase(),
-                            fontSize = 9.sp,
+                            text = card.bankName,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = IndPayBlue,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            color = IndTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = card.cardName,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = IndNavyHeader,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = Color(0xFFDCFCE7),
-                        border = BorderStroke(0.5.dp, Color(0xFF86EFAC))
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    Row(
+                        modifier = Modifier.widthIn(max = maxBadgesWidth),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = "PRE-APPROVED",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Black,
-                            color = Color(0xFF15803D),
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
+                        Surface(
+                            modifier = Modifier.weight(1f, fill = false),
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color(0xFFEFF6FF),
+                            border = BorderStroke(0.5.dp, Color(0xFF93C5FD))
+                        ) {
+                            Text(
+                                text = card.productType.uppercase(),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = IndPayBlue,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color(0xFFDCFCE7),
+                            border = BorderStroke(0.5.dp, Color(0xFF86EFAC))
+                        ) {
+                            Text(
+                                text = "PRE-APPROVED",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Black,
+                                color = Color(0xFF15803D),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1770,10 +1820,21 @@ private fun AddBillProviderDialog(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(text = bank, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = IndNavyHeader)
+                                        BillProviderAvatar(
+                                            providerCode = bank,
+                                            category = BillCategory.CREDIT_CARD,
+                                            providerName = bank
+                                        )
+                                        Text(
+                                            text = bank,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = IndNavyHeader,
+                                            modifier = Modifier.weight(1f)
+                                        )
                                         Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = IndTextSecondary, modifier = Modifier.size(16.dp))
                                     }
                                 }
@@ -1804,9 +1865,14 @@ private fun AddBillProviderDialog(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        BillProviderAvatar(
+                                            providerCode = prov,
+                                            category = selectedCategory,
+                                            providerName = prov
+                                        )
                                         Text(text = prov, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = IndNavyHeader, modifier = Modifier.weight(1f))
                                         Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = IndTextSecondary, modifier = Modifier.size(16.dp))
                                     }

@@ -525,16 +525,22 @@ fun CredCreditCardsCarouselSection(
                 }
             }
 
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            androidx.compose.foundation.layout.BoxWithConstraints(
+                modifier = Modifier.fillMaxWidth()
             ) {
-                items(creditCards, key = { it.id }) { card ->
-                    CredMetallicCreditCard(
-                        card = card,
-                        onCardClick = { onCardClick(card) },
-                        onPayClick = { onPayCard(card) }
-                    )
+                val responsiveCardWidth = (maxWidth - 48.dp).coerceIn(240.dp, 300.dp)
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(creditCards, key = { it.id }) { card ->
+                        CredMetallicCreditCard(
+                            card = card,
+                            cardWidth = responsiveCardWidth,
+                            onCardClick = { onCardClick(card) },
+                            onPayClick = { onPayCard(card) }
+                        )
+                    }
                 }
             }
         }
@@ -544,6 +550,7 @@ fun CredCreditCardsCarouselSection(
 @Composable
 private fun CredMetallicCreditCard(
     card: GmailDetectedBill,
+    cardWidth: androidx.compose.ui.unit.Dp = 292.dp,
     onCardClick: () -> Unit,
     onPayClick: () -> Unit
 ) {
@@ -565,7 +572,7 @@ private fun CredMetallicCreditCard(
 
     Box(
         modifier = Modifier
-            .width(292.dp)
+            .width(cardWidth)
             .clip(RoundedCornerShape(22.dp))
             .background(Brush.linearGradient(palette))
             .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(22.dp))

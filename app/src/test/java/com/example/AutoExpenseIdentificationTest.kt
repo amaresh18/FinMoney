@@ -417,4 +417,115 @@ class AutoExpenseIdentificationTest {
         assertEquals("Only the other MVS ENTERPROSES transaction should match", 1, prompt.candidates.size)
         assertEquals("tx_2", prompt.candidates.first().id)
     }
+
+    @Test
+    fun `positive - modifying existing debit teaches category and alias for newly created transactions`() = runBlocking {
+        val userId = "user_mod_learn"
+        val oldItem = DebitItem(
+            id = 55L,
+            userId = userId,
+            title = "Payee 99812",
+            category = DebitCategory.GENERAL.name,
+            amount = 450.0,
+            month = 12,
+            year = 2026,
+            notes = "Paid via UPI"
+        )
+        val modifiedItem = oldItem.copy(
+            title = "Sharma Kirana",
+            category = DebitCategory.GROCERIES.name,
+            tags = "Monthly Ration,Staples"
+        )
+
+        val learnedRule = AdaptiveLearningEngine.learnFromDebitEditSync(
+            dao = dao,
+            oldItem = oldItem,
+            newItem = modifiedItem
+        )
+        assertNotNull(learnedRule)
+
+        // New manual DebitItem created later with default/GENERAL category using either renamed or original title
+        val newByRenamedTitle = DebitItem(
+            userId = userId,
+            title = "Sharma Kirana",
+            category = DebitCategory.GENERAL.name,
+            amount = 320.0,
+            month = 12,
+            year = 2026
+        )
+        val categorizedRenamed = AdaptiveLearningEngine.applyLearnedCategoryToNewDebit(dao, newByRenamedTitle)
+        assertEquals(DebitCategory.GROCERIES.name, categorizedRenamed.category)
+        assertEquals("Monthly Ration,Staples", categorizedRenamed.tags)
+
+        val newByOriginalTitle = DebitItem(
+            userId = userId,
+            title = "Payee 99812",
+            category = "",
+            amount = 180.0,
+            month = 12,
+            year = 2026
+        )
+        val categorizedOriginal = AdaptiveLearningEngine.applyLearnedCategoryToNewDebit(dao, newByOriginalTitle)
+        assertEquals(DebitCategory.GROCERIES.name, categorizedOriginal.category)
+    }
+
+    @Test
+    fun `positive - income modification learns category for newly created income sources without polluting debits`() = runBlocking {
+        val userId = "user_inc_learn"
+        AdaptiveLearningEngine.learnFromIncomeModification(
+            title = "Acme Software Pvt Ltd",
+            oldTitle = "NEFT Inward",
+            category = "SALARY"
+        )
+
+        // Subsequent income source starting as OTHER resolves to SALARY
+        val inferredIncomeCat = AdaptiveLearningEngine.inferLearnedIncomeCategory(
+            title = "Acme Software Pvt Ltd",
+            currentCategory = "OTHER"
+        )
+        assertEquals("SALARY", inferredIncomeCat)
+
+        // Negative guard: expense suggestion must never assign pure income category SALARY to a new expense
+        val expenseSuggestion = AdaptiveLearningEngine.suggestCategoryForTitleInput(
+            title = "Acme Software Pvt Ltd",
+            learnedRules = emptyList(),
+            historicalDebits = emptyList()
+        )
+        assertNotEquals("SALARY", expenseSuggestion?.categoryKey)
+
+        // Manual DebitItem safety check
+        val newDebit = AdaptiveLearningEngine.applyLearnedCategoryToNewDebit(
+            dao,
+            DebitItem(userId = userId, title = "Acme Software Pvt Ltd", category = DebitCategory.GENERAL.name, amount = 100.0)
+        )
+        assertNotEquals("SALARY", newDebit.category)
+    }
+
+    @Test
+    fun `identifyBank never maps CREDITED to CRED and maps NPS PRAN on Airtel SIM to NPS Account`() {
+        val creditBank = BankTransactionParser.identifyBank(
+            senderOrTitle = "Alerts",
+            text = "Rs 14,500 credited to your account"
+        )
+        assertNotEquals("CRED", creditBank)
+        assertFalse("CREDITED must not match CRED", creditBank.equals("CRED", ignoreCase = true))
+
+        val hdfcCredit = BankTransactionParser.identifyBank(
+            senderOrTitle = "PhonePe",
+            text = "Rs 14,500 credited to HDFC Bank A/c XX0989 via PhonePe"
+        )
+        assertEquals("HDFC Bank", hdfcCredit)
+
+        val npsCredit = BankTransactionParser.identifyBank(
+            senderOrTitle = "Airtel",
+            text = "Contribution of Rs 10,841 credited to NPS PRAN XX6474 Avl Bal Rs 2,232"
+        )
+        assertEquals("NPS Account", npsCredit)
+
+        val realAirtel = BankTransactionParser.identifyBank(
+            senderOrTitle = "Airtel Payments Bank",
+            text = "Rs 500 credited to your Airtel Payments Bank A/c XX4321"
+        )
+        assertEquals("Airtel Payments Bank", realAirtel)
+    }
 }

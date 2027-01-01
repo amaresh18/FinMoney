@@ -44,6 +44,18 @@ data class Merchant247Config(
     val normalizedBaseUrl: String
         get() = baseUrl.trim().let { if (it.endsWith("/")) it else "$it/" }
 
+    val originUrl: String?
+        get() {
+            if (!isSafeHttpsBaseUrl(baseUrl) || isPlaceholderHost(baseUrl)) return null
+            return try {
+                val uri = URI(baseUrl.trim())
+                val portSuffix = if (uri.port > 0 && uri.port != 443) ":${uri.port}" else ""
+                "${uri.scheme}://${uri.host}$portSuffix"
+            } catch (_: Exception) {
+                null
+            }
+        }
+
     val normalizedProxyToken: String
         get() = sanitizeBearerToken(proxyToken)
 

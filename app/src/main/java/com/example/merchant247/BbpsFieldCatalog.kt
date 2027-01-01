@@ -519,6 +519,9 @@ object BbpsFieldCatalog {
         }
 
         // 3. Length-based hints
+        if (minLen == 11 && (maxLen == null || maxLen == 11)) {
+            return "dd-MMM-yyyy"
+        }
         if (minLen != null && maxLen != null && minLen == maxLen) {
             return when (minLen) {
                 11 -> "dd-MMM-yyyy"
@@ -776,10 +779,22 @@ object BbpsFieldCatalog {
             val raw = params[spec.paramName]?.trim().orEmpty()
             if (raw.isBlank()) continue
             val resolved = resolveField(spec, categoryHint, billerName)
-            normalized[spec.paramName] = when (resolved.controlType) {
+            val normalizedVal = when (resolved.controlType) {
                 BbpsFieldControlType.DATE -> normalizeDateValue(raw, resolved)
+                BbpsFieldControlType.ALPHANUMERIC_ID -> {
+                    val sanitized = sanitizeInput(raw, resolved)
+                    val pattern = spec.regex?.takeIf { it.isNotBlank() }
+                    if (pattern != null) {
+                        val rx = runCatching { Regex(pattern) }.getOrNull()
+                        val upper = sanitized.uppercase(Locale.US)
+                        if (rx != null && !rx.matches(sanitized) && rx.matches(upper)) upper else sanitized
+                    } else {
+                        sanitized
+                    }
+                }
                 else -> sanitizeInput(raw, resolved)
             }
+            normalized[spec.paramName] = normalizedVal
         }
         // Preserve any extra keys not listed in specs
         params.forEach { (k, v) ->
@@ -801,6 +816,7 @@ object BbpsFieldCatalog {
     private fun resolveCategoryPlaceholder(labelLower: String, catLower: String): String = when {
         labelLower.contains("lpg") -> "17-digit LPG ID"
         labelLower.contains("policy") -> "Enter policy number"
+        labelLower.contains("application") || labelLower.contains("proposal") -> "Enter application / proposal number"
         labelLower.contains("loan") -> "Enter loan account number"
         labelLower.contains("challan") -> "Enter challan number"
         labelLower.contains("subscriber") || labelLower.contains("vc ") || catLower.contains("dth") ->
@@ -838,16 +854,12 @@ object BbpsFieldCatalog {
         if (resolved.controlType == BbpsFieldControlType.DATE) {
             val allowsLetters = resolved.dateFormatPattern.contains("MMM")
             val allowsSpaces = resolved.dateFormatPattern.contains(" ")
-            val filtered = raw.filter { ch ->
-                ch.isDigit() ||
-                    ch == '/' ||
-                    ch == '-' ||
-                    (allowsLetters && ch.isLetter()) ||
-                    (allowsSpaces && ch == ' ')
-            }
-            // If user pasted a complete alternate date format longer than compact maxCap (e.g. 18/08/1992 into ddMMyyyy), convert it directly
-            if (maxCap != null && maxCap > 0 && filtered.length > maxCap) {
-                val parsed = parseDateComponents(filtered, resolved.dateFormatPattern)
+            val trimmedRaw = raw.trim()
+            // If user pasted a complete date in an incompatible format (e.g. "18-Aug-1992" into dd/MM/yyyy or "18/08/1992" into ddMMyyyy), convert directly
+            if (trimmedRaw.length >= 6 &&
+                ((trimmedRaw.any(Char::isLetter) && !allowsLetters) || (maxCap != null && maxCap > 0 && trimmedRaw.length > maxCap))
+            ) {
+                val parsed = parseDateComponents(trimmedRaw, resolved.dateFormatPattern)
                 if (parsed != null) {
                     val converted = formatDateForPattern(
                         year = parsed.first,
@@ -857,8 +869,15 @@ object BbpsFieldCatalog {
                         monthCasing = resolved.dateMonthCasing,
                         regex = resolved.spec.regex
                     )
-                    return converted.take(maxCap)
+                    return if (maxCap != null && maxCap > 0) converted.take(maxCap) else converted
                 }
+            }
+            val filtered = raw.filter { ch ->
+                ch.isDigit() ||
+                    ch == '/' ||
+                    ch == '-' ||
+                    (allowsLetters && ch.isLetter()) ||
+                    (allowsSpaces && ch == ' ')
             }
             // Allow typing 10-char dd/MM/yyyy into any date field >= 8 chars so auto-conversion can convert on blur/submit
             val typingCap = maxOf(maxCap ?: 11, if (filtered.contains('/') || filtered.contains('-')) 11 else 8)

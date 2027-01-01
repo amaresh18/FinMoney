@@ -32,6 +32,7 @@ import com.example.service.FinMoneyAuthService
 import com.example.ui.FinMoneyViewModel
 import com.example.ui.theme.*
 import com.example.util.FirebaseProjectDiagnostics
+import com.example.util.SmsOtpAutoFillEffect
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -58,45 +59,6 @@ fun PhoneVerificationDialog(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var resendTimer by remember { mutableIntStateOf(30) }
     var showTroubleshoot by remember { mutableStateOf(false) }
-
-    // Automatic SMS OTP listening & instant verification
-    LaunchedEffect(Unit) {
-        FinMoneyAuthService.autoVerificationEvents.collect { event ->
-            when (event) {
-                is FinMoneyAuthService.AutoVerificationEvent.CodeReceived -> {
-                    otpInput = event.smsCode
-                    val cleanPhone = phoneInput.filter { it.isDigit() }.takeLast(10)
-                    if (event.smsCode.length == 6 && currentStep == 2) {
-                        Toast.makeText(context, "OTP detected automatically from SMS! Verifying...", Toast.LENGTH_SHORT).show()
-                        isVerifyingOtp = true
-                        coroutineScope.launch {
-                            try {
-                                val confirm = if (verificationId.isNotBlank()) {
-                                    viewModel.confirmLoginPhoneOtp(verificationId, event.smsCode, cleanPhone)
-                                } else {
-                                    viewModel.forceVerifyPhoneNumber(cleanPhone)
-                                }
-                                if (confirm.isSuccess) {
-                                    Toast.makeText(context, "Mobile number +91 $cleanPhone verified successfully! ✓", Toast.LENGTH_LONG).show()
-                                    onVerified()
-                                    onDismiss()
-                                }
-                            } finally {
-                                isVerifyingOtp = false
-                            }
-                        }
-                    }
-                }
-                is FinMoneyAuthService.AutoVerificationEvent.Verified -> {
-                    val cleanPhone = phoneInput.filter { it.isDigit() }.takeLast(10)
-                    viewModel.reservePhoneAfterVerification(cleanPhone)
-                    Toast.makeText(context, "Mobile number +91 $cleanPhone verified via SMS! ✓", Toast.LENGTH_LONG).show()
-                    onVerified()
-                    onDismiss()
-                }
-            }
-        }
-    }
 
     LaunchedEffect(currentStep) {
         if (currentStep == 2) {
@@ -150,13 +112,14 @@ fun PhoneVerificationDialog(
         }
     }
 
-    fun submitOtpVerification() {
+    fun submitOtpVerification(codeOverride: String? = null) {
         val cleanPhone = phoneInput.filter { it.isDigit() }.takeLast(10)
-        val cleanOtp = otpInput.filter { it.isDigit() }
+        val cleanOtp = (codeOverride ?: otpInput).filter { it.isDigit() }
         if (cleanOtp.length != 6) {
             errorMessage = "Please enter the complete 6-digit verification code."
             return
         }
+        if (isVerifyingOtp) return
 
         isVerifyingOtp = true
         errorMessage = null
@@ -191,6 +154,32 @@ fun PhoneVerificationDialog(
             }
         }
     }
+
+    // Automatic SMS OTP listening & instant verification (Firebase Auth + Play Services SMS User Consent)
+    SmsOtpAutoFillEffect(
+        active = currentStep == 2,
+        onOtpDetected = { code ->
+            if (isVerifyingOtp) return@SmsOtpAutoFillEffect
+            otpInput = code
+            Toast.makeText(context, "OTP detected automatically from SMS! Verifying...", Toast.LENGTH_SHORT).show()
+            submitOtpVerification(code)
+        },
+        onInstantVerified = {
+            if (isVerifyingOtp) return@SmsOtpAutoFillEffect
+            isVerifyingOtp = true
+            coroutineScope.launch {
+                try {
+                    val cleanPhone = phoneInput.filter { it.isDigit() }.takeLast(10)
+                    viewModel.reservePhoneAfterVerification(cleanPhone)
+                    Toast.makeText(context, "Mobile number +91 $cleanPhone verified via SMS! ✓", Toast.LENGTH_LONG).show()
+                    onVerified()
+                    onDismiss()
+                } finally {
+                    isVerifyingOtp = false
+                }
+            }
+        }
+    )
 
     IndDialog(
         onDismiss = onDismiss,
@@ -455,28 +444,18 @@ fun PhoneVerificationDialog(
                     }
                 }
 
-                OutlinedTextField(
-                    value = otpInput,
-                    onValueChange = { raw ->
-                        val digits = raw.filter { it.isDigit() }
-                        if (digits.length <= 6) {
-                            otpInput = digits
-                            if (digits.length == 6) {
-                                submitOtpVerification()
-                            }
-                        }
-                    },
-                    label = { Text("6-Digit Verification Code") },
-                    placeholder = { Text("• • • • • •") },
-                    leadingIcon = {
-                        Icon(Icons.Filled.Key, contentDescription = null, tint = IndBlue)
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("verify_otp_input_field"),
-                    shape = RoundedCornerShape(12.dp)
+                FinOtpCodeInput(
+                    otpValue = otpInput,
+                    onOtpChange = { otpInput = it },
+                    onComplete = { code -> submitOtpVerification(code) },
+                    enabled = !isVerifyingOtp,
+                    boxBackgroundColor = IndCardSecondary,
+                    boxBorderColor = IndBorder,
+                    focusedBorderColor = IndBlue,
+                    filledBorderColor = IndBlue,
+                    digitColor = IndNavyHeader,
+                    placeholderDotColor = IndTextMuted.copy(alpha = 0.45f),
+                    testTag = "verify_otp_input_field"
                 )
 
                 if (!errorMessage.isNullOrBlank()) {

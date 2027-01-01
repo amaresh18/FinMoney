@@ -1,5 +1,4 @@
 import dns from "node:dns";
-import path from "node:path";
 import { pathToFileURL } from "node:url";
 import express from "express";
 import helmet from "helmet";
@@ -11,6 +10,8 @@ import {
   isRealSecret
 } from "./auth.js";
 import { createWalletUpiHandlers } from "./walletUpi.js";
+import { getAllowedProxyRoutes, getSharedContract } from "./contract.js";
+import { createLegalHandlers } from "./legal.js";
 
 // Ensure outbound requests to Merchant247 always use Cloud NAT IPv4 static address.
 dns.setDefaultResultOrder("ipv4first");
@@ -64,30 +65,8 @@ export function createProxyApp(env = process.env, overrides = {}) {
     firebaseAuthEnabled: FIREBASE_AUTH_ENABLED
   });
 
-  // Strictly allowlist only the exact assigned Merchant247 External API v1 routes to prevent SSRF/arbitrary proxying.
-  const ALLOWED_ROUTES = new Set([
-    "GET /wallet/balance",
-    "GET /mobile-recharge/operators",
-    "POST /mobile-recharge/plans",
-    "POST /mobile-recharge/payment",
-    "POST /mobile-recharge/status",
-    "GET /bbps/categories",
-    "GET /bbps/billers",
-    "GET /bbps/billers/info",
-    "POST /bbps/bill/fetch",
-    "POST /bbps/bill/pay",
-    "GET /bbps/transactions",
-    "GET /offline-bbps/categories",
-    "GET /offline-bbps/providers",
-    "GET /offline-bbps/providers/params",
-    "POST /offline-bbps/bill/fetch",
-    "POST /offline-bbps/bill/pay",
-    "POST /offline-bbps/bill/status",
-    "GET /offline-bbps/transactions",
-    "GET /cibil/quote",
-    "POST /cibil/fetch",
-    "POST /cibil/status"
-  ]);
+  // Derived directly from shared/api-contract/finmoney_contract.json to prevent SSRF/arbitrary proxying.
+  const ALLOWED_ROUTES = getAllowedProxyRoutes();
 
   app.set("trust proxy", TRUST_PROXY_HOPS);
   app.use(helmet());
@@ -222,6 +201,16 @@ export function createProxyApp(env = process.env, overrides = {}) {
       }
     });
   });
+
+  // Public non-secret shared app contract so Android & iOS stay in sync on fees, routes, and design tokens.
+  app.get("/config/contract", apiLimiter, (_req, res) => {
+    res.status(200).json(getSharedContract());
+  });
+
+  const { privacyHandler, termsHandler, supportHandler } = createLegalHandlers();
+  app.get("/legal/privacy", apiLimiter, privacyHandler);
+  app.get("/legal/terms", apiLimiter, termsHandler);
+  app.get("/legal/support", apiLimiter, supportHandler);
 
   app.get("/egress-ip", apiLimiter, requireClientAuth, async (_req, res) => {
     const egressIp = await detectEgressIp();
